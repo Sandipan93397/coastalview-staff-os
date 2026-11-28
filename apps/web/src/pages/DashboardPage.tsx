@@ -21,6 +21,8 @@ export const DashboardPage: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [quickSelectNumber, setQuickSelectNumber] = useState<string>("101");
+  const [manualRateInput, setManualRateInput] = useState<string>("");
+  const [savingRate, setSavingRate] = useState(false);
 
   // POS Modal State
   const [posModalOpen, setPosModalOpen] = useState(false);
@@ -175,6 +177,28 @@ export const DashboardPage: React.FC = () => {
       loadData();
     } catch {
       setStatusMessage("Status update request failed.");
+    }
+  };
+
+  const handleSaveRoomRate = async (roomId: string) => {
+    if (!manualRateInput) return;
+    try {
+      setSavingRate(true);
+      const res = await fetch(`/api/v1/rooms/${roomId}/rate`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rateRupees: Number(manualRateInput) })
+      });
+      if (res.ok) {
+        setStatusMessage("Room tariff updated successfully!");
+        loadData();
+      } else {
+        setStatusMessage("Failed to update room price.");
+      }
+    } catch {
+      setStatusMessage("Failed to update room price.");
+    } finally {
+      setSavingRate(false);
     }
   };
 
@@ -499,8 +523,8 @@ export const DashboardPage: React.FC = () => {
 
   // Manager, Owner, and Reception Full PMS Dashboard View
   const floors = [
-    { floorNum: 1, name: "1st Floor", rooms: rooms.filter(r => r.floor === 1) },
-    { floorNum: 2, name: "2nd Floor", rooms: rooms.filter(r => r.floor === 2) }
+    { floorNum: 1, name: "1st Floor (101–107)", rooms: rooms.filter(r => r.floor === 1) },
+    { floorNum: 2, name: "2nd Floor (201–209)", rooms: rooms.filter(r => r.floor === 2) }
   ];
 
   const goingToVacate = rooms.filter(r => r.status === "occupied");
@@ -706,7 +730,7 @@ export const DashboardPage: React.FC = () => {
         <div className="flex justify-between items-center mb-3 flex-wrap gap-2">
           <div>
             <b className="text-sm text-[#14307a] block">Room Status – Interactive Floor View</b>
-            <span className="text-xs text-[#6b7468]">16 rooms across 2 floors</span>
+            <span className="text-xs text-[#6b7468]">16 rooms across 2 floors (1st Floor: 101–107 · 2nd Floor: 201–209)</span>
           </div>
 
           {/* Filter Chips */}
@@ -910,9 +934,44 @@ export const DashboardPage: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-4 text-xs">
-              <div>
-                <b>Base Tariff:</b> {formatPaiseToINR(selectedRoom.baseRatePaise)} / night
+              <div className="bg-[#f8f9fa] p-3 rounded-xl border border-[#e1d8c6] space-y-2">
+                <div className="flex justify-between items-center">
+                  <span className="font-semibold text-gray-700">Walk-in / Desk Booking:</span>
+                  <span className="text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                    Manually set per check-in
+                  </span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="font-semibold text-gray-700">Online Website Booking:</span>
+                  <span className="font-mono font-bold text-blue-700">
+                    {formatPaiseToINR(selectedRoom.onlineRatePaise || selectedRoom.baseRatePaise)} / night + GST
+                  </span>
+                </div>
+                <div className="text-[11px] text-gray-500 italic">
+                  * Website guests can only book at this set rate. Reception enters any negotiated price directly in the check-in table.
+                </div>
+                <div className="flex items-center gap-2 pt-2 border-t border-gray-200">
+                  <span className="text-gray-700 font-semibold whitespace-nowrap">Edit Default Price: ₹</span>
+                  <input
+                    type="number"
+                    step="100"
+                    placeholder={String(selectedRoom.baseRatePaise / 100)}
+                    value={manualRateInput}
+                    onChange={(e) => setManualRateInput(e.target.value)}
+                    className="w-24 px-2 py-1 text-xs border border-gray-300 rounded bg-white font-mono font-bold"
+                  />
+                  <Button
+                    size="sm"
+                    variant="navy"
+                    disabled={savingRate}
+                    onClick={() => handleSaveRoomRate(selectedRoom.id)}
+                    className="px-2.5 py-1 text-xs min-h-[30px]"
+                  >
+                    {savingRate ? "Saving…" : "Update Price"}
+                  </Button>
+                </div>
               </div>
+
               <div>
                 <b>Floor:</b> Floor {selectedRoom.floor}
               </div>

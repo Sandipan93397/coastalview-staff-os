@@ -10,6 +10,8 @@
     "build": "npm run build --workspaces",
     "test": "npm run test --workspaces",
     "lint": "npm run lint --workspaces",
+    "dev:api": "npm --prefix apps/api start",
+    "dev:web": "npm --prefix apps/web run dev",
     "db:backup": "node scripts/backup.js",
     "db:restore": "node scripts/restore.js"
   },

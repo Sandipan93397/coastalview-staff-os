@@ -1,0 +1,1281 @@
+{
+  "roles": [
+    {
+      "id": "role_owner",
+      "name": "owner",
+      "description": "Property Owner - Full Access & Audit",
+      "created_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "role_manager",
+      "name": "manager",
+      "description": "General Manager - Full Access & Approvals",
+      "created_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "role_reception",
+      "name": "reception",
+      "description": "Front Desk & Guest Services",
+      "created_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "role_waiter",
+      "name": "waiter",
+      "description": "Food & Beverage Order Taking & Delivery",
+      "created_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "role_cook",
+      "name": "cook",
+      "description": "Kitchen Chef & Ticket Preparation",
+      "created_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "role_housekeeping",
+      "name": "housekeeping",
+      "description": "Housekeeping & Room Cleanliness",
+      "created_at": "2026-11-28T05:58:29.585Z"
+    }
+  ],
+  "permissions": [
+    {
+      "id": "perm_users_view",
+      "code": "users:view",
+      "description": "Permission to users:view"
+    },
+    {
+      "id": "perm_users_manage",
+      "code": "users:manage",
+      "description": "Permission to users:manage"
+    },
+    {
+      "id": "perm_roles_manage",
+      "code": "roles:manage",
+      "description": "Permission to roles:manage"
+    },
+    {
+      "id": "perm_settings_view",
+      "code": "settings:view",
+      "description": "Permission to settings:view"
+    },
+    {
+      "id": "perm_settings_manage",
+      "code": "settings:manage",
+      "description": "Permission to settings:manage"
+    },
+    {
+      "id": "perm_audit_view",
+      "code": "audit:view",
+      "description": "Permission to audit:view"
+    },
+    {
+      "id": "perm_dashboard_view",
+      "code": "dashboard:view",
+      "description": "Permission to dashboard:view"
+    },
+    {
+      "id": "perm_rooms_view",
+      "code": "rooms:view",
+      "description": "Permission to rooms:view"
+    },
+    {
+      "id": "perm_rooms_status_manage",
+      "code": "rooms:status:manage",
+      "description": "Permission to rooms:status:manage"
+    },
+    {
+      "id": "perm_reservations_manage",
+      "code": "reservations:manage",
+      "description": "Permission to reservations:manage"
+    },
+    {
+      "id": "perm_guests_manage",
+      "code": "guests:manage",
+      "description": "Permission to guests:manage"
+    },
+    {
+      "id": "perm_checkin_perform",
+      "code": "checkin:perform",
+      "description": "Permission to checkin:perform"
+    },
+    {
+      "id": "perm_checkout_perform",
+      "code": "checkout:perform",
+      "description": "Permission to checkout:perform"
+    },
+    {
+      "id": "perm_billing_settle",
+      "code": "billing:settle",
+      "description": "Permission to billing:settle"
+    },
+    {
+      "id": "perm_invoice_generate",
+      "code": "invoice:generate",
+      "description": "Permission to invoice:generate"
+    },
+    {
+      "id": "perm_pos_order_create",
+      "code": "pos:order:create",
+      "description": "Permission to pos:order:create"
+    },
+    {
+      "id": "perm_pos_order_view",
+      "code": "pos:order:view",
+      "description": "Permission to pos:order:view"
+    },
+    {
+      "id": "perm_pos_order_cancel",
+      "code": "pos:order:cancel",
+      "description": "Permission to pos:order:cancel"
+    },
+    {
+      "id": "perm_menu_manage",
+      "code": "menu:manage",
+      "description": "Permission to menu:manage"
+    },
+    {
+      "id": "perm_kitchen_view",
+      "code": "kitchen:view",
+      "description": "Permission to kitchen:view"
+    },
+    {
+      "id": "perm_kitchen_ticket_update",
+      "code": "kitchen:ticket:update",
+      "description": "Permission to kitchen:ticket:update"
+    },
+    {
+      "id": "perm_housekeeping_view",
+      "code": "housekeeping:view",
+      "description": "Permission to housekeeping:view"
+    },
+    {
+      "id": "perm_housekeeping_update",
+      "code": "housekeeping:update",
+      "description": "Permission to housekeeping:update"
+    },
+    {
+      "id": "perm_alarm_view",
+      "code": "alarm:view",
+      "description": "Permission to alarm:view"
+    },
+    {
+      "id": "perm_alarm_claim",
+      "code": "alarm:claim",
+      "description": "Permission to alarm:claim"
+    },
+    {
+      "id": "perm_alarm_create",
+      "code": "alarm:create",
+      "description": "Permission to alarm:create"
+    },
+    {
+      "id": "perm_alarm_resolve",
+      "code": "alarm:resolve",
+      "description": "Permission to alarm:resolve"
+    },
+    {
+      "id": "perm_order_approve",
+      "code": "order:approve",
+      "description": "Permission to order:approve"
+    },
+    {
+      "id": "perm_reports_view",
+      "code": "reports:view",
+      "description": "Permission to reports:view"
+    }
+  ],
+  "rolePermissions": [
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_users_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_users_manage"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_roles_manage"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_settings_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_settings_manage"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_audit_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_dashboard_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_rooms_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_rooms_status_manage"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_reservations_manage"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_guests_manage"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_checkin_perform"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_checkout_perform"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_billing_settle"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_invoice_generate"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_pos_order_create"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_pos_order_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_pos_order_cancel"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_menu_manage"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_kitchen_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_kitchen_ticket_update"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_housekeeping_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_housekeeping_update"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_alarm_view"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_alarm_claim"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_alarm_create"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_alarm_resolve"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_order_approve"
+    },
+    {
+      "role_id": "role_owner",
+      "permission_id": "perm_reports_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_users_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_users_manage"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_roles_manage"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_settings_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_settings_manage"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_audit_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_dashboard_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_rooms_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_rooms_status_manage"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_reservations_manage"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_guests_manage"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_checkin_perform"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_checkout_perform"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_billing_settle"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_invoice_generate"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_pos_order_create"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_pos_order_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_pos_order_cancel"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_menu_manage"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_kitchen_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_kitchen_ticket_update"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_housekeeping_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_housekeeping_update"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_alarm_view"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_alarm_claim"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_alarm_create"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_alarm_resolve"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_order_approve"
+    },
+    {
+      "role_id": "role_manager",
+      "permission_id": "perm_reports_view"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_dashboard_view"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_rooms_view"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_rooms_status_manage"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_reservations_manage"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_guests_manage"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_checkin_perform"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_checkout_perform"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_billing_settle"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_invoice_generate"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_pos_order_create"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_pos_order_view"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_housekeeping_view"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_alarm_view"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_alarm_claim"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_alarm_create"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_alarm_resolve"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_order_approve"
+    },
+    {
+      "role_id": "role_reception",
+      "permission_id": "perm_reports_view"
+    },
+    {
+      "role_id": "role_waiter",
+      "permission_id": "perm_pos_order_create"
+    },
+    {
+      "role_id": "role_waiter",
+      "permission_id": "perm_pos_order_view"
+    },
+    {
+      "role_id": "role_waiter",
+      "permission_id": "perm_alarm_view"
+    },
+    {
+      "role_id": "role_waiter",
+      "permission_id": "perm_alarm_claim"
+    },
+    {
+      "role_id": "role_waiter",
+      "permission_id": "perm_alarm_create"
+    },
+    {
+      "role_id": "role_waiter",
+      "permission_id": "perm_alarm_resolve"
+    },
+    {
+      "role_id": "role_waiter",
+      "permission_id": "perm_order_approve"
+    },
+    {
+      "role_id": "role_waiter",
+      "permission_id": "perm_reports_view"
+    },
+    {
+      "role_id": "role_cook",
+      "permission_id": "perm_kitchen_view"
+    },
+    {
+      "role_id": "role_cook",
+      "permission_id": "perm_kitchen_ticket_update"
+    },
+    {
+      "role_id": "role_cook",
+      "permission_id": "perm_alarm_view"
+    },
+    {
+      "role_id": "role_cook",
+      "permission_id": "perm_alarm_claim"
+    },
+    {
+      "role_id": "role_cook",
+      "permission_id": "perm_alarm_create"
+    },
+    {
+      "role_id": "role_cook",
+      "permission_id": "perm_alarm_resolve"
+    },
+    {
+      "role_id": "role_cook",
+      "permission_id": "perm_order_approve"
+    },
+    {
+      "role_id": "role_cook",
+      "permission_id": "perm_reports_view"
+    },
+    {
+      "role_id": "role_housekeeping",
+      "permission_id": "perm_housekeeping_view"
+    },
+    {
+      "role_id": "role_housekeeping",
+      "permission_id": "perm_housekeeping_update"
+    },
+    {
+      "role_id": "role_housekeeping",
+      "permission_id": "perm_rooms_view"
+    },
+    {
+      "role_id": "role_housekeeping",
+      "permission_id": "perm_rooms_status_manage"
+    },
+    {
+      "role_id": "role_housekeeping",
+      "permission_id": "perm_alarm_view"
+    },
+    {
+      "role_id": "role_housekeeping",
+      "permission_id": "perm_alarm_claim"
+    },
+    {
+      "role_id": "role_housekeeping",
+      "permission_id": "perm_alarm_create"
+    },
+    {
+      "role_id": "role_housekeeping",
+      "permission_id": "perm_alarm_resolve"
+    }
+  ],
+  "users": [
+    {
+      "id": "usr_owner",
+      "email": "owner@coastalview.local",
+      "full_name": "Anirban Banerjee",
+      "role_id": "role_owner",
+      "password_hash": "$2a$10$DUaOP6rNlQmxhzZZvvPBAuOv5nH1OkJ3MEOMEHh655CpVU/C7YaNS",
+      "totp_secret": "JBSWY3DPEHPK3PXP",
+      "totp_enabled": true,
+      "is_active": true,
+      "failed_login_count": 0,
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "usr_manager",
+      "email": "manager@coastalview.local",
+      "full_name": "Pooja Sharma",
+      "role_id": "role_manager",
+      "password_hash": "$2a$10$x3KYAxmo8CcfbOL9ZRKZi.zt4GAcFO6lNKG9upx1YIHAiseUPuJ26",
+      "totp_secret": "JBSWY3DPEHPK3PXP",
+      "totp_enabled": true,
+      "is_active": true,
+      "failed_login_count": 0,
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "usr_reception",
+      "email": "reception@coastalview.local",
+      "full_name": "Siddharth Roy",
+      "role_id": "role_reception",
+      "password_hash": "$2a$10$gToAdpu.cfoew0JRVa1EJuRcb1Ap2CrgsYTtSKhds//oZ/mpdlPbC",
+      "totp_secret": null,
+      "totp_enabled": false,
+      "is_active": true,
+      "failed_login_count": 0,
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T06:19:45.630Z",
+      "locked_until": null
+    },
+    {
+      "id": "usr_waiter",
+      "email": "waiter@coastalview.local",
+      "full_name": "Amit Halder",
+      "role_id": "role_waiter",
+      "password_hash": "$2a$10$t7CDAd5B5gnzj6y9t4ZpxOHCyjQH.mK2mWFENL2YYNR6Laa74TtgC",
+      "totp_secret": null,
+      "totp_enabled": false,
+      "is_active": true,
+      "failed_login_count": 0,
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "usr_cook",
+      "email": "cook@coastalview.local",
+      "full_name": "Chef Suresh Das",
+      "role_id": "role_cook",
+      "password_hash": "$2a$10$k39s35JheHiC5J4OmjeTf.NXX/V78Zpk70Ww2n7ubb7nHc5UsvNy.",
+      "totp_secret": null,
+      "totp_enabled": false,
+      "is_active": true,
+      "failed_login_count": 0,
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "usr_housekeeping",
+      "email": "housekeeping@coastalview.local",
+      "full_name": "Rina Mondal",
+      "role_id": "role_housekeeping",
+      "password_hash": "$2a$10$4Jo1CHfuFPw97gcXxthsSecoUrYHU5C8Gkns7BLiTIaSc/qaFKXjm",
+      "totp_secret": null,
+      "totp_enabled": false,
+      "is_active": true,
+      "failed_login_count": 0,
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    }
+  ],
+  "userSessions": [
+    {
+      "id": "sess_1371c84c-49c9-4ad4-852c-775e0d679f76",
+      "user_id": "usr_reception",
+      "token_hash": "521d2d517aa4178340eafcc6aa9f6a896da1b90ac74efd0a5e278ecb83b16e5b",
+      "user_agent": "node",
+      "ip_address": "::1",
+      "is_revoked": false,
+      "expires_at": "2026-12-05T06:19:34.937Z",
+      "created_at": "2026-11-28T06:19:34.937Z",
+      "last_active_at": "2026-11-28T06:19:35.091Z"
+    },
+    {
+      "id": "sess_f6854fce-e67c-4029-8ddb-515fa1a09a3a",
+      "user_id": "usr_reception",
+      "token_hash": "4f5f59a3f0cf1d89952c099480b710d312239caa0886cd905d67061bb039208c",
+      "user_agent": "node",
+      "ip_address": "::1",
+      "is_revoked": false,
+      "expires_at": "2026-12-05T06:19:45.515Z",
+      "created_at": "2026-11-28T06:19:45.515Z",
+      "last_active_at": "2026-11-28T06:19:45.652Z"
+    }
+  ],
+  "loginAttempts": [
+    {
+      "id": "3bcfa864-7a7c-4056-a9a2-0aaf649a325f",
+      "email": "reception@coastalview.local",
+      "ip_address": "::1",
+      "success": true,
+      "attempted_at": "2026-11-28T06:19:34.937Z"
+    },
+    {
+      "id": "b07a520b-137d-48bb-8cb6-09ad6648cef8",
+      "email": "reception@coastalview.local",
+      "ip_address": "::1",
+      "success": true,
+      "attempted_at": "2026-11-28T06:19:45.515Z"
+    }
+  ],
+  "auditLogs": [
+    {
+      "id": "aud_1d609644-07b0-4c44-9e36-e13c6193069f",
+      "user_id": "usr_reception",
+      "action": "auth:login",
+      "entity_type": "user_session",
+      "entity_id": "sess_1371c84c-49c9-4ad4-852c-775e0d679f76",
+      "before_state": null,
+      "after_state": null,
+      "reason": null,
+      "ip_address": "::1",
+      "created_at": "2026-11-28T06:19:35.070Z"
+    },
+    {
+      "id": "aud_da9e0ad6-9f84-4a3b-9bfd-cf4e0523f38d",
+      "user_id": "usr_reception",
+      "action": "auth:login",
+      "entity_type": "user_session",
+      "entity_id": "sess_f6854fce-e67c-4029-8ddb-515fa1a09a3a",
+      "before_state": null,
+      "after_state": null,
+      "reason": null,
+      "ip_address": "::1",
+      "created_at": "2026-11-28T06:19:45.635Z"
+    },
+    {
+      "id": "aud_8f890800-a755-4ff2-ae32-7132a339df73",
+      "user_id": "usr_reception",
+      "action": "room:rate_change",
+      "entity_type": "room",
+      "entity_id": "rm_103",
+      "before_state": "{\"ratePaise\":280000}",
+      "after_state": "{\"ratePaise\":280000}",
+      "reason": "Manual room rate update",
+      "ip_address": "::1",
+      "created_at": "2026-11-28T06:19:45.654Z"
+    }
+  ],
+  "systemSettings": [
+    {
+      "key": "hotel_name",
+      "value": "\"Hotel Coastal View Manage by Ani's\"",
+      "description": "Default system setting for hotel_name",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "property_tagline",
+      "value": "\"Coastal Hospitality, Effortless Operations\"",
+      "description": "Default system setting for property_tagline",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "property_address",
+      "value": "\"PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455\"",
+      "description": "Default system setting for property_address",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "total_rooms",
+      "value": "16",
+      "description": "Default system setting for total_rooms",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "total_floors",
+      "value": "2",
+      "description": "Default system setting for total_floors",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "gstin",
+      "value": "\"19BDJPD6308M1Z9\"",
+      "description": "Default system setting for gstin",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "contact_phone",
+      "value": "\"78120 27551, +91 96205 36361\"",
+      "description": "Default system setting for contact_phone",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "contact_email",
+      "value": "\"coastalviewbyanis@gmail.com\"",
+      "description": "Default system setting for contact_email",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "checkout_time",
+      "value": "\"9:30 A.M.\"",
+      "description": "Default system setting for checkout_time",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    },
+    {
+      "key": "currency_code",
+      "value": "\"INR\"",
+      "description": "Default system setting for currency_code",
+      "updated_at": "2026-11-28T06:19:13.985Z"
+    }
+  ],
+  "roomTypes": [
+    {
+      "id": "rt_deluxe",
+      "name": "Deluxe Room",
+      "base_rate_paise": 250000,
+      "base_occupancy": 2,
+      "max_occupancy": 3,
+      "extra_bed_rate_paise": 50000
+    },
+    {
+      "id": "rt_suite",
+      "name": "Executive Suite",
+      "base_rate_paise": 300000,
+      "base_occupancy": 2,
+      "max_occupancy": 4,
+      "extra_bed_rate_paise": 50000
+    }
+  ],
+  "rooms": [
+    {
+      "id": "rm_101",
+      "room_number": "101",
+      "floor": 1,
+      "room_type_id": "rt_deluxe",
+      "status": "occupied",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_102",
+      "room_number": "102",
+      "floor": 1,
+      "room_type_id": "rt_deluxe",
+      "status": "occupied",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_103",
+      "room_number": "103",
+      "floor": 1,
+      "room_type_id": "rt_deluxe",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T06:19:45.652Z",
+      "custom_rate_paise": 280000
+    },
+    {
+      "id": "rm_104",
+      "room_number": "104",
+      "floor": 1,
+      "room_type_id": "rt_deluxe",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_105",
+      "room_number": "105",
+      "floor": 1,
+      "room_type_id": "rt_deluxe",
+      "status": "dirty",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_106",
+      "room_number": "106",
+      "floor": 1,
+      "room_type_id": "rt_deluxe",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_107",
+      "room_number": "107",
+      "floor": 1,
+      "room_type_id": "rt_deluxe",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_201",
+      "room_number": "201",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_202",
+      "room_number": "202",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_203",
+      "room_number": "203",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_204",
+      "room_number": "204",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "maintenance",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_205",
+      "room_number": "205",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_206",
+      "room_number": "206",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_207",
+      "room_number": "207",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_208",
+      "room_number": "208",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "rm_209",
+      "room_number": "209",
+      "floor": 2,
+      "room_type_id": "rt_suite",
+      "status": "available",
+      "created_at": "2026-11-28T05:58:29.585Z",
+      "updated_at": "2026-11-28T05:58:29.585Z"
+    }
+  ],
+  "roomStatusHistory": [],
+  "taxRates": [
+    {
+      "id": "tax_room_slab1",
+      "category": "room_accommodation",
+      "slab_min_paise": 0,
+      "slab_max_paise": 750000,
+      "rate_percent": 12,
+      "effective_from": "2024-01-01T00:00:00.000Z",
+      "effective_to": null,
+      "notes": "12% GST for room tariffs <= ₹7,500 [CONFIRM WITH CA]"
+    },
+    {
+      "id": "tax_food_gst",
+      "category": "restaurant_food",
+      "slab_min_paise": 0,
+      "slab_max_paise": 0,
+      "rate_percent": 5,
+      "effective_from": "2024-01-01T00:00:00.000Z",
+      "effective_to": null,
+      "notes": "5% GST on Restaurant Services [CONFIRM WITH CA]"
+    }
+  ],
+  "guests": [
+    {
+      "id": "gst_101",
+      "full_name": "Rahul Sen",
+      "mobile": "9876543210",
+      "email": "rahul.sen@example.com",
+      "visits_count": 1,
+      "created_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "gst_102",
+      "full_name": "Meera Das",
+      "mobile": "9123456780",
+      "email": "meera.das@example.com",
+      "visits_count": 1,
+      "created_at": "2026-11-28T05:58:29.585Z"
+    }
+  ],
+  "reservations": [
+    {
+      "id": "res_cb8312d3-2f62-46dc-b058-719e2435eab3",
+      "guest_id": "gst_101",
+      "status": "confirmed",
+      "booked_by": "usr_reception",
+      "created_at": "2026-11-28T05:58:30.345Z",
+      "updated_at": "2026-11-28T05:58:30.345Z"
+    },
+    {
+      "id": "res_c18cb883-f995-453b-afed-60682d29b82e",
+      "guest_id": "gst_102",
+      "status": "confirmed",
+      "booked_by": "usr_reception",
+      "created_at": "2026-11-28T05:58:30.347Z",
+      "updated_at": "2026-11-28T05:58:30.347Z"
+    }
+  ],
+  "reservationRooms": [
+    {
+      "id": "rr_7666b505-0e1d-4bc4-8bc5-9bebca6149cc",
+      "reservation_id": "res_cb8312d3-2f62-46dc-b058-719e2435eab3",
+      "room_id": "rm_101",
+      "check_in_date": "2026-11-27",
+      "check_out_date": "2026-11-29",
+      "rate_per_night_paise": 250000,
+      "gst_rate_percent": 12,
+      "status": "confirmed",
+      "created_at": "2026-11-28T05:58:30.345Z"
+    },
+    {
+      "id": "rr_b76d2ccf-a4e6-4b0c-9cf8-c2a1ab43f7d9",
+      "reservation_id": "res_c18cb883-f995-453b-afed-60682d29b82e",
+      "room_id": "rm_102",
+      "check_in_date": "2026-11-27",
+      "check_out_date": "2026-11-29",
+      "rate_per_night_paise": 250000,
+      "gst_rate_percent": 12,
+      "status": "confirmed",
+      "created_at": "2026-11-28T05:58:30.347Z"
+    }
+  ],
+  "groupBookings": [],
+  "stays": [
+    {
+      "id": "sty_seed_101",
+      "group_booking_id": "grp_seed_101",
+      "room_id": "rm_101",
+      "room_number": "101",
+      "rent_per_night_paise": 250000,
+      "discount_value": 0,
+      "discount_type": "%",
+      "gst_inclusive": true,
+      "gst_percent": 12,
+      "check_in_date": "2026-11-27",
+      "check_out_date": "2026-11-29",
+      "bed_charge_paise": 0,
+      "bed_charge_mode": "fixed",
+      "other_charge_paise": 0,
+      "other_charge_mode": "fixed",
+      "status": "active",
+      "created_at": "2026-11-28T05:58:29.585Z"
+    },
+    {
+      "id": "sty_seed_102",
+      "group_booking_id": "grp_seed_102",
+      "room_id": "rm_102",
+      "room_number": "102",
+      "rent_per_night_paise": 250000,
+      "discount_value": 0,
+      "discount_type": "%",
+      "gst_inclusive": true,
+      "gst_percent": 12,
+      "check_in_date": "2026-11-27",
+      "check_out_date": "2026-11-29",
+      "bed_charge_paise": 0,
+      "bed_charge_mode": "fixed",
+      "other_charge_paise": 0,
+      "other_charge_mode": "fixed",
+      "status": "active",
+      "created_at": "2026-11-28T05:58:29.585Z"
+    }
+  ],
+  "stayOccupants": [],
+  "complianceTasks": [],
+  "menuCategories": [
+    {
+      "id": "cat_beverages",
+      "name": "Beverages",
+      "display_order": 1
+    },
+    {
+      "id": "cat_breakfast",
+      "name": "Breakfast",
+      "display_order": 2
+    },
+    {
+      "id": "cat_snacks",
+      "name": "Snacks",
+      "display_order": 3
+    },
+    {
+      "id": "cat_main",
+      "name": "Main Course",
+      "display_order": 4
+    },
+    {
+      "id": "cat_dessert",
+      "name": "Dessert",
+      "display_order": 5
+    }
+  ],
+  "menuItems": [
+    {
+      "id": "menu_chai",
+      "category_id": "cat_beverages",
+      "name": "Masala Chai",
+      "price_paise": 3000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 5
+    },
+    {
+      "id": "menu_coffee",
+      "category_id": "cat_beverages",
+      "name": "Filter Coffee",
+      "price_paise": 5000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 5
+    },
+    {
+      "id": "menu_lime_soda",
+      "category_id": "cat_beverages",
+      "name": "Fresh Lime Soda",
+      "price_paise": 7000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 5
+    },
+    {
+      "id": "menu_water",
+      "category_id": "cat_beverages",
+      "name": "Mineral Water (1L)",
+      "price_paise": 3000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 1
+    },
+    {
+      "id": "menu_paratha",
+      "category_id": "cat_breakfast",
+      "name": "Aloo Paratha with Curd",
+      "price_paise": 12000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 15
+    },
+    {
+      "id": "menu_omelette",
+      "category_id": "cat_breakfast",
+      "name": "Bread Omelette / Toast",
+      "price_paise": 10000,
+      "tax_percent": 5,
+      "is_veg": false,
+      "is_sold_out": false,
+      "prep_time_minutes": 10
+    },
+    {
+      "id": "menu_sandwich",
+      "category_id": "cat_snacks",
+      "name": "Veg Sandwich",
+      "price_paise": 9000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 10
+    },
+    {
+      "id": "menu_fries",
+      "category_id": "cat_snacks",
+      "name": "French Fries",
+      "price_paise": 11000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 10
+    },
+    {
+      "id": "menu_paneer",
+      "category_id": "cat_main",
+      "name": "Paneer Butter Masala",
+      "price_paise": 24000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 20
+    },
+    {
+      "id": "menu_dal_rice",
+      "category_id": "cat_main",
+      "name": "Dal Tadka & Rice",
+      "price_paise": 18000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 15
+    },
+    {
+      "id": "menu_jamun",
+      "category_id": "cat_dessert",
+      "name": "Gulab Jamun (2)",
+      "price_paise": 8000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 3
+    },
+    {
+      "id": "menu_icecream",
+      "category_id": "cat_dessert",
+      "name": "Ice Cream",
+      "price_paise": 7000,
+      "tax_percent": 5,
+      "is_veg": true,
+      "is_sold_out": false,
+      "prep_time_minutes": 2
+    }
+  ],
+  "orders": [],
+  "orderItems": [],
+  "folioCharges": [],
+  "alarms": [],
+  "alarmEvents": [],
+  "guestPortalTokens": [
+    {
+      "id": "gpt_964a5a8a-e222-42e1-8d7c-8ce642610c1a",
+      "stay_id": "sty_seed_101",
+      "room_number": "101",
+      "token": "stk_101_98714ba5",
+      "guest_name": "Ananya Sen",
+      "mobile": "9876543210",
+      "expires_at": "2026-12-05T05:58:30.348Z",
+      "created_at": "2026-11-28T05:58:30.348Z"
+    },
+    {
+      "id": "gpt_e724db18-4b46-4751-aa6e-5cf56bcb2cc8",
+      "stay_id": "sty_seed_102",
+      "room_number": "102",
+      "token": "stk_102_50d2a443",
+      "guest_name": "Rajesh Sharma",
+      "mobile": "9876543211",
+      "expires_at": "2026-12-05T05:58:30.350Z",
+      "created_at": "2026-11-28T05:58:30.350Z"
+    }
+  ],
+  "portalServiceRequests": [],
+  "invoices": [],
+  "externalPayments": [],
+  "idempotencyRecords": {}
+}

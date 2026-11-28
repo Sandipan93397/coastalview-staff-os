@@ -329,7 +329,7 @@ export const CheckInPage: React.FC = () => {
                 <thead>
                   <tr className="bg-[#f3ece0]/60 border-b border-[#e1d8c6] text-[#6b7468]">
                     <th className="p-2.5">ROOM</th>
-                    <th className="p-2.5">RENT/NIGHT</th>
+                    <th className="p-2.5">RENT/NIGHT (MANUAL)</th>
                     <th className="p-2.5">DISCOUNT</th>
                     <th className="p-2.5">FINAL RENT</th>
                     <th className="p-2.5">GST</th>
@@ -349,7 +349,28 @@ export const CheckInPage: React.FC = () => {
                     return (
                       <tr key={alloc.roomId}>
                         <td className="p-2.5 font-bold text-[#14307a]">{alloc.roomNumber}</td>
-                        <td className="p-2.5 font-mono">{formatPaiseToINR(alloc.rentPerNightPaise)}</td>
+                        <td className="p-2.5">
+                          <div className="flex items-center gap-1 font-mono">
+                            <span className="text-gray-500 font-sans text-xs">₹</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="100"
+                              value={alloc.rentPerNightPaise / 100}
+                              onChange={(e) => {
+                                const val = Math.round(Number(e.target.value || 0) * 100);
+                                setAllocations(prev => {
+                                  const next = [...prev];
+                                  next[idx] = { ...next[idx], rentPerNightPaise: val };
+                                  return next;
+                                });
+                              }}
+                              className="w-20 px-2 py-1 text-xs font-bold border border-[#e1d8c6] rounded bg-white text-[#14307a] focus:ring-1 focus:ring-blue-500"
+                              title="Manually set room rate for this check-in"
+                            />
+                          </div>
+                          <span className="text-[10px] text-[#6b7468] block">manual price</span>
+                        </td>
                         <td className="p-2.5">{alloc.discount}{alloc.discountType}</td>
                         <td className="p-2.5 font-bold text-[#1f7a4d] font-mono">{formatPaiseToINR(c.netTariff)}</td>
                         <td className="p-2.5 font-mono">{formatPaiseToINR(c.gstPaise)}</td>
@@ -535,7 +556,7 @@ export const CheckInPage: React.FC = () => {
       <Dialog
         isOpen={roomPickerIndex !== null}
         onClose={() => setRoomPickerIndex(null)}
-        title="Choose Rooms to Allocate (16 Rooms across 2 Floors)"
+        title="Choose Rooms to Allocate (16 Rooms: 1st Floor 101–107 · 2nd Floor 201–209)"
       >
         <div className="space-y-3">
           <p className="text-xs text-[#6b7468]">

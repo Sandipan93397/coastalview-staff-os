@@ -146,8 +146,8 @@ export async function seedDatabase(customDb = db) {
     extra_bed_rate_paise: 50000
   });
 
-  // 6. Seed 16 Rooms Across 2 Floors
-  for (let r = 101; r <= 108; r++) {
+  // 6. Seed 16 Rooms Across 2 Floors (1st Floor: 101-107, 2nd Floor: 201-209)
+  for (let r = 101; r <= 107; r++) {
     const status = (r === 101 || r === 102) ? "occupied" : (r === 105 ? "dirty" : "available");
     customDb.insertRoom({
       id: `rm_${r}`,
@@ -160,7 +160,7 @@ export async function seedDatabase(customDb = db) {
     });
   }
 
-  for (let r = 201; r <= 208; r++) {
+  for (let r = 201; r <= 209; r++) {
     const status = r === 204 ? "maintenance" : "available";
     customDb.insertRoom({
       id: `rm_${r}`,

@@ -146,6 +146,7 @@ export interface RoomRecord {
   floor: number;
   room_type_id: string;
   status: RoomStatus;
+  custom_rate_paise?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -644,6 +645,23 @@ export class MemoryDbClient {
       created_at: new Date().toISOString()
     });
 
+    this.save();
+    return true;
+  }
+
+  updateRoomRate(roomId: string, ratePaise: number): boolean {
+    const room = this.findRoomById(roomId);
+    if (!room) return false;
+    room.custom_rate_paise = ratePaise;
+    room.updated_at = new Date().toISOString();
+    this.save();
+    return true;
+  }
+
+  updateRoomTypeBaseRate(roomTypeId: string, baseRatePaise: number): boolean {
+    const rt = this.data.roomTypes.find(t => t.id === roomTypeId);
+    if (!rt) return false;
+    rt.base_rate_paise = baseRatePaise;
     this.save();
     return true;
   }

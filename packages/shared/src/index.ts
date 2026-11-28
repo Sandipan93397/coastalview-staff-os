@@ -132,6 +132,7 @@ export interface RoomDTO {
   roomTypeName: string;
   status: RoomStatus;
   baseRatePaise: number;
+  onlineRatePaise?: number;
   currentStay?: {
     guestName: string;
     mobile: string;

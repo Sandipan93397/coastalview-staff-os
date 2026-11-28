@@ -27,8 +27,9 @@ describe("Stage 1: Rooms, Rates & Concurrency Tests", () => {
 
     const floor1 = res.body.rooms.filter((r: any) => r.floor === 1);
     const floor2 = res.body.rooms.filter((r: any) => r.floor === 2);
-    expect(floor1.length).toBe(8);
-    expect(floor2.length).toBe(8);
+    // Floor 1: 101 to 107 (7 rooms); Floor 2: 201 to 209 (9 rooms) = 16 rooms
+    expect(floor1.length).toBe(7);
+    expect(floor2.length).toBe(9);
 
     // Verify occupied room 101 has currentStay guest info
     const rm101 = res.body.rooms.find((r: any) => r.roomNumber === "101");

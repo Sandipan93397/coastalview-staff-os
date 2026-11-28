@@ -292,7 +292,7 @@ export const GuestPortalPage: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder="e.g. 101, 108, 204"
+                placeholder="e.g. 101, 107, 201, 209"
                 value={verifyRoomNumber}
                 onChange={e => setVerifyRoomNumber(e.target.value)}
                 required

@@ -98,12 +98,12 @@ describe("Stage 4: Notifications, Atomic Claim & Alarm Engine Tests", () => {
       .post("/api/v1/alarms")
       .set("Cookie", receptionCookie)
       .send({
-        title: "Room 108 Guest Call Bell",
-        description: "Guest assistance bell pressed in Room 108",
+        title: "Room 107 Guest Call Bell",
+        description: "Guest assistance bell pressed in Room 107",
         category: "order",
         urgency: "high",
         targetRoles: ["waiter"],
-        roomNumber: "108"
+        roomNumber: "107"
       });
     const alarmId = createRes.body.alarm.id;
 

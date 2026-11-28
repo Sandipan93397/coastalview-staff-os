@@ -49,7 +49,8 @@ roomsRouter.get("/", requireAuth, requirePermission(PermissionCode.ROOMS_VIEW), 
       roomTypeId: r.room_type_id,
       roomTypeName: rType?.name || "Standard Room",
       status: r.status,
-      baseRatePaise: rType?.base_rate_paise || 250000,
+      baseRatePaise: r.custom_rate_paise || rType?.base_rate_paise || 250000,
+      onlineRatePaise: rType?.base_rate_paise || 250000,
       currentStay
     };
   });
@@ -107,4 +108,53 @@ roomsRouter.patch("/:id/status", requireAuth, requirePermission(PermissionCode.R
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
+});
+
+// 4. Update room price manually (Reception / Desk / Manager)
+roomsRouter.patch("/:id/rate", requireAuth, (req: Request, res: Response) => {
+  const roomId = String(req.params.id);
+  const { ratePaise, rateRupees } = req.body;
+  const targetPaise = ratePaise !== undefined ? Number(ratePaise) : Number(rateRupees) * 100;
+
+  if (isNaN(targetPaise) || targetPaise < 0) {
+    return res.status(400).json({ error: "Invalid rate provided. Must be non-negative number." });
+  }
+
+  const room = db.findRoomById(roomId);
+  if (!room) {
+    return res.status(404).json({ error: "Room not found." });
+  }
+
+  db.updateRoomRate(roomId, targetPaise);
+
+  logAudit({
+    userId: req.user?.id,
+    action: "room:rate_change",
+    entityType: "room",
+    entityId: roomId,
+    beforeState: { ratePaise: room.custom_rate_paise },
+    afterState: { ratePaise: targetPaise },
+    reason: "Manual room rate update",
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, message: `Room ${room.room_number} price updated to ₹${targetPaise / 100}`, ratePaise: targetPaise });
+});
+
+// 5. Update Online Booking Price for a Room Type (Manager only)
+roomsRouter.patch("/room-types/:id/price", requireAuth, (req: Request, res: Response) => {
+  const typeId = String(req.params.id);
+  const { baseRatePaise, baseRateRupees } = req.body;
+  const targetPaise = baseRatePaise !== undefined ? Number(baseRatePaise) : Number(baseRateRupees) * 100;
+
+  if (isNaN(targetPaise) || targetPaise <= 0) {
+    return res.status(400).json({ error: "Invalid online rate provided." });
+  }
+
+  const success = db.updateRoomTypeBaseRate(typeId, targetPaise);
+  if (!success) {
+    return res.status(404).json({ error: "Room type not found." });
+  }
+
+  res.json({ success: true, message: `Online booking rate updated to ₹${targetPaise / 100}` });
 });

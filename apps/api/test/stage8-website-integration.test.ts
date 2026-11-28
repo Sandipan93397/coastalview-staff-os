@@ -149,23 +149,23 @@ describe("Stage 8: Website Integration Tests (HMAC, Idempotency, Concurrency Exc
   });
 
   it("4. Concurrency exclusion: Website vs Reception booking for the last room -> exactly one wins", async () => {
-    // Pick an available deluxe room, say 108
-    const room108 = db.getRooms().find(r => r.room_number === "108")!;
-    expect(room108).toBeDefined();
+    // Pick an available deluxe room, say 107
+    const room107 = db.getRooms().find(r => r.room_number === "107")!;
+    expect(room107).toBeDefined();
 
-    // Fill all other deluxe rooms (101-107) for dates 2026-12-15 to 2026-12-16
+    // Fill all other deluxe rooms (101-106) for dates 2026-12-15 to 2026-12-16
     const testDates = { checkIn: "2026-12-15", checkOut: "2026-12-16" };
     const deluxeRooms = db.getRooms().filter(r => r.room_type_id === "rt_deluxe");
 
     for (const rm of deluxeRooms) {
-      if (rm.room_number !== "108") {
+      if (rm.room_number !== "107") {
         try {
           db.createReservation("gst_seed_1", rm.id, testDates.checkIn, testDates.checkOut, 250000, "usr_admin");
         } catch {}
       }
     }
 
-    // Now Room 108 is the ONLY remaining deluxe room for those dates
+    // Now Room 107 is the ONLY remaining deluxe room for those dates
     const availRes = await request(app)
       .get("/api/v1/integrations/website/availability")
       .query({ checkIn: testDates.checkIn, checkOut: testDates.checkOut });
@@ -186,14 +186,14 @@ describe("Stage 8: Website Integration Tests (HMAC, Idempotency, Concurrency Exc
     };
     const websiteHeaders = createSignedHeaders(websitePayload, "race_key_web");
 
-    // Request B: Reception direct walk-in reservation for room 108
+    // Request B: Reception direct walk-in reservation for room 107
     const receptionPromise = request(app)
       .post("/api/v1/reservations")
       .set("Cookie", receptionCookie)
       .send({
         guestName: "Contender Reception",
         mobile: "9831199992",
-        roomId: room108.id,
+        roomId: room107.id,
         checkInDate: testDates.checkIn,
         checkOutDate: testDates.checkOut
       });
