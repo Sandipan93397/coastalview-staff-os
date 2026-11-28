@@ -27,6 +27,7 @@ export const DashboardPage: React.FC = () => {
   // KDS & Waiter tickets
   const [kitchenOrders, setKitchenOrders] = useState<OrderDTO[]>([]);
   const [waiterOrders, setWaiterOrders] = useState<OrderDTO[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<OrderDTO[]>([]);
 
   const [summary, setSummary] = useState({
     totalRooms: 16,
@@ -36,6 +37,42 @@ export const DashboardPage: React.FC = () => {
     pendingDepartures: 2,
     revenueTodayPaise: 500000
   });
+
+  const loadPendingApprovals = async () => {
+    try {
+      const res = await fetch("/api/v1/orders/pending-approvals");
+      if (res.ok) {
+        const data = await res.json();
+        setPendingApprovals(data.pendingOrders || []);
+      }
+    } catch {}
+  };
+
+  const handleApproveOrder = async (orderId: string) => {
+    try {
+      const res = await fetch(`/api/v1/orders/${orderId}/approve`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" }
+      });
+      if (res.ok) {
+        loadPendingApprovals();
+        loadData();
+      }
+    } catch {}
+  };
+
+  const handleDeclineOrder = async (orderId: string) => {
+    try {
+      const res = await fetch(`/api/v1/orders/${orderId}/decline`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Declined by management" })
+      });
+      if (res.ok) {
+        loadPendingApprovals();
+      }
+    } catch {}
+  };
 
   const loadData = async () => {
     try {
@@ -82,6 +119,11 @@ export const DashboardPage: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    if (["manager", "owner", "reception"].includes(user?.role || "")) {
+      loadPendingApprovals();
+      const interval = setInterval(loadPendingApprovals, 5000);
+      return () => clearInterval(interval);
+    }
     if (user?.role === "cook") {
       loadKitchenTickets();
       const interval = setInterval(loadKitchenTickets, 5000);
@@ -508,6 +550,70 @@ export const DashboardPage: React.FC = () => {
         </Card>
       </div>
 
+      {/* Pending Room Bill Approvals from Guest Portal */}
+      {pendingApprovals.length > 0 && (
+        <Card className="bg-[#fff9eb] border-2 border-amber-400 p-4 shadow-sm animate-in fade-in">
+          <div className="flex justify-between items-center mb-3">
+            <div className="flex items-center gap-2">
+              <span className="text-xl">🔔</span>
+              <div>
+                <b className="text-sm font-bold text-[#b45309]">
+                  Guest Portal: Pending Room Bill Approvals ({pendingApprovals.length})
+                </b>
+                <p className="text-xs text-[#78350f]">
+                  Guests have charged food orders to their room bill. Review and approve to dispatch to kitchen.
+                </p>
+              </div>
+            </div>
+            <Button size="sm" variant="muted" onClick={loadPendingApprovals}>
+              🔄 Refresh
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {pendingApprovals.map((po) => (
+              <div key={po.id} className="bg-white p-3.5 rounded-xl border border-amber-300 space-y-2 shadow-xs">
+                <div className="flex justify-between items-center">
+                  <span className="bg-[#14307a] text-white font-extrabold text-xs px-2 py-0.5 rounded">
+                    ROOM {po.roomNumber}
+                  </span>
+                  <span className="font-mono text-xs font-bold text-[#b45309]">{po.orderNumber}</span>
+                </div>
+                <div className="text-xs text-[#1b2a22] divide-y divide-neutral-100">
+                  {po.items?.map((it, idx) => (
+                    <div key={idx} className="py-1 flex justify-between">
+                      <span>{it.quantity} × {it.name}</span>
+                      <span className="font-semibold">{formatPaiseToINR(it.totalPaise)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between font-bold pt-1 text-[#14307a]">
+                    <span>Total Bill:</span>
+                    <span>{formatPaiseToINR(po.totalPaise)}</span>
+                  </div>
+                </div>
+                <div className="flex gap-2 pt-1">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="flex-1 bg-[#2fa36b] hover:bg-[#258255] text-white font-bold"
+                    onClick={() => handleApproveOrder(po.id)}
+                  >
+                    ✓ Approve to Kitchen
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => handleDeclineOrder(po.id)}
+                  >
+                    ✕ Decline
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       {/* 16 Rooms Across 2 Floors Interactive Floor Plan */}
       <Card>
         <div className="flex justify-between items-center mb-3 flex-wrap gap-2">
@@ -695,6 +801,15 @@ export const DashboardPage: React.FC = () => {
                 </Button>
                 <Button variant="navy" className="w-full">
                   Request Housekeeping Cleaning
+                </Button>
+                <Button
+                  variant="muted"
+                  className="w-full text-xs font-bold"
+                  onClick={() => {
+                    window.open(`/guest`, "_blank");
+                  }}
+                >
+                  📱 Preview Guest Digital Portal (In-Room)
                 </Button>
               </div>
             </div>

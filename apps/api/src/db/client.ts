@@ -240,15 +240,42 @@ export interface OrderRecord {
   stay_id?: string | null;
   room_number?: string | null;
   guest_name?: string | null;
-  status: "placed" | "preparing" | "ready" | "delivered" | "cancelled";
+  status: "pending_approval" | "placed" | "preparing" | "ready" | "delivered" | "cancelled";
+  approval_status?: "pending" | "approved" | "declined" | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
   subtotal_paise: number;
   tax_paise: number;
   total_paise: number;
   payment_status: "charged_to_room" | "paid_cash" | "paid_upi" | "pending";
+  razorpay_order_id?: string | null;
+  razorpay_payment_id?: string | null;
   notes?: string | null;
   created_by?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+// Stage 5 Models
+export interface GuestPortalTokenRecord {
+  id: string;
+  stay_id: string;
+  room_number: string;
+  token: string;
+  guest_name: string;
+  mobile: string;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface PortalServiceRequestRecord {
+  id: string;
+  stay_id: string;
+  room_number: string;
+  request_type: "water" | "cleaning" | "linen" | "luggage" | "other";
+  notes?: string | null;
+  status: "pending" | "acknowledged" | "completed";
+  created_at: string;
 }
 
 export interface FolioChargeRecord {
@@ -322,6 +349,9 @@ export interface DatabaseState {
   // Stage 4
   alarms: AlarmRecord[];
   alarmEvents: AlarmEventRecord[];
+  // Stage 5
+  guestPortalTokens: GuestPortalTokenRecord[];
+  portalServiceRequests: PortalServiceRequestRecord[];
 }
 
 export class MemoryDbClient {
@@ -351,7 +381,9 @@ export class MemoryDbClient {
     orderItems: [],
     folioCharges: [],
     alarms: [],
-    alarmEvents: []
+    alarmEvents: [],
+    guestPortalTokens: [],
+    portalServiceRequests: []
   };
 
   public filePath: string | null = null;
@@ -850,7 +882,11 @@ export class MemoryDbClient {
     return this.data.folioCharges.filter(fc => fc.stay_id === stayId);
   }
 
-  createOrder(payload: CreateOrderPayload, staffUserId?: string): { order: OrderRecord; items: OrderItemRecord[] } {
+  createOrder(
+    payload: CreateOrderPayload,
+    staffUserId?: string,
+    source: "waiter" | "reception" | "guest_portal" = "waiter"
+  ): { order: OrderRecord; items: OrderItemRecord[] } {
     let stay: StayRecord | undefined;
     let room: RoomRecord | undefined;
 
@@ -914,16 +950,21 @@ export class MemoryDbClient {
     else if (payload.paymentMethod === "cash") paymentStatus = "paid_cash";
     else if (payload.paymentMethod === "upi") paymentStatus = "paid_upi";
 
+    const isPendingApproval = source === "guest_portal" && payload.paymentMethod === "room_bill";
+
     const orderRecord: OrderRecord = {
       id: orderId,
       order_number: orderNumber,
-      source: "waiter",
+      source,
       target_type: payload.targetType,
       room_id: room?.id || null,
       stay_id: stay?.id || null,
       room_number: payload.roomNumber || null,
       guest_name: stay ? "Checked-in Guest" : "Takeaway",
-      status: "placed",
+      status: isPendingApproval ? "pending_approval" : "placed",
+      approval_status: isPendingApproval ? "pending" : "approved",
+      approved_by: isPendingApproval ? null : (staffUserId || "System"),
+      approved_at: isPendingApproval ? null : now,
       subtotal_paise: subtotalPaise,
       tax_paise: taxPaise,
       total_paise: totalPaise,
@@ -937,8 +978,8 @@ export class MemoryDbClient {
     this.data.orders.push(orderRecord);
     this.data.orderItems.push(...orderItemsToInsert);
 
-    // If charged to room, post to stay folio in the exact same transaction
-    if (payload.targetType === "room" && stay) {
+    // If charged to room and already approved, post to stay folio immediately
+    if (payload.targetType === "room" && stay && !isPendingApproval) {
       for (const oi of orderItemsToInsert) {
         this.data.folioCharges.push({
           id: "fc_" + crypto.randomUUID(),
@@ -1121,6 +1162,108 @@ export class MemoryDbClient {
     return escalated;
   }
 
+  // Stage 5 Guest Portal & Approvals
+  approveOrder(orderId: string, managerId: string, managerName: string): { success: boolean; order?: OrderRecord; error?: string } {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return { success: false, error: "Order not found" };
+    if (order.status !== "pending_approval") {
+      return { success: false, error: "Order is not awaiting approval" };
+    }
+
+    const now = new Date().toISOString();
+    order.status = "placed";
+    order.approval_status = "approved";
+    order.approved_by = managerName;
+    order.approved_at = now;
+    order.updated_at = now;
+
+    // Post to folio now that it's approved
+    if (order.target_type === "room" && order.stay_id) {
+      const orderItems = this.data.orderItems.filter(oi => oi.order_id === order.id);
+      for (const oi of orderItems) {
+        this.data.folioCharges.push({
+          id: "fc_" + crypto.randomUUID(),
+          stay_id: order.stay_id,
+          order_id: order.id,
+          description: `${oi.item_name} (${order.order_number})`,
+          category: "Food",
+          quantity: oi.quantity,
+          unit_rate_paise: oi.unit_price_paise,
+          tax_percent: oi.tax_percent,
+          total_paise: oi.total_paise,
+          created_at: now
+        });
+      }
+    }
+
+    this.save();
+    return { success: true, order };
+  }
+
+  declineOrder(orderId: string, managerId: string, reason?: string): { success: boolean; order?: OrderRecord; error?: string } {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return { success: false, error: "Order not found" };
+    const now = new Date().toISOString();
+    order.status = "cancelled";
+    order.approval_status = "declined";
+    order.notes = reason ? `${order.notes || ""} [Declined: ${reason}]` : order.notes;
+    order.updated_at = now;
+    this.save();
+    return { success: true, order };
+  }
+
+  createGuestPortalToken(stayId: string, roomNumber: string, guestName: string, mobile: string): GuestPortalTokenRecord {
+    const existing = this.data.guestPortalTokens.find(t => t.stay_id === stayId);
+    if (existing) return existing;
+
+    const token = "stk_" + roomNumber + "_" + crypto.randomUUID().substring(0, 8);
+    const rec: GuestPortalTokenRecord = {
+      id: "gpt_" + crypto.randomUUID(),
+      stay_id: stayId,
+      room_number: roomNumber,
+      token,
+      guest_name: guestName,
+      mobile,
+      expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+      created_at: new Date().toISOString()
+    };
+    this.data.guestPortalTokens.push(rec);
+    this.save();
+    return rec;
+  }
+
+  findGuestPortalToken(token: string): GuestPortalTokenRecord | undefined {
+    return this.data.guestPortalTokens.find(t => t.token === token);
+  }
+
+  findGuestPortalTokenByRoom(roomNumber: string): GuestPortalTokenRecord | undefined {
+    return this.data.guestPortalTokens.find(t => t.room_number === roomNumber);
+  }
+
+  createServiceRequest(
+    stayId: string,
+    roomNumber: string,
+    requestType: "water" | "cleaning" | "linen" | "luggage" | "other",
+    notes?: string
+  ): PortalServiceRequestRecord {
+    const rec: PortalServiceRequestRecord = {
+      id: "psr_" + crypto.randomUUID(),
+      stay_id: stayId,
+      room_number: roomNumber,
+      request_type: requestType,
+      notes: notes || null,
+      status: "pending",
+      created_at: new Date().toISOString()
+    };
+    this.data.portalServiceRequests.push(rec);
+    this.save();
+    return rec;
+  }
+
+  getServiceRequests(): PortalServiceRequestRecord[] {
+    return this.data.portalServiceRequests;
+  }
+
   reset() {
     this.data = {
       roles: [],
@@ -1148,7 +1291,9 @@ export class MemoryDbClient {
       orderItems: [],
       folioCharges: [],
       alarms: [],
-      alarmEvents: []
+      alarmEvents: [],
+      guestPortalTokens: [],
+      portalServiceRequests: []
     };
     this.orderSequence = 0;
     this.save();

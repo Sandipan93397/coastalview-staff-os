@@ -48,7 +48,10 @@ export const PermissionCode = {
   ALARM_VIEW: "alarm:view",
   ALARM_CLAIM: "alarm:claim",
   ALARM_CREATE: "alarm:create",
-  ALARM_RESOLVE: "alarm:resolve"
+  ALARM_RESOLVE: "alarm:resolve",
+
+  // Approvals & Guest Portal
+  ORDER_APPROVE: "order:approve"
 } as const;
 
 export type PermissionCodeType = typeof PermissionCode[keyof typeof PermissionCode];
@@ -72,7 +75,8 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ALARM_VIEW,
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
-    PermissionCode.ALARM_RESOLVE
+    PermissionCode.ALARM_RESOLVE,
+    PermissionCode.ORDER_APPROVE
   ],
   waiter: [
     PermissionCode.POS_ORDER_CREATE,
@@ -80,7 +84,8 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ALARM_VIEW,
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
-    PermissionCode.ALARM_RESOLVE
+    PermissionCode.ALARM_RESOLVE,
+    PermissionCode.ORDER_APPROVE
   ],
   cook: [
     PermissionCode.KITCHEN_DISPLAY_VIEW,
@@ -88,7 +93,8 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ALARM_VIEW,
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
-    PermissionCode.ALARM_RESOLVE
+    PermissionCode.ALARM_RESOLVE,
+    PermissionCode.ORDER_APPROVE
   ],
   housekeeping: [
     PermissionCode.HOUSEKEEPING_VIEW,
@@ -215,7 +221,10 @@ export interface OrderDTO {
   targetType: "room" | "takeaway";
   roomNumber?: string;
   guestName?: string;
-  status: "placed" | "preparing" | "ready" | "delivered" | "cancelled";
+  status: "pending_approval" | "placed" | "preparing" | "ready" | "delivered" | "cancelled";
+  approvalStatus?: "pending" | "approved" | "declined";
+  approvedBy?: string;
+  approvedAt?: string;
   kitchenNotes?: string;
   items: {
     name: string;
@@ -276,6 +285,44 @@ export interface AlarmEventPayload {
   type: "alarm_created" | "alarm_claimed" | "alarm_silenced" | "alarm_escalated" | "alarm_resolved";
   alarm: AlarmDTO;
   message?: string;
+}
+
+// Stage 5 Models: Guest Portal & Razorpay Test Mode
+export interface GuestAccessPayload {
+  token?: string;
+  roomNumber?: string;
+  verificationKey?: string;
+}
+
+export interface GuestStayInfoDTO {
+  stayId: string;
+  roomNumber: string;
+  roomTypeName: string;
+  guestName: string;
+  checkInDate: string;
+  checkOutDate: string;
+  folioChargesPaise: number;
+}
+
+export interface GuestServiceRequestPayload {
+  requestType: "water" | "cleaning" | "linen" | "luggage" | "other";
+  notes?: string;
+}
+
+export interface RazorpayOrderDTO {
+  id: string;
+  amountPaise: number;
+  currency: string;
+  receipt: string;
+  status: string;
+  keyId: string;
+}
+
+export interface RazorpayVerifyPayload {
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+  orderId?: string;
 }
 
 // User auth schemas

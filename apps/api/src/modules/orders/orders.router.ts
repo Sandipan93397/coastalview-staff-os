@@ -204,3 +204,113 @@ ordersRouter.get("/waiter-tickets", requireAuth, requirePermission(PermissionCod
 
   res.json({ orders: result });
 });
+
+// 7. Pending Room Bill Approvals (Manager / Reception)
+ordersRouter.get("/pending-approvals", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+  const allOrders = db.getOrders();
+  const pending = allOrders.filter(o => o.status === "pending_approval");
+
+  const result: OrderDTO[] = pending.map(o => {
+    const items = db.getOrderItems(o.id).map(oi => ({
+      name: oi.item_name,
+      quantity: oi.quantity,
+      unitPricePaise: oi.unit_price_paise,
+      totalPaise: oi.total_paise
+    }));
+
+    return {
+      id: o.id,
+      orderNumber: o.order_number,
+      targetType: o.target_type,
+      roomNumber: o.room_number || undefined,
+      guestName: o.guest_name || undefined,
+      status: o.status,
+      approvalStatus: o.approval_status || "pending",
+      kitchenNotes: o.notes || undefined,
+      items,
+      subtotalPaise: o.subtotal_paise,
+      taxPaise: o.tax_paise,
+      totalPaise: o.total_paise,
+      paymentStatus: o.payment_status,
+      createdAt: o.created_at
+    };
+  });
+
+  res.json({ pendingOrders: result });
+});
+
+// 8. Approve Guest Room Bill Order (Manager / Reception)
+ordersRouter.patch("/:id/approve", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const managerId = req.user!.id;
+  const managerName = req.user!.fullName;
+
+  const result = db.approveOrder(orderId, managerId, managerName);
+  if (!result.success || !result.order) {
+    return res.status(400).json({ error: result.error || "Approval failed" });
+  }
+
+  const order = result.order;
+
+  logAudit({
+    userId: managerId,
+    action: "order:approved",
+    entityType: "order",
+    entityId: order.id,
+    afterState: { status: "placed", approvalStatus: "approved", approvedBy: managerName },
+    ipAddress: req.ip
+  });
+
+  // Now that order is approved, trigger Kitchen Display System (KDS) alarm
+  const alarm = db.createAlarm({
+    title: `Approved Order ${order.order_number} · Room ${order.room_number}`,
+    description: `Manager approved food order for Room ${order.room_number}. Ready to cook!`,
+    category: "order",
+    urgency: "medium",
+    targetRoles: ["cook", "waiter"],
+    roomNumber: order.room_number || undefined
+  });
+
+  broadcastAlarmEvent({
+    type: "alarm_created",
+    alarm: {
+      id: alarm.id,
+      title: alarm.title,
+      description: alarm.description,
+      category: alarm.category,
+      urgency: alarm.urgency,
+      targetRoles: alarm.target_roles,
+      roomNumber: order.room_number || undefined,
+      status: alarm.status,
+      escalationLevel: alarm.escalation_level,
+      createdAt: alarm.created_at
+    },
+    message: `Order ${order.order_number} approved and dispatched to kitchen`
+  });
+
+  res.json({ success: true, order });
+});
+
+// 9. Decline Guest Room Bill Order
+ordersRouter.patch("/:id/decline", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const managerId = req.user!.id;
+  const reason = req.body.reason || "Declined by management";
+
+  const result = db.declineOrder(orderId, managerId, reason);
+  if (!result.success || !result.order) {
+    return res.status(400).json({ error: result.error || "Decline failed" });
+  }
+
+  logAudit({
+    userId: managerId,
+    action: "order:declined",
+    entityType: "order",
+    entityId: orderId,
+    afterState: { status: "cancelled", approvalStatus: "declined" },
+    reason,
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, order: result.order });
+});

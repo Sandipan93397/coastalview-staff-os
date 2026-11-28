@@ -265,6 +265,9 @@ export async function seedDatabase(customDb = db) {
         created_at: now
       });
     }
+
+    customDb.createGuestPortalToken("sty_seed_101", "101", "Ananya Sen", "9876543210");
+    customDb.createGuestPortalToken("sty_seed_102", "102", "Rajesh Sharma", "9876543211");
   } catch {
     // Stays exist
   }

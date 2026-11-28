@@ -7,6 +7,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { DesignPreviewPage } from "./pages/DesignPreviewPage";
 import { CheckInPage } from "./pages/CheckInPage";
 import { LoginPage } from "./pages/LoginPage";
+import { GuestPortalPage } from "./pages/GuestPortalPage";
 
 const ProtectedLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, loading } = useAuth();
@@ -22,6 +23,7 @@ export const App: React.FC = () => {
         <BrowserRouter>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/guest" element={<GuestPortalPage />} />
             <Route
               path="/"
               element={
