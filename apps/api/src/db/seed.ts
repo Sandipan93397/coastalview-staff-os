@@ -301,13 +301,15 @@ export async function seedDatabase(customDb = db) {
 
   // 11. Seed System Settings
   const defaultSettings = [
-    { key: "hotel_name", value: JSON.stringify("Coastal View Luxury Stay & Dining") },
+    { key: "hotel_name", value: JSON.stringify("Hotel Coastal View Manage by Ani's") },
     { key: "property_tagline", value: JSON.stringify("Coastal Hospitality, Effortless Operations") },
+    { key: "property_address", value: JSON.stringify("PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455") },
     { key: "total_rooms", value: JSON.stringify(16) },
     { key: "total_floors", value: JSON.stringify(2) },
-    { key: "gstin", value: JSON.stringify("19AAACC1265B1ZB") },
-    { key: "contact_phone", value: JSON.stringify("+91 98765 43210") },
-    { key: "contact_email", value: JSON.stringify("stay@coastalview.in") },
+    { key: "gstin", value: JSON.stringify("19BDJPD6308M1Z9") },
+    { key: "contact_phone", value: JSON.stringify("78120 27551, +91 96205 36361") },
+    { key: "contact_email", value: JSON.stringify("coastalviewbyanis@gmail.com") },
+    { key: "checkout_time", value: JSON.stringify("9:30 A.M.") },
     { key: "currency_code", value: JSON.stringify("INR") }
   ];
 

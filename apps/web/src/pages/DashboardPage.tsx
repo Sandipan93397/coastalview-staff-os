@@ -7,7 +7,9 @@ import { Badge, BadgeStatus } from "../components/ui/Badge";
 import { StatTile, ColourTile } from "../components/ui/Tiles";
 import { Dialog } from "../components/ui/Dialog";
 import { POSModal } from "../components/ui/POSModal";
-import { RoomDTO, RoomStatus, OrderDTO, formatPaiseToINR } from "@coastal-view/shared";
+import { CheckOutModal } from "../components/ui/CheckOutModal";
+import { FinalInvoiceModal } from "../components/ui/FinalInvoiceModal";
+import { RoomDTO, RoomStatus, OrderDTO, formatPaiseToINR, InvoiceDTO } from "@coastal-view/shared";
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
@@ -23,6 +25,12 @@ export const DashboardPage: React.FC = () => {
   // POS Modal State
   const [posModalOpen, setPosModalOpen] = useState(false);
   const [posTargetRoom, setPosTargetRoom] = useState<string | undefined>(undefined);
+
+  // Stage 6 Check-Out & Final Invoice Modal State
+  const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [checkoutRoomNumber, setCheckoutRoomNumber] = useState<string>("101");
+  const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
+  const [settledInvoice, setSettledInvoice] = useState<InvoiceDTO | null>(null);
 
   // KDS & Waiter tickets
   const [kitchenOrders, setKitchenOrders] = useState<OrderDTO[]>([]);
@@ -516,7 +524,16 @@ export const DashboardPage: React.FC = () => {
         <div className="lg:col-span-3">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
             <ColourTile title="Guest Check-in" icon="✅" colorHex="#2fa36b" onClick={() => navigate("/checkin")} />
-            <ColourTile title="Guest Check-Out" icon="🚪" colorHex="#3aa6a0" />
+            <ColourTile
+              title="Guest Check-Out"
+              icon="🚪"
+              colorHex="#3aa6a0"
+              onClick={() => {
+                const firstOccupied = rooms.find(r => r.status === "occupied");
+                setCheckoutRoomNumber(firstOccupied ? firstOccupied.roomNumber : "101");
+                setCheckoutModalOpen(true);
+              }}
+            />
             <ColourTile title="Reservations" icon="📅" colorHex="#6d7fd1" badgeCount={summary.pendingCheckins} />
             <ColourTile title="Housekeeping" icon="🧹" colorHex="#3bb7d8" />
             <ColourTile
@@ -785,8 +802,16 @@ export const DashboardPage: React.FC = () => {
               )}
 
               <div className="space-y-2">
-                <Button variant="primary" className="w-full">
-                  Check Out Guest & Settle Bill
+                <Button
+                  variant="primary"
+                  className="w-full bg-[#004b87] hover:bg-blue-800 text-white font-bold"
+                  onClick={() => {
+                    setCheckoutRoomNumber(selectedRoom.roomNumber);
+                    setModalOpen(false);
+                    setCheckoutModalOpen(true);
+                  }}
+                >
+                  🚪 Check Out Guest & Settle Bill
                 </Button>
                 <Button
                   variant="secondary"
@@ -883,6 +908,25 @@ export const DashboardPage: React.FC = () => {
         onOrderSuccess={() => {
           loadData();
         }}
+      />
+
+      {/* Stage 6: Check-Out Folio Settlement Modal */}
+      <CheckOutModal
+        isOpen={checkoutModalOpen}
+        onClose={() => setCheckoutModalOpen(false)}
+        initialRoomNumber={checkoutRoomNumber}
+        onBillSettled={(invoice) => {
+          setSettledInvoice(invoice);
+          setInvoiceModalOpen(true);
+          loadData();
+        }}
+      />
+
+      {/* Stage 6: Official Authentic Ani's Mandarmani Tax Invoice Modal */}
+      <FinalInvoiceModal
+        isOpen={invoiceModalOpen}
+        onClose={() => setInvoiceModalOpen(false)}
+        invoice={settledInvoice}
       />
     </div>
   );

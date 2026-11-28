@@ -249,6 +249,92 @@ export function formatPaiseToINR(paise: number | bigint): string {
   });
 }
 
+// Converts paise to Indian currency words format (e.g. Rupees Thirteen Thousand Eight Hundred Sixty Only)
+export function convertPaiseToWords(paise: number | bigint): string {
+  const numeric = typeof paise === "bigint" ? Number(paise) : paise;
+  const rupees = Math.floor(numeric / 100);
+  const remainingPaise = numeric % 100;
+
+  if (rupees === 0 && remainingPaise === 0) return "Rupees Zero Only";
+
+  const a = [
+    "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+    "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"
+  ];
+  const b = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+
+  function inWords(num: number): string {
+    if (num < 20) return a[num];
+    if (num < 100) return b[Math.floor(num / 10)] + (num % 10 !== 0 ? " " + a[num % 10] : "");
+    if (num < 1000) return a[Math.floor(num / 100)] + " Hundred" + (num % 100 !== 0 ? " " + inWords(num % 100) : "");
+    if (num < 100000) return inWords(Math.floor(num / 1000)) + " Thousand" + (num % 1000 !== 0 ? " " + inWords(num % 1000) : "");
+    if (num < 10000000) return inWords(Math.floor(num / 100000)) + " Lakh" + (num % 100000 !== 0 ? " " + inWords(num % 100000) : "");
+    return inWords(Math.floor(num / 10000000)) + " Crore" + (num % 10000000 !== 0 ? " " + inWords(num % 10000000) : "");
+  }
+
+  let words = "Rupees " + inWords(rupees);
+  if (remainingPaise > 0) {
+    words += " and " + inWords(remainingPaise) + " Paise";
+  }
+  return words + " Only";
+}
+
+// Stage 6 Models: Check-out, Folio & Tax Invoicing
+export interface InvoiceItemDTO {
+  description: string;
+  subtext?: string;
+  ratePaise: number;
+  quantity: number;
+  amountPaise: number;
+}
+
+export interface InvoiceDTO {
+  id: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  customerName: string;
+  customerMobile: string;
+  noOfPax: string;
+  totalRooms: string;
+  gstin: string;
+  checkInDate: string;
+  checkOutDate: string;
+  nights: number;
+  items: InvoiceItemDTO[];
+  subtotalPaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  igstPaise: number;
+  advancePaise: number;
+  guestChargesPaise: number;
+  cancellationChargesPaise: number;
+  totalReceiptPaise: number;
+  totalInWords: string;
+  paymentMode: string;
+  hotelName: string;
+  hotelAddress: string;
+  hotelPhones: string;
+  hotelEmail: string;
+  hotelGstin: string;
+  checkoutTime: string;
+  logoUrl?: string;
+}
+
+export interface SettleBillPayload {
+  stayId: string;
+  customerName?: string;
+  customerMobile?: string;
+  customerGstin?: string;
+  paymentMode: "cash" | "upi" | "card" | "multi";
+  paymentReference?: string;
+  advanceDeductedPaise?: number;
+  extraCharges?: {
+    description: string;
+    ratePaise: number;
+    quantity: number;
+  }[];
+}
+
 // Stage 4 Models: Alarms & Realtime Notifications
 export type AlarmCategory = "order" | "housekeeping" | "front_desk" | "emergency";
 export type AlarmUrgency = "low" | "medium" | "high" | "critical";

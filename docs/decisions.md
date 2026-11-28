@@ -1,13 +1,14 @@
 # Coastal View OS — Decisions & Property Configuration
 
 ## 1. Property Details
-- **Hotel Name:** Coastal View Luxury Stay & Dining
+- **Hotel Name:** Hotel Coastal View Manage by Ani's
 - **Tagline:** Coastal Hospitality, Effortless Operations
-- **Address:** Beach Road, Marine Drive, Digha, West Bengal 721428, India
-- **GSTIN:** 19AAACC1265B1ZB (Placeholder — *CONFIRM WITH CA*)
-- **Contact Phone:** +91 98765 43210
-- **Contact Email:** stay@coastalview.in
-- **Domain Name:** coastalview.in / app.coastalview.in
+- **Address:** PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455
+- **GSTIN:** 19BDJPD6308M1Z9
+- **Contact Phone:** 78120 27551, +91 96205 36361
+- **Contact Email:** coastalviewbyanis@gmail.com
+- **Checkout Time:** 9:30 A.M.
+- **Logo:** /coastal-view-logo.jpg
 
 ## 2. Rooms & Inventory (16 Rooms across 2 Floors)
 - **1st Floor (8 rooms):** 101 to 108 (Deluxe Room, Base Rate: ₹2,500/night)

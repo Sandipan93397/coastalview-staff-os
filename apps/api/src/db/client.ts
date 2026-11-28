@@ -2,7 +2,51 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { config } from "../config/env.js";
-import { RoomStatus, CheckinRoomAllocation, OrderDTO, CreateOrderPayload, CreateAlarmPayload, AlarmDTO } from "@coastal-view/shared";
+import {
+  RoomStatus,
+  CheckinRoomAllocation,
+  OrderDTO,
+  CreateOrderPayload,
+  CreateAlarmPayload,
+  AlarmDTO,
+  InvoiceDTO,
+  InvoiceItemDTO,
+  SettleBillPayload,
+  convertPaiseToWords,
+  formatPaiseToINR
+} from "@coastal-view/shared";
+
+export interface InvoiceRecord {
+  id: string;
+  invoice_number: string;
+  financial_year: string;
+  sequence_number: number;
+  stay_id: string;
+  group_booking_id?: string | null;
+  customer_name: string;
+  customer_mobile: string;
+  customer_gstin?: string | null;
+  no_of_pax: string;
+  total_rooms: string;
+  invoice_date: string;
+  check_in_date: string;
+  check_out_date: string;
+  nights: number;
+  items: InvoiceItemDTO[];
+  subtotal_paise: number;
+  cgst_paise: number;
+  sgst_paise: number;
+  igst_paise: number;
+  advance_paise: number;
+  guest_charges_paise: number;
+  cancellation_charges_paise: number;
+  total_receipt_paise: number;
+  total_in_words: string;
+  payment_mode: string;
+  payment_reference?: string | null;
+  settled_by?: string | null;
+  created_at: string;
+}
 
 export interface RoleRecord {
   id: string;
@@ -352,6 +396,8 @@ export interface DatabaseState {
   // Stage 5
   guestPortalTokens: GuestPortalTokenRecord[];
   portalServiceRequests: PortalServiceRequestRecord[];
+  // Stage 6
+  invoices: InvoiceRecord[];
 }
 
 export class MemoryDbClient {
@@ -383,11 +429,13 @@ export class MemoryDbClient {
     alarms: [],
     alarmEvents: [],
     guestPortalTokens: [],
-    portalServiceRequests: []
+    portalServiceRequests: [],
+    invoices: []
   };
 
   public filePath: string | null = null;
   private orderSequence = 0;
+  private invoiceSequence = 0;
 
   constructor(filePath?: string) {
     if (filePath && filePath !== ":memory:") {
@@ -1293,10 +1341,431 @@ export class MemoryDbClient {
       alarms: [],
       alarmEvents: [],
       guestPortalTokens: [],
-      portalServiceRequests: []
+      portalServiceRequests: [],
+      invoices: []
     };
     this.orderSequence = 0;
+    this.invoiceSequence = 0;
     this.save();
+  }
+
+  // Helper to format ISO date to DD.MM.YYYY
+  formatDateDMY(isoDateString?: string | null): string {
+    if (!isoDateString) return "";
+    const date = new Date(isoDateString);
+    if (isNaN(date.getTime())) return isoDateString;
+    const day = String(date.getDate()).padStart(2, "0");
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const year = date.getFullYear();
+    return `${day}.${month}.${year}`;
+  }
+
+  // Calculate Indian Financial Year (e.g. "2026-27")
+  getFinancialYear(date: Date = new Date()): string {
+    const year = date.getFullYear();
+    const month = date.getMonth(); // 0 is January, 3 is April
+    if (month >= 3) {
+      const nextYearShort = (year + 1).toString().slice(-2);
+      return `${year}-${nextYearShort}`;
+    } else {
+      const curYearShort = year.toString().slice(-2);
+      return `${year - 1}-${curYearShort}`;
+    }
+  }
+
+  // Sequential gap-free invoice number generator for Indian FY (e.g. CV/2026-27/000001)
+  getNextInvoiceSequence(financialYear: string): { invoiceNumber: string; sequenceNumber: number } {
+    const existingForFY = this.data.invoices.filter(i => i.financial_year === financialYear);
+    let maxSeq = 0;
+    for (const inv of existingForFY) {
+      if (inv.sequence_number > maxSeq) {
+        maxSeq = inv.sequence_number;
+      }
+    }
+    const nextSeq = Math.max(maxSeq, this.invoiceSequence) + 1;
+    this.invoiceSequence = nextSeq;
+    const formattedSeq = String(nextSeq).padStart(6, "0");
+    const invoiceNumber = `CV/${financialYear}/${formattedSeq}`;
+    return { invoiceNumber, sequenceNumber: nextSeq };
+  }
+
+  // Get Folio summary for a room
+  getFolioForRoom(roomNumber: string) {
+    const stay = this.findActiveStayByRoomNumber(roomNumber);
+    if (!stay) {
+      return null;
+    }
+    const room = this.findRoomByNumber(roomNumber);
+    const roomType = room ? this.findRoomTypeById(room.room_type_id) : undefined;
+    const groupBooking = this.data.groupBookings.find(g => g.id === stay.group_booking_id);
+    const leadGuest = groupBooking ? this.findGuestById(groupBooking.lead_guest_id) : undefined;
+    const occupants = this.data.stayOccupants
+      .filter(o => o.stay_id === stay.id)
+      .map(o => {
+        const g = this.findGuestById(o.guest_id);
+        return { ...o, guest: g };
+      });
+
+    // Calculate nights
+    const checkInTime = new Date(stay.check_in_date).getTime();
+    const checkOutTime = new Date(stay.check_out_date).getTime();
+    const diffDays = Math.round((checkOutTime - checkInTime) / (1000 * 60 * 60 * 24));
+    const nights = Math.max(1, isNaN(diffDays) ? 1 : diffDays);
+
+    // Accommodation charge
+    const roomRatePaise = stay.rent_per_night_paise;
+    const roomChargesPaise = roomRatePaise * nights;
+
+    // Extra bed charge
+    const bedChargesPaise = stay.bed_charge_paise * (stay.bed_charge_mode === "daily" ? nights : 1);
+
+    // Other charge
+    const otherChargesPaise = stay.other_charge_paise * (stay.other_charge_mode === "daily" ? nights : 1);
+
+    // F&B orders charged to room
+    const foodOrders = this.data.orders.filter(
+      o => (o.stay_id === stay.id || o.room_number === roomNumber) &&
+           o.payment_status === "charged_to_room" &&
+           o.status !== "cancelled"
+    );
+    const foodTotalPaise = foodOrders.reduce((sum, o) => sum + o.total_paise, 0);
+
+    // Additional folio charges
+    const extraFolio = this.data.folioCharges.filter(f => f.stay_id === stay.id);
+    const extraFolioPaise = extraFolio.reduce((sum, f) => sum + f.total_paise, 0);
+
+    const subtotalPaise = roomChargesPaise + bedChargesPaise + otherChargesPaise + foodTotalPaise + extraFolioPaise;
+
+    // GST: 5% (2.5% CGST + 2.5% SGST)
+    const cgstPaise = Math.round(subtotalPaise * 0.025);
+    const sgstPaise = Math.round(subtotalPaise * 0.025);
+    const totalGstPaise = cgstPaise + sgstPaise;
+
+    const advancePaidPaise = groupBooking?.advance_paid_paise || 0;
+    const balanceDuePaise = Math.max(0, subtotalPaise + totalGstPaise - advancePaidPaise);
+
+    return {
+      stay,
+      room,
+      roomType,
+      leadGuest,
+      occupants,
+      nights,
+      roomChargesPaise,
+      bedChargesPaise,
+      otherChargesPaise,
+      foodOrders,
+      foodTotalPaise,
+      extraFolio,
+      subtotalPaise,
+      cgstPaise,
+      sgstPaise,
+      totalGstPaise,
+      advancePaidPaise,
+      balanceDuePaise
+    };
+  }
+
+  // Settle bill and generate sequential GST tax invoice
+  settleFolio(payload: SettleBillPayload, staffUserId: string): InvoiceDTO {
+    const stay = this.data.stays.find(s => s.id === payload.stayId);
+    if (!stay) {
+      throw new Error(`Active stay with id ${payload.stayId} not found`);
+    }
+    const room = this.findRoomByNumber(stay.room_number);
+    const roomType = room ? this.findRoomTypeById(room.room_type_id) : undefined;
+    const groupBooking = this.data.groupBookings.find(g => g.id === stay.group_booking_id);
+    const leadGuest = groupBooking ? this.findGuestById(groupBooking.lead_guest_id) : undefined;
+    const occupants = this.data.stayOccupants.filter(o => o.stay_id === stay.id);
+
+    // Calculate nights
+    const checkInTime = new Date(stay.check_in_date).getTime();
+    const checkOutTime = new Date(stay.check_out_date).getTime();
+    const diffDays = Math.round((checkOutTime - checkInTime) / (1000 * 60 * 60 * 24));
+    const nights = Math.max(1, isNaN(diffDays) ? 1 : diffDays);
+
+    const roomTypeName = roomType?.name || (room?.floor === 1 ? "Deluxe Room" : "Executive Suite");
+    const checkInFormatted = this.formatDateDMY(stay.check_in_date);
+    const checkOutFormatted = this.formatDateDMY(stay.check_out_date);
+
+    // Build Line Items
+    const items: InvoiceItemDTO[] = [];
+
+    // Accommodation item matching authentic invoice format
+    const extraBedNote = stay.bed_charge_paise > 0 ? " (with 01 Extra Bed)" : "";
+    items.push({
+      description: `Accommodation Charges — ${roomTypeName}`,
+      subtext: `01 ${roomTypeName}${extraBedNote} × ${nights} Night (${checkInFormatted} to ${checkOutFormatted})`,
+      ratePaise: stay.rent_per_night_paise,
+      quantity: nights,
+      amountPaise: stay.rent_per_night_paise * nights
+    });
+
+    if (stay.bed_charge_paise > 0) {
+      const bedQty = stay.bed_charge_mode === "daily" ? nights : 1;
+      items.push({
+        description: `Extra Bed Charges`,
+        subtext: `01 Extra Bed × ${bedQty} ${bedQty > 1 ? "Nights" : "Night"} (${checkInFormatted} to ${checkOutFormatted})`,
+        ratePaise: stay.bed_charge_paise,
+        quantity: bedQty,
+        amountPaise: stay.bed_charge_paise * bedQty
+      });
+    }
+
+    if (stay.other_charge_paise > 0) {
+      const otherQty = stay.other_charge_mode === "daily" ? nights : 1;
+      items.push({
+        description: `Additional Amenities / Charges`,
+        subtext: `Room Amenities (${checkInFormatted} to ${checkOutFormatted})`,
+        ratePaise: stay.other_charge_paise,
+        quantity: otherQty,
+        amountPaise: stay.other_charge_paise * otherQty
+      });
+    }
+
+    // Extra manual charges from settlement modal (e.g. Driver Room, Laundry, Banquet)
+    if (payload.extraCharges && payload.extraCharges.length > 0) {
+      for (const ec of payload.extraCharges) {
+        items.push({
+          description: ec.description,
+          subtext: (ec as any).subtext || undefined,
+          ratePaise: ec.ratePaise,
+          quantity: ec.quantity,
+          amountPaise: ec.ratePaise * ec.quantity
+        });
+      }
+    }
+
+    // F&B orders charged to room
+    const foodOrders = this.data.orders.filter(
+      o => (o.stay_id === stay.id || o.room_number === stay.room_number) &&
+           o.payment_status === "charged_to_room" &&
+           o.status !== "cancelled"
+    );
+    for (const fo of foodOrders) {
+      const orderItems = this.data.orderItems.filter(oi => oi.order_id === fo.id);
+      items.push({
+        description: `Restaurant Dining (Order #${fo.order_number})`,
+        subtext: `${orderItems.length} items billed to Room ${stay.room_number}`,
+        ratePaise: fo.subtotal_paise,
+        quantity: 1,
+        amountPaise: fo.subtotal_paise
+      });
+    }
+
+    // Subtotal
+    const subtotalPaise = items.reduce((sum, item) => sum + item.amountPaise, 0);
+
+    // GST @ 2.5% CGST + 2.5% SGST (Standard 5% hospitality slab)
+    const cgstPaise = Math.round(subtotalPaise * 0.025);
+    const sgstPaise = Math.round(subtotalPaise * 0.025);
+    const igstPaise = 0;
+
+    const guestChargesPaise = 0;
+    const cancellationChargesPaise = 0;
+    const advancePaise = payload.advanceDeductedPaise !== undefined
+      ? payload.advanceDeductedPaise
+      : (groupBooking?.advance_paid_paise || 0);
+
+    const totalBeforeAdvance = subtotalPaise + cgstPaise + sgstPaise + guestChargesPaise;
+    const totalReceiptPaise = Math.max(0, totalBeforeAdvance - advancePaise - cancellationChargesPaise);
+    const totalInWords = convertPaiseToWords(totalReceiptPaise);
+
+    // Financial year and sequential gap-free invoice number
+    const today = new Date();
+    const financialYear = this.getFinancialYear(today);
+    const { invoiceNumber, sequenceNumber } = this.getNextInvoiceSequence(financialYear);
+
+    // Retrieve authentic hotel branding from system settings
+    const settings = this.getSettings();
+    const getVal = (key: string, fallback: string) => {
+      const match = settings.find(s => s.key === key);
+      if (!match) return fallback;
+      try { return JSON.parse(match.value); } catch { return match.value; }
+    };
+
+    const hotelName = getVal("hotel_name", "Hotel Coastal View Manage by Ani's");
+    const hotelAddress = getVal("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455");
+    const hotelPhones = getVal("contact_phone", "78120 27551, +91 96205 36361");
+    const hotelEmail = getVal("contact_email", "coastalviewbyanis@gmail.com");
+    const hotelGstin = getVal("gstin", "19BDJPD6308M1Z9");
+    const checkoutTime = getVal("checkout_time", "9:30 A.M.");
+
+    const customerName = payload.customerName || leadGuest?.full_name || "Valued Guest";
+    const customerMobile = payload.customerMobile || leadGuest?.mobile || "";
+    const customerGstin = payload.customerGstin || (leadGuest as any)?.gstin || "";
+    const paxCount = Math.max(1, occupants.length);
+    const noOfPax = (payload as any).noOfPax || `${paxCount} ${paxCount > 1 ? "Persons" : "Person"}`;
+    const totalRooms = `01 Room (${roomTypeName})`;
+
+    const invoiceDateFormatted = this.formatDateDMY(today.toISOString());
+
+    const invoiceRecord: InvoiceRecord = {
+      id: "inv_" + crypto.randomUUID(),
+      invoice_number: invoiceNumber,
+      financial_year: financialYear,
+      sequence_number: sequenceNumber,
+      stay_id: stay.id,
+      group_booking_id: stay.group_booking_id,
+      customer_name: customerName,
+      customer_mobile: customerMobile,
+      customer_gstin: customerGstin || null,
+      no_of_pax: noOfPax,
+      total_rooms: totalRooms,
+      invoice_date: invoiceDateFormatted,
+      check_in_date: checkInFormatted,
+      check_out_date: checkOutFormatted,
+      nights,
+      items,
+      subtotal_paise: subtotalPaise,
+      cgst_paise: cgstPaise,
+      sgst_paise: sgstPaise,
+      igst_paise: igstPaise,
+      advance_paise: advancePaise,
+      guest_charges_paise: guestChargesPaise,
+      cancellation_charges_paise: cancellationChargesPaise,
+      total_receipt_paise: totalReceiptPaise,
+      total_in_words: totalInWords,
+      payment_mode: payload.paymentMode,
+      payment_reference: payload.paymentReference || null,
+      settled_by: staffUserId,
+      created_at: today.toISOString()
+    };
+
+    this.data.invoices.push(invoiceRecord);
+
+    // Update Stay status to checked_out
+    stay.status = "checked_out";
+
+    // Transition room to dirty status
+    if (room) {
+      const prevStatus = room.status;
+      room.status = "dirty";
+      room.updated_at = today.toISOString();
+      this.data.roomStatusHistory.push({
+        id: "rsh_" + crypto.randomUUID(),
+        room_id: room.id,
+        from_status: prevStatus,
+        to_status: "dirty",
+        changed_by: staffUserId,
+        reason: `Guest checked out, folio settled (Invoice: ${invoiceNumber})`,
+        created_at: today.toISOString()
+      });
+    }
+
+    // Expire active portal tokens
+    const tokens = this.data.guestPortalTokens.filter(t => t.stay_id === stay.id);
+    for (const t of tokens) {
+      t.expires_at = today.toISOString();
+    }
+
+    // Audit log
+    this.insertAuditLog({
+      id: "aud_" + crypto.randomUUID(),
+      user_id: staffUserId,
+      action: "checkout_folio_settled",
+      entity_type: "invoice",
+      entity_id: invoiceRecord.id,
+      after_state: JSON.stringify({
+        invoiceNumber,
+        roomNumber: stay.room_number,
+        totalReceiptPaise,
+        paymentMode: payload.paymentMode
+      }),
+      reason: `Folio settled for Room ${stay.room_number}`,
+      created_at: today.toISOString()
+    });
+
+    this.save();
+
+    return {
+      id: invoiceRecord.id,
+      invoiceNumber: invoiceRecord.invoice_number,
+      invoiceDate: invoiceRecord.invoice_date,
+      customerName: invoiceRecord.customer_name,
+      customerMobile: invoiceRecord.customer_mobile,
+      noOfPax: invoiceRecord.no_of_pax,
+      totalRooms: invoiceRecord.total_rooms,
+      gstin: invoiceRecord.customer_gstin || hotelGstin,
+      checkInDate: invoiceRecord.check_in_date,
+      checkOutDate: invoiceRecord.check_out_date,
+      nights: invoiceRecord.nights,
+      items: invoiceRecord.items,
+      subtotalPaise: invoiceRecord.subtotal_paise,
+      cgstPaise: invoiceRecord.cgst_paise,
+      sgstPaise: invoiceRecord.sgst_paise,
+      igstPaise: invoiceRecord.igst_paise,
+      advancePaise: invoiceRecord.advance_paise,
+      guestChargesPaise: invoiceRecord.guest_charges_paise,
+      cancellationChargesPaise: invoiceRecord.cancellation_charges_paise,
+      totalReceiptPaise: invoiceRecord.total_receipt_paise,
+      totalInWords: invoiceRecord.total_in_words,
+      paymentMode: invoiceRecord.payment_mode,
+      hotelName,
+      hotelAddress,
+      hotelPhones,
+      hotelEmail,
+      hotelGstin,
+      checkoutTime,
+      logoUrl: "/coastal-view-logo.jpg"
+    };
+  }
+
+  getInvoiceById(id: string): InvoiceDTO | null {
+    const inv = this.data.invoices.find(i => i.id === id);
+    if (!inv) return null;
+    return this.mapInvoiceRecordToDTO(inv);
+  }
+
+  getInvoiceByNumber(invoiceNumber: string): InvoiceDTO | null {
+    const inv = this.data.invoices.find(i => i.invoice_number === invoiceNumber);
+    if (!inv) return null;
+    return this.mapInvoiceRecordToDTO(inv);
+  }
+
+  getInvoices(): InvoiceRecord[] {
+    return [...this.data.invoices];
+  }
+
+  private mapInvoiceRecordToDTO(inv: InvoiceRecord): InvoiceDTO {
+    const settings = this.getSettings();
+    const getVal = (key: string, fallback: string) => {
+      const match = settings.find(s => s.key === key);
+      if (!match) return fallback;
+      try { return JSON.parse(match.value); } catch { return match.value; }
+    };
+
+    return {
+      id: inv.id,
+      invoiceNumber: inv.invoice_number,
+      invoiceDate: inv.invoice_date,
+      customerName: inv.customer_name,
+      customerMobile: inv.customer_mobile,
+      noOfPax: inv.no_of_pax,
+      totalRooms: inv.total_rooms,
+      gstin: inv.customer_gstin || getVal("gstin", "19BDJPD6308M1Z9"),
+      checkInDate: inv.check_in_date,
+      checkOutDate: inv.check_out_date,
+      nights: inv.nights,
+      items: inv.items,
+      subtotalPaise: inv.subtotal_paise,
+      cgstPaise: inv.cgst_paise,
+      sgstPaise: inv.sgst_paise,
+      igstPaise: inv.igst_paise,
+      advancePaise: inv.advance_paise,
+      guestChargesPaise: inv.guest_charges_paise,
+      cancellationChargesPaise: inv.cancellation_charges_paise,
+      totalReceiptPaise: inv.total_receipt_paise,
+      totalInWords: inv.total_in_words,
+      paymentMode: inv.payment_mode,
+      hotelName: getVal("hotel_name", "Hotel Coastal View Manage by Ani's"),
+      hotelAddress: getVal("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455"),
+      hotelPhones: getVal("contact_phone", "78120 27551, +91 96205 36361"),
+      hotelEmail: getVal("contact_email", "coastalviewbyanis@gmail.com"),
+      hotelGstin: getVal("gstin", "19BDJPD6308M1Z9"),
+      checkoutTime: getVal("checkout_time", "9:30 A.M."),
+      logoUrl: "/coastal-view-logo.jpg"
+    };
   }
 }
 

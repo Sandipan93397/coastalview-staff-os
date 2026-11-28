@@ -79,5 +79,5 @@ erDiagram
 ---
 
 ## 5. Current Action
-Stage 4 (Notifications & Web Alarm Engine) is **COMPLETED & COMMITTED** (commit `a71482a`).
-Stage 5 Plan (`docs/stage-5-plan.md`) is written and waiting for user review and approval with **"go"**.
+Stage 5 (Guest Portal & Manager Approval) is **COMPLETED & COMMITTED** (commit `67539ab`).
+Stage 6 Plan (`docs/stage-6-plan.md`) is written and waiting for user review and approval with **"go"**.
