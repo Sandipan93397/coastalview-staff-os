@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
@@ -9,6 +10,7 @@ import { RoomDTO, RoomStatus, formatPaiseToINR } from "@coastal-view/shared";
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
+  const navigate = useNavigate();
 
   const [rooms, setRooms] = useState<RoomDTO[]>([]);
   const [filter, setFilter] = useState<string>("all");
@@ -211,7 +213,7 @@ export const DashboardPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
         <div className="lg:col-span-3">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
-            <ColourTile title="Guest Check-in" icon="✅" colorHex="#2fa36b" />
+            <ColourTile title="Guest Check-in" icon="✅" colorHex="#2fa36b" onClick={() => navigate("/checkin")} />
             <ColourTile title="Guest Check-Out" icon="🚪" colorHex="#3aa6a0" />
             <ColourTile title="Reservations" icon="📅" colorHex="#6d7fd1" badgeCount={summary.pendingCheckins} />
             <ColourTile title="Housekeeping" icon="🧹" colorHex="#3bb7d8" />
@@ -465,7 +467,14 @@ export const DashboardPage: React.FC = () => {
 
               {selectedRoom.status === "available" && (
                 <div className="pt-2">
-                  <Button variant="primary" className="w-full mt-2">
+                  <Button
+                    variant="primary"
+                    className="w-full mt-2"
+                    onClick={() => {
+                      setModalOpen(false);
+                      navigate("/checkin");
+                    }}
+                  >
                     Start Check-in (Scan ID)
                   </Button>
                 </div>

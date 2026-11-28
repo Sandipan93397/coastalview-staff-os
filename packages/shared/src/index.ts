@@ -133,6 +133,45 @@ export interface QuoteResponse {
   totalPaise: number;
 }
 
+// Stage 2: Guest & Checkin Schemas
+export interface GuestOccupantInput {
+  role: "Lead" | "Adult" | "Child";
+  name: string;
+  mobile: string;
+  age?: number | string;
+  sex: "Male" | "Female" | "Other";
+  nationality: "Indian" | "Foreign";
+  idType?: string;
+  idNumber?: string;
+  idPhotoUrl?: string;
+  passportNumber?: string;
+  visaDetails?: string;
+}
+
+export interface CheckinRoomAllocation {
+  roomId: string;
+  roomNumber: string;
+  rentPerNightPaise: number;
+  discount: number;
+  discountType: "%" | "₹";
+  gstInclusive: boolean;
+  gstPercent: number;
+  checkInDate: string;
+  checkOutDate: string;
+  bedChargePaise: number;
+  bedChargeMode: "fixed" | "daily";
+  otherChargePaise: number;
+  otherChargeMode: "fixed" | "daily";
+  remarks?: string;
+  guests: GuestOccupantInput[];
+}
+
+export interface CompleteCheckinPayload {
+  allocations: CheckinRoomAllocation[];
+  advancePaidPaise: number;
+  paymentMode: "Cash" | "UPI" | "Card";
+}
+
 // Formats currency paise into INR string, e.g. 250000 -> ₹2,500.00
 export function formatPaiseToINR(paise: number | bigint): string {
   const numeric = typeof paise === "bigint" ? Number(paise) : paise;

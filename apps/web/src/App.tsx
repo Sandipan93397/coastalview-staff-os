@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AppShell } from "./layout/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DesignPreviewPage } from "./pages/DesignPreviewPage";
+import { CheckInPage } from "./pages/CheckInPage";
 import { LoginPage } from "./pages/LoginPage";
 
 const ProtectedLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -24,6 +25,14 @@ export const App: React.FC = () => {
             element={
               <ProtectedLayout>
                 <DashboardPage />
+              </ProtectedLayout>
+            }
+          />
+          <Route
+            path="/checkin"
+            element={
+              <ProtectedLayout>
+                <CheckInPage />
               </ProtectedLayout>
             }
           />
