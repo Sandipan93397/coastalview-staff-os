@@ -619,6 +619,11 @@ export class MemoryDbClient {
     return true;
   }
 
+  getRoomStatusHistory(roomId?: string): RoomStatusHistoryRecord[] {
+    if (roomId) return this.data.roomStatusHistory.filter(h => h.room_id === roomId);
+    return [...this.data.roomStatusHistory];
+  }
+
   // Tax Rates
   getTaxRates(): TaxRateRecord[] { return [...this.data.taxRates]; }
   insertTaxRate(rate: TaxRateRecord) {
@@ -1046,6 +1051,10 @@ export class MemoryDbClient {
 
     this.save();
     return { order: orderRecord, items: orderItemsToInsert };
+  }
+
+  findOrderById(id: string): OrderRecord | undefined {
+    return this.data.orders.find(o => o.id === id);
   }
 
   updateOrderStatus(orderId: string, newStatus: OrderRecord["status"]): boolean {

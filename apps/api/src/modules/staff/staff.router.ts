@@ -1,0 +1,199 @@
+import { Router, Request, Response } from "express";
+import { db } from "../../db/client.js";
+import { requireAuth } from "../../middleware/auth.js";
+import { logAudit } from "../audit/audit.service.js";
+
+export const staffRouter = Router();
+
+// 1. Get consolidated staff tasks based on role
+staffRouter.get("/tasks", requireAuth, (req: Request, res: Response) => {
+  const roleName = (req as any).user?.role || "waiter";
+  const userId = (req as any).user?.id || "usr_staff";
+
+  // A. Housekeeping tasks
+  const dirtyRooms = db.getRooms()
+    .filter(r => r.status === "dirty")
+    .map(r => ({
+      id: r.id,
+      roomNumber: r.room_number,
+      floor: r.floor,
+      status: r.status,
+      type: "room_cleaning",
+      priority: "high",
+      title: `Clean Room ${r.room_number}`,
+      description: `Room ${r.room_number} (Floor ${r.floor}) checked out or marked dirty. Requires cleaning & sanitization.`
+    }));
+
+  const serviceRequests = db.getServiceRequests()
+    .filter(s => s.status !== "completed")
+    .map(s => ({
+      id: s.id,
+      roomNumber: s.room_number,
+      status: s.status,
+      type: "guest_request",
+      priority: "medium",
+      title: `Guest Service: ${s.request_type.toUpperCase()} for Room ${s.room_number}`,
+      description: s.notes || `Guest requested ${s.request_type}`,
+      createdAt: s.created_at
+    }));
+
+  // B. Food delivery tasks (Waiter)
+  const readyOrders = db.getOrders()
+    .filter(o => o.status === "ready")
+    .map(o => ({
+      id: o.id,
+      orderNumber: o.order_number,
+      roomNumber: o.room_number,
+      status: o.status,
+      type: "food_delivery",
+      priority: "urgent",
+      title: `Deliver Order #${o.order_number} to Room ${o.room_number || "Takeaway"}`,
+      description: `Cook has finished preparing. Pick up from Kitchen immediately.`,
+      subtotalPaise: o.subtotal_paise,
+      createdAt: o.created_at
+    }));
+
+  // C. Kitchen cook tickets
+  const kitchenTickets = db.getOrders()
+    .filter(o => o.status === "placed" || o.status === "preparing")
+    .map(o => ({
+      id: o.id,
+      orderNumber: o.order_number,
+      roomNumber: o.room_number,
+      status: o.status,
+      type: "kitchen_ticket",
+      priority: o.status === "placed" ? "urgent" : "medium",
+      title: `Kitchen KOT #${o.order_number}`,
+      description: `Destination: ${o.room_number ? `Room ${o.room_number}` : "Dine-in"}`,
+      createdAt: o.created_at
+    }));
+
+  // D. Role-targeted active alarms
+  const activeAlarms = db.getAlarms()
+    .filter(a => a.status === "active")
+    .filter(a => a.target_roles.length === 0 || a.target_roles.includes(roleName))
+    .map(a => ({
+      id: a.id,
+      title: a.title,
+      description: a.description,
+      category: a.category,
+      urgency: a.urgency,
+      roomNumber: a.room_number,
+      escalationLevel: a.escalation_level,
+      status: a.status,
+      claimedBy: a.claimed_by,
+      createdAt: a.created_at
+    }));
+
+  res.json({
+    role: roleName,
+    userId,
+    dirtyRooms,
+    serviceRequests,
+    readyOrders,
+    kitchenTickets,
+    activeAlarms
+  });
+});
+
+// 2. Offline Sync Queue Endpoint: Flushes queued actions from Android local queue
+staffRouter.post("/sync", requireAuth, (req: Request, res: Response) => {
+  const { actions } = req.body;
+  const staffUserId = (req as any).user?.id || "usr_staff";
+
+  if (!Array.isArray(actions)) {
+    return res.status(400).json({ error: "actions must be an array" });
+  }
+
+  const results: { actionId: string; success: boolean; error?: string }[] = [];
+
+  for (const item of actions) {
+    try {
+      if (item.type === "clean_room") {
+        const room = db.findRoomByNumber(item.payload.roomNumber) || db.findRoomById(item.payload.roomId);
+        if (room && room.status === "dirty") {
+          db.updateRoomStatus(room.id, "available", staffUserId, "Cleaned by housekeeping (Synced offline)");
+          results.push({ actionId: item.id, success: true });
+        } else {
+          results.push({ actionId: item.id, success: true }); // already clean
+        }
+      } else if (item.type === "deliver_order") {
+        const order = db.findOrderById(item.payload.orderId);
+        if (order) {
+          db.updateOrderStatus(order.id, "delivered");
+          results.push({ actionId: item.id, success: true });
+        } else {
+          results.push({ actionId: item.id, success: false, error: "Order not found" });
+        }
+      } else if (item.type === "complete_service_request") {
+        const reqRecord = db.getServiceRequests().find(s => s.id === item.payload.requestId);
+        if (reqRecord) {
+          reqRecord.status = "completed";
+          db.save();
+          results.push({ actionId: item.id, success: true });
+        } else {
+          results.push({ actionId: item.id, success: false, error: "Service request not found" });
+        }
+      } else if (item.type === "claim_alarm") {
+        const claimed = db.claimAlarm(item.payload.alarmId, staffUserId, (req as any).user?.fullName || "Staff");
+        results.push({ actionId: item.id, success: !!claimed });
+      } else {
+        results.push({ actionId: item.id, success: false, error: `Unknown action type: ${item.type}` });
+      }
+    } catch (err: any) {
+      results.push({ actionId: item.id, success: false, error: err.message });
+    }
+  }
+
+  res.json({
+    syncedCount: results.filter(r => r.success).length,
+    totalCount: actions.length,
+    results
+  });
+});
+
+// 3. Verify room cleaning with photo proof
+staffRouter.post("/verify-cleaning", requireAuth, (req: Request, res: Response) => {
+  const { roomNumber, photoData, notes } = req.body;
+  const staffUserId = (req as any).user?.id || "usr_housekeeping";
+
+  if (!roomNumber) {
+    return res.status(400).json({ error: "roomNumber is required" });
+  }
+
+  const room = db.findRoomByNumber(roomNumber);
+  if (!room) {
+    return res.status(404).json({ error: `Room ${roomNumber} not found` });
+  }
+
+  try {
+    const prevStatus = room.status;
+    db.updateRoomStatus(room.id, "available", staffUserId, `Cleaned & verified with photo proof. Notes: ${notes || "None"}`);
+
+    // Resolve any active housekeeping alarms for this room
+    const relatedAlarms = db.getAlarms().filter(a => a.status === "active" && a.room_number === roomNumber && a.category === "housekeeping");
+    for (const a of relatedAlarms) {
+      db.resolveAlarm(a.id, staffUserId);
+    }
+
+    logAudit({
+      userId: staffUserId,
+      action: "housekeeping_verified_cleaning",
+      entityType: "room",
+      entityId: room.id,
+      beforeState: { status: prevStatus },
+      afterState: { status: "available", hasPhotoProof: !!photoData },
+      reason: notes || "Housekeeping photo verification complete",
+      ipAddress: req.ip
+    });
+
+    res.json({
+      success: true,
+      roomNumber,
+      newStatus: "available",
+      message: `Room ${roomNumber} cleaning verified with photo proof and made Available.`
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});

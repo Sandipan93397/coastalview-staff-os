@@ -53,19 +53,44 @@ class WebAlarmAudioManager {
     let step = 0;
     const interval = critical ? 400 : 700;
 
-    // Immediately play first tone
+    // Immediately play first tone & trigger Android haptic vibration
     this.playPulse(critical ? 1040 : 880, 200);
+    this.triggerVibration(critical);
 
     this.intervalId = setInterval(() => {
       step = (step + 1) % 2;
       const freq = critical ? (step === 0 ? 1040 : 1320) : (step === 0 ? 880 : 1000);
       this.playPulse(freq, critical ? 150 : 200);
+      if (step === 0) {
+        this.triggerVibration(critical);
+      }
     }, interval);
+  }
+
+  private triggerVibration(critical: boolean) {
+    if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+      try {
+        if (critical) {
+          navigator.vibrate([400, 100, 400, 100, 800]);
+        } else {
+          navigator.vibrate([300, 150, 300, 150]);
+        }
+      } catch {}
+    }
+  }
+
+  private stopVibration() {
+    if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+      try {
+        navigator.vibrate(0);
+      } catch {}
+    }
   }
 
   // Stop alarm loop immediately (called on silence broadcast or claim)
   public stopAlarm() {
     this.isRinging = false;
+    this.stopVibration();
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;

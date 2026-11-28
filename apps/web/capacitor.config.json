@@ -1,0 +1,15 @@
+{
+  "appId": "com.coastalview.staff",
+  "appName": "Coastal View Staff",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "cleartext": true,
+    "androidScheme": "http"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": true
+  }
+}
