@@ -79,5 +79,5 @@ erDiagram
 ---
 
 ## 5. Current Action
-Waiting for user confirmation to begin **Stage 0: Foundation**.
-*(According to build guide rules, code is not written until the plan is reviewed and approved with "go").*
+Stage 3 (Restaurant, POS & Kitchen) is **COMPLETED & COMMITTED**.
+Stage 4 Plan (`docs/stage-4-plan.md`) is written and waiting for user review and approval with **"go"**.

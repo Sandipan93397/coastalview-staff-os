@@ -1,10 +1,14 @@
 import React, { useState, useEffect } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { Bell, Search, LogOut, LayoutGrid, Sparkles } from "lucide-react";
+import { useAlarm } from "../context/AlarmContext";
+import { AlarmBanner } from "../components/ui/AlarmBanner";
+import { StationModeModal } from "../components/ui/StationModeModal";
+import { Bell, Search, LogOut, LayoutGrid, Sparkles, Monitor } from "lucide-react";
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, logout, switchRoleDemo } = useAuth();
+  const { activeAlarms, toggleStationMode } = useAlarm();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -90,13 +94,21 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <span>Design</span>
           </Link>
 
-          {/* Notification Bell */}
+          {/* Notification Bell & Station Mode Trigger */}
           <button
-            className="bg-[#7a808a] hover:bg-[#686e77] text-white px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1 min-h-[36px]"
-            title="Notifications"
+            onClick={toggleStationMode}
+            className={`${
+              activeAlarms.length > 0
+                ? "bg-[#d4343a] hover:bg-[#b0252b] animate-bounce"
+                : "bg-[#14307a] hover:bg-[#0f245c]"
+            } text-white px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1.5 min-h-[36px] transition-colors cursor-pointer`}
+            title={activeAlarms.length > 0 ? "Active Alarms Ringing! Click for Station Mode" : "Station Tablet Mode"}
           >
             <Bell size={14} />
-            <span>0</span>
+            <span>{activeAlarms.length}</span>
+            <span className="hidden sm:inline border-l border-white/30 pl-1.5 flex items-center gap-1">
+              <Monitor size={12} /> Station
+            </span>
           </button>
 
           {/* Logout */}
@@ -109,6 +121,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </button>
         </div>
       </header>
+
+      {/* Real-time Web Alarm Persistent Banner */}
+      <AlarmBanner />
+
+      {/* Fullscreen Tablet Station Mode Modal */}
+      <StationModeModal />
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto p-3 md:p-6 pb-20 md:pb-6">

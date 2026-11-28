@@ -46,7 +46,9 @@ export const PermissionCode = {
 
   // Alarms
   ALARM_VIEW: "alarm:view",
-  ALARM_CLAIM: "alarm:claim"
+  ALARM_CLAIM: "alarm:claim",
+  ALARM_CREATE: "alarm:create",
+  ALARM_RESOLVE: "alarm:resolve"
 } as const;
 
 export type PermissionCodeType = typeof PermissionCode[keyof typeof PermissionCode];
@@ -68,19 +70,25 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.POS_ORDER_VIEW,
     PermissionCode.HOUSEKEEPING_VIEW,
     PermissionCode.ALARM_VIEW,
-    PermissionCode.ALARM_CLAIM
+    PermissionCode.ALARM_CLAIM,
+    PermissionCode.ALARM_CREATE,
+    PermissionCode.ALARM_RESOLVE
   ],
   waiter: [
     PermissionCode.POS_ORDER_CREATE,
     PermissionCode.POS_ORDER_VIEW,
     PermissionCode.ALARM_VIEW,
-    PermissionCode.ALARM_CLAIM
+    PermissionCode.ALARM_CLAIM,
+    PermissionCode.ALARM_CREATE,
+    PermissionCode.ALARM_RESOLVE
   ],
   cook: [
     PermissionCode.KITCHEN_DISPLAY_VIEW,
     PermissionCode.KITCHEN_TICKET_UPDATE,
     PermissionCode.ALARM_VIEW,
-    PermissionCode.ALARM_CLAIM
+    PermissionCode.ALARM_CLAIM,
+    PermissionCode.ALARM_CREATE,
+    PermissionCode.ALARM_RESOLVE
   ],
   housekeeping: [
     PermissionCode.HOUSEKEEPING_VIEW,
@@ -88,7 +96,9 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ROOMS_VIEW,
     PermissionCode.ROOMS_STATUS_MANAGE,
     PermissionCode.ALARM_VIEW,
-    PermissionCode.ALARM_CLAIM
+    PermissionCode.ALARM_CLAIM,
+    PermissionCode.ALARM_CREATE,
+    PermissionCode.ALARM_RESOLVE
   ]
 };
 
@@ -228,6 +238,44 @@ export function formatPaiseToINR(paise: number | bigint): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
+}
+
+// Stage 4 Models: Alarms & Realtime Notifications
+export type AlarmCategory = "order" | "housekeeping" | "front_desk" | "emergency";
+export type AlarmUrgency = "low" | "medium" | "high" | "critical";
+export type AlarmStatus = "active" | "claimed" | "resolved" | "cancelled";
+
+export interface AlarmDTO {
+  id: string;
+  title: string;
+  description: string;
+  category: AlarmCategory;
+  urgency: AlarmUrgency;
+  targetRoles: string[];
+  roomNumber?: string;
+  status: AlarmStatus;
+  claimedBy?: string;
+  claimedByName?: string;
+  claimedAt?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  escalationLevel: number;
+  createdAt: string;
+}
+
+export interface CreateAlarmPayload {
+  title: string;
+  description: string;
+  category: AlarmCategory;
+  urgency?: AlarmUrgency;
+  targetRoles?: string[];
+  roomNumber?: string;
+}
+
+export interface AlarmEventPayload {
+  type: "alarm_created" | "alarm_claimed" | "alarm_silenced" | "alarm_escalated" | "alarm_resolved";
+  alarm: AlarmDTO;
+  message?: string;
 }
 
 // User auth schemas

@@ -2,7 +2,7 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { config } from "../config/env.js";
-import { RoomStatus, CheckinRoomAllocation, OrderDTO, CreateOrderPayload } from "@coastal-view/shared";
+import { RoomStatus, CheckinRoomAllocation, OrderDTO, CreateOrderPayload, CreateAlarmPayload, AlarmDTO } from "@coastal-view/shared";
 
 export interface RoleRecord {
   id: string;
@@ -264,6 +264,35 @@ export interface FolioChargeRecord {
   created_at: string;
 }
 
+// Stage 4 Models
+export interface AlarmRecord {
+  id: string;
+  title: string;
+  description: string;
+  category: "order" | "housekeeping" | "front_desk" | "emergency";
+  urgency: "low" | "medium" | "high" | "critical";
+  target_roles: string[];
+  room_number?: string | null;
+  status: "active" | "claimed" | "resolved" | "cancelled";
+  claimed_by?: string | null;
+  claimed_by_name?: string | null;
+  claimed_at?: string | null;
+  resolved_by?: string | null;
+  resolved_at?: string | null;
+  escalation_level: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AlarmEventRecord {
+  id: string;
+  alarm_id: string;
+  event_type: "triggered" | "claimed" | "escalated" | "resolved" | "silenced";
+  actor_id?: string | null;
+  payload: Record<string, any>;
+  created_at: string;
+}
+
 export interface DatabaseState {
   roles: RoleRecord[];
   permissions: PermissionRecord[];
@@ -290,6 +319,9 @@ export interface DatabaseState {
   orders: OrderRecord[];
   orderItems: OrderItemRecord[];
   folioCharges: FolioChargeRecord[];
+  // Stage 4
+  alarms: AlarmRecord[];
+  alarmEvents: AlarmEventRecord[];
 }
 
 export class MemoryDbClient {
@@ -317,7 +349,9 @@ export class MemoryDbClient {
     menuItems: [],
     orders: [],
     orderItems: [],
-    folioCharges: []
+    folioCharges: [],
+    alarms: [],
+    alarmEvents: []
   };
 
   public filePath: string | null = null;
@@ -934,6 +968,159 @@ export class MemoryDbClient {
     return true;
   }
 
+  getAlarms(): AlarmRecord[] {
+    return this.data.alarms;
+  }
+
+  findAlarmById(id: string): AlarmRecord | undefined {
+    return this.data.alarms.find(a => a.id === id);
+  }
+
+  createAlarm(payload: CreateAlarmPayload): AlarmRecord {
+    const now = new Date().toISOString();
+    const id = "alm_" + crypto.randomUUID();
+    let targetRoles = payload.targetRoles && payload.targetRoles.length > 0 ? payload.targetRoles : [];
+    if (targetRoles.length === 0) {
+      if (payload.category === "order") targetRoles = ["waiter", "cook"];
+      else if (payload.category === "housekeeping") targetRoles = ["housekeeping"];
+      else targetRoles = ["reception", "manager", "owner"];
+    }
+
+    const alarm: AlarmRecord = {
+      id,
+      title: payload.title,
+      description: payload.description,
+      category: payload.category,
+      urgency: payload.urgency || "medium",
+      target_roles: targetRoles,
+      room_number: payload.roomNumber || null,
+      status: "active",
+      claimed_by: null,
+      claimed_by_name: null,
+      claimed_at: null,
+      resolved_by: null,
+      resolved_at: null,
+      escalation_level: 1,
+      created_at: now,
+      updated_at: now
+    };
+
+    this.data.alarms.push(alarm);
+    this.data.alarmEvents.push({
+      id: "aev_" + crypto.randomUUID(),
+      alarm_id: id,
+      event_type: "triggered",
+      payload: { title: alarm.title, urgency: alarm.urgency },
+      created_at: now
+    });
+    this.save();
+    return alarm;
+  }
+
+  claimAlarm(alarmId: string, userId: string, userName: string): { success: boolean; alarm?: AlarmRecord; alreadyClaimedBy?: string; error?: string } {
+    const alarm = this.data.alarms.find(a => a.id === alarmId);
+    if (!alarm) {
+      return { success: false, error: "Alarm not found" };
+    }
+    // Atomic check: only "active" can be claimed
+    if (alarm.status !== "active") {
+      return {
+        success: false,
+        alreadyClaimedBy: alarm.claimed_by_name || "Another staff member",
+        error: `Alarm was already claimed by ${alarm.claimed_by_name || "another staff member"}.`
+      };
+    }
+
+    const now = new Date().toISOString();
+    alarm.status = "claimed";
+    alarm.claimed_by = userId;
+    alarm.claimed_by_name = userName;
+    alarm.claimed_at = now;
+    alarm.updated_at = now;
+
+    this.data.alarmEvents.push({
+      id: "aev_" + crypto.randomUUID(),
+      alarm_id: alarm.id,
+      event_type: "claimed",
+      actor_id: userId,
+      payload: { claimedByName: userName },
+      created_at: now
+    });
+    this.save();
+    return { success: true, alarm };
+  }
+
+  resolveAlarm(alarmId: string, userId: string): { success: boolean; alarm?: AlarmRecord; error?: string } {
+    const alarm = this.data.alarms.find(a => a.id === alarmId);
+    if (!alarm) {
+      return { success: false, error: "Alarm not found" };
+    }
+    const now = new Date().toISOString();
+    alarm.status = "resolved";
+    alarm.resolved_by = userId;
+    alarm.resolved_at = now;
+    alarm.updated_at = now;
+
+    this.data.alarmEvents.push({
+      id: "aev_" + crypto.randomUUID(),
+      alarm_id: alarm.id,
+      event_type: "resolved",
+      actor_id: userId,
+      payload: {},
+      created_at: now
+    });
+    this.save();
+    return { success: true, alarm };
+  }
+
+  escalateAlarms(): AlarmRecord[] {
+    const now = Date.now();
+    const escalated: AlarmRecord[] = [];
+
+    for (const alarm of this.data.alarms) {
+      if (alarm.status !== "active") continue;
+      const elapsedSeconds = (now - new Date(alarm.created_at).getTime()) / 1000;
+
+      // Tier 3: >= 300s (5 mins) -> Emergency escalation to Manager & Owner
+      if (elapsedSeconds >= 300 && alarm.escalation_level < 3) {
+        alarm.escalation_level = 3;
+        alarm.urgency = "critical";
+        for (const role of ["manager", "owner", "reception"]) {
+          if (!alarm.target_roles.includes(role)) alarm.target_roles.push(role);
+        }
+        alarm.updated_at = new Date().toISOString();
+        this.data.alarmEvents.push({
+          id: "aev_" + crypto.randomUUID(),
+          alarm_id: alarm.id,
+          event_type: "escalated",
+          payload: { level: 3, reason: "Unclaimed after 5 minutes" },
+          created_at: alarm.updated_at
+        });
+        escalated.push(alarm);
+      }
+      // Tier 2: >= 180s (3 mins) -> Escalation to Reception
+      else if (elapsedSeconds >= 180 && alarm.escalation_level < 2) {
+        alarm.escalation_level = 2;
+        if (alarm.urgency === "low") alarm.urgency = "medium";
+        if (!alarm.target_roles.includes("reception")) alarm.target_roles.push("reception");
+        alarm.updated_at = new Date().toISOString();
+        this.data.alarmEvents.push({
+          id: "aev_" + crypto.randomUUID(),
+          alarm_id: alarm.id,
+          event_type: "escalated",
+          payload: { level: 2, reason: "Unclaimed after 3 minutes" },
+          created_at: alarm.updated_at
+        });
+        escalated.push(alarm);
+      }
+    }
+
+    if (escalated.length > 0) {
+      this.save();
+    }
+    return escalated;
+  }
+
   reset() {
     this.data = {
       roles: [],
@@ -959,7 +1146,9 @@ export class MemoryDbClient {
       menuItems: [],
       orders: [],
       orderItems: [],
-      folioCharges: []
+      folioCharges: [],
+      alarms: [],
+      alarmEvents: []
     };
     this.orderSequence = 0;
     this.save();

@@ -3,6 +3,7 @@ import { db } from "../../db/client.js";
 import { requireAuth, requirePermission } from "../../middleware/auth.js";
 import { PermissionCode, MenuItemDTO, OrderDTO, CreateOrderPayload } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
+import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
 
 export const ordersRouter = Router();
 
@@ -72,6 +73,36 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
       reason: `KOT order placed by ${req.user?.role}`,
       ipAddress: req.ip
     });
+
+    // Broadcast operational alarm for kitchen and waiter
+    try {
+      const alarm = db.createAlarm({
+        title: order.room_number ? `Food Order ${order.order_number} · Room ${order.room_number}` : `Takeaway ${order.order_number}`,
+        description: `${items.length} items ordered. Total ${order.total_paise} paise`,
+        category: "order",
+        urgency: "medium",
+        targetRoles: ["cook", "waiter"],
+        roomNumber: order.room_number || undefined
+      });
+      broadcastAlarmEvent({
+        type: "alarm_created",
+        alarm: {
+          id: alarm.id,
+          title: alarm.title,
+          description: alarm.description,
+          category: alarm.category,
+          urgency: alarm.urgency,
+          targetRoles: alarm.target_roles,
+          roomNumber: alarm.room_number || undefined,
+          status: alarm.status,
+          escalationLevel: alarm.escalation_level,
+          createdAt: alarm.created_at
+        },
+        message: `New order ${order.order_number}`
+      });
+    } catch {
+      // safe fallback
+    }
 
     res.status(201).json({
       success: true,
