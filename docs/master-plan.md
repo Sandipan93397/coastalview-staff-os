@@ -79,5 +79,5 @@ erDiagram
 ---
 
 ## 5. Current Action
-Stage 5 (Guest Portal & Manager Approval) is **COMPLETED & COMMITTED** (commit `67539ab`).
-Stage 6 Plan (`docs/stage-6-plan.md`) is written and waiting for user review and approval with **"go"**.
+Stage 6 (Check-out, Multi-Room Folio Settlement, Gap-Free GST Tax Invoicing & Authentic Ani's Mandarmani Bill Template) is **COMPLETED & COMMITTED** (commit `2bc41b7`).
+Stage 7 Plan (`docs/stage-7-plan.md`) is written and waiting for user review and approval with **"go"**.
