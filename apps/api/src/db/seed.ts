@@ -7,7 +7,7 @@ import {
   type RoleName
 } from "@coastal-view/shared";
 
-export async function seedDatabase(customDb: any = db) {
+export async function seedDatabase(customDb = db) {
   const now = new Date().toISOString();
 
   // 1. Seed Roles
@@ -59,7 +59,7 @@ export async function seedDatabase(customDb: any = db) {
       role: "owner" as RoleName,
       password: "Owner@123456",
       totpEnabled: true,
-      totpSecret: "JBSWY3DPEHPK3PXP" // Standard test secret base32
+      totpSecret: "JBSWY3DPEHPK3PXP"
     },
     {
       id: "usr_manager",
@@ -127,7 +127,106 @@ export async function seedDatabase(customDb: any = db) {
     }
   }
 
-  // 5. Seed System Settings
+  // 5. Seed Room Types
+  customDb.insertRoomType({
+    id: "rt_deluxe",
+    name: "Deluxe Room",
+    base_rate_paise: 250000, // ₹2,500.00
+    base_occupancy: 2,
+    max_occupancy: 3,
+    extra_bed_rate_paise: 50000
+  });
+
+  customDb.insertRoomType({
+    id: "rt_suite",
+    name: "Executive Suite",
+    base_rate_paise: 300000, // ₹3,000.00
+    base_occupancy: 2,
+    max_occupancy: 4,
+    extra_bed_rate_paise: 50000
+  });
+
+  // 6. Seed 16 Rooms Across 2 Floors
+  // Floor 1: Rooms 101 to 108
+  for (let r = 101; r <= 108; r++) {
+    const status = (r === 101 || r === 102) ? "occupied" : (r === 105 ? "dirty" : "available");
+    customDb.insertRoom({
+      id: `rm_${r}`,
+      room_number: String(r),
+      floor: 1,
+      room_type_id: "rt_deluxe",
+      status,
+      created_at: now,
+      updated_at: now
+    });
+  }
+
+  // Floor 2: Rooms 201 to 208
+  for (let r = 201; r <= 208; r++) {
+    const status = r === 204 ? "maintenance" : "available";
+    customDb.insertRoom({
+      id: `rm_${r}`,
+      room_number: String(r),
+      floor: 2,
+      room_type_id: "rt_suite",
+      status,
+      created_at: now,
+      updated_at: now
+    });
+  }
+
+  // 7. Seed Effective-Dated Tax Rates (Marked CONFIRM WITH CA)
+  customDb.insertTaxRate({
+    id: "tax_room_slab1",
+    category: "room_accommodation",
+    slab_min_paise: 0,
+    slab_max_paise: 750000, // up to ₹7,500.00
+    rate_percent: 12,
+    effective_from: "2024-01-01T00:00:00.000Z",
+    effective_to: null,
+    notes: "12% GST for room tariffs <= ₹7,500 [CONFIRM WITH CA]"
+  });
+
+  customDb.insertTaxRate({
+    id: "tax_room_slab2",
+    category: "room_accommodation",
+    slab_min_paise: 750001,
+    slab_max_paise: 0, // above ₹7,500.00
+    rate_percent: 18,
+    effective_from: "2024-01-01T00:00:00.000Z",
+    effective_to: null,
+    notes: "18% GST for room tariffs > ₹7,500 [CONFIRM WITH CA]"
+  });
+
+  // 8. Seed Sample Guests & Stays for Occupied Rooms (101 & 102)
+  customDb.insertGuest({
+    id: "gst_101",
+    full_name: "Rahul Sen",
+    mobile: "9876543210",
+    email: "rahul.sen@example.com",
+    created_at: now
+  });
+
+  customDb.insertGuest({
+    id: "gst_102",
+    full_name: "Meera Das",
+    mobile: "9123456780",
+    email: "meera.das@example.com",
+    created_at: now
+  });
+
+  // Stays for 101 & 102
+  const yesterday = new Date(Date.now() - 86400000).toISOString().split("T")[0];
+  const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
+
+  try {
+    customDb.createReservation("gst_101", "rm_101", yesterday, tomorrow, 250000, "usr_reception");
+    customDb.createReservation("gst_102", "rm_102", yesterday, tomorrow, 250000, "usr_reception");
+  } catch {
+    // Stays exist
+  }
+
+  // 9. Seed System Settings
   const defaultSettings = [
     { key: "hotel_name", value: JSON.stringify("Coastal View Luxury Stay & Dining") },
     { key: "property_tagline", value: JSON.stringify("Coastal Hospitality, Effortless Operations") },
@@ -148,5 +247,5 @@ export async function seedDatabase(customDb: any = db) {
     });
   }
 
-  console.log("Database seeded successfully with roles, permissions, dev staff, and settings.");
+  console.log("Database seeded: 16 rooms across 2 floors, room types, CA tax slabs, sample stays.");
 }

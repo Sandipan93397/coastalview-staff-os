@@ -7,6 +7,8 @@ import { config } from "./config/env.js";
 import { authRouter } from "./modules/auth/auth.router.js";
 import { usersRouter } from "./modules/users/users.router.js";
 import { auditRouter } from "./modules/audit/audit.router.js";
+import { roomsRouter } from "./modules/rooms/rooms.router.js";
+import { reservationsRouter } from "./modules/reservations/reservations.router.js";
 import { db } from "./db/client.js";
 
 export const app = express();
@@ -64,6 +66,8 @@ app.get("/api/v1/settings/public", (req, res) => {
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/users", usersRouter);
 app.use("/api/v1/audit", auditRouter);
+app.use("/api/v1/rooms", roomsRouter);
+app.use("/api/v1/reservations", reservationsRouter);
 
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error("Unhandled error:", err);

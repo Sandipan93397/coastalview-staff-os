@@ -25,6 +25,7 @@ export const PermissionCode = {
   DASHBOARD_VIEW: "dashboard:view",
   ROOMS_VIEW: "rooms:view",
   ROOMS_STATUS_MANAGE: "rooms:status:manage",
+  RESERVATIONS_MANAGE: "reservations:manage",
   GUESTS_MANAGE: "guests:manage",
   CHECKIN_PERFORM: "checkin:perform",
   CHECKOUT_PERFORM: "checkout:perform",
@@ -56,6 +57,7 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.DASHBOARD_VIEW,
     PermissionCode.ROOMS_VIEW,
     PermissionCode.ROOMS_STATUS_MANAGE,
+    PermissionCode.RESERVATIONS_MANAGE,
     PermissionCode.GUESTS_MANAGE,
     PermissionCode.CHECKIN_PERFORM,
     PermissionCode.CHECKOUT_PERFORM,
@@ -88,6 +90,48 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ALARM_CLAIM
   ]
 };
+
+// Room Status
+export const RoomStatusEnum = z.enum([
+  "available",
+  "occupied",
+  "dirty",
+  "maintenance",
+  "blocked"
+]);
+export type RoomStatus = z.infer<typeof RoomStatusEnum>;
+
+export interface RoomDTO {
+  id: string;
+  roomNumber: string;
+  floor: number;
+  roomTypeId: string;
+  roomTypeName: string;
+  status: RoomStatus;
+  baseRatePaise: number;
+  currentStay?: {
+    guestName: string;
+    mobile: string;
+    checkInDate: string;
+    checkOutDate: string;
+  };
+}
+
+export interface QuoteRequest {
+  checkInDate: string;
+  checkOutDate: string;
+  roomType: string;
+  roomCount: number;
+}
+
+export interface QuoteResponse {
+  nights: number;
+  baseRatePaisePerNight: number;
+  subtotalPaise: number;
+  gstPercent: number;
+  gstPaise: number;
+  totalPaise: number;
+}
 
 // Formats currency paise into INR string, e.g. 250000 -> ₹2,500.00
 export function formatPaiseToINR(paise: number | bigint): string {
