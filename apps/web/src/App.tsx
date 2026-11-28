@@ -1,0 +1,44 @@
+import React from "react";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import { AppShell } from "./layout/AppShell";
+import { DashboardPage } from "./pages/DashboardPage";
+import { DesignPreviewPage } from "./pages/DesignPreviewPage";
+import { LoginPage } from "./pages/LoginPage";
+
+const ProtectedLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  if (!user) return <Navigate to="/login" replace />;
+  return <AppShell>{children}</AppShell>;
+};
+
+export const App: React.FC = () => {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route
+            path="/"
+            element={
+              <ProtectedLayout>
+                <DashboardPage />
+              </ProtectedLayout>
+            }
+          />
+          <Route
+            path="/design-preview"
+            element={
+              <ProtectedLayout>
+                <DesignPreviewPage />
+              </ProtectedLayout>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
+  );
+};
+export default App;

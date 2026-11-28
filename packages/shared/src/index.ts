@@ -1,0 +1,119 @@
+import { z } from "zod";
+
+// Role definitions
+export const RoleNameEnum = z.enum([
+  "owner",
+  "manager",
+  "reception",
+  "waiter",
+  "cook",
+  "housekeeping"
+]);
+export type RoleName = z.infer<typeof RoleNameEnum>;
+
+// Permission codes
+export const PermissionCode = {
+  // Staff & Administration
+  USERS_VIEW: "users:view",
+  USERS_MANAGE: "users:manage",
+  ROLES_MANAGE: "roles:manage",
+  SETTINGS_VIEW: "settings:view",
+  SETTINGS_MANAGE: "settings:manage",
+  AUDIT_VIEW: "audit:view",
+
+  // Front Desk & Rooms
+  DASHBOARD_VIEW: "dashboard:view",
+  ROOMS_VIEW: "rooms:view",
+  ROOMS_STATUS_MANAGE: "rooms:status:manage",
+  GUESTS_MANAGE: "guests:manage",
+  CHECKIN_PERFORM: "checkin:perform",
+  CHECKOUT_PERFORM: "checkout:perform",
+  BILLING_SETTLE: "billing:settle",
+  INVOICE_GENERATE: "invoice:generate",
+
+  // Restaurant & POS
+  POS_ORDER_CREATE: "pos:order:create",
+  POS_ORDER_VIEW: "pos:order:view",
+  POS_ORDER_CANCEL: "pos:order:cancel",
+  KITCHEN_DISPLAY_VIEW: "kitchen:view",
+  KITCHEN_TICKET_UPDATE: "kitchen:ticket:update",
+
+  // Housekeeping
+  HOUSEKEEPING_VIEW: "housekeeping:view",
+  HOUSEKEEPING_UPDATE: "housekeeping:update",
+
+  // Alarms
+  ALARM_VIEW: "alarm:view",
+  ALARM_CLAIM: "alarm:claim"
+} as const;
+
+export type PermissionCodeType = typeof PermissionCode[keyof typeof PermissionCode];
+
+export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
+  owner: Object.values(PermissionCode),
+  manager: Object.values(PermissionCode),
+  reception: [
+    PermissionCode.DASHBOARD_VIEW,
+    PermissionCode.ROOMS_VIEW,
+    PermissionCode.ROOMS_STATUS_MANAGE,
+    PermissionCode.GUESTS_MANAGE,
+    PermissionCode.CHECKIN_PERFORM,
+    PermissionCode.CHECKOUT_PERFORM,
+    PermissionCode.BILLING_SETTLE,
+    PermissionCode.INVOICE_GENERATE,
+    PermissionCode.POS_ORDER_CREATE,
+    PermissionCode.POS_ORDER_VIEW,
+    PermissionCode.HOUSEKEEPING_VIEW,
+    PermissionCode.ALARM_VIEW,
+    PermissionCode.ALARM_CLAIM
+  ],
+  waiter: [
+    PermissionCode.POS_ORDER_CREATE,
+    PermissionCode.POS_ORDER_VIEW,
+    PermissionCode.ALARM_VIEW,
+    PermissionCode.ALARM_CLAIM
+  ],
+  cook: [
+    PermissionCode.KITCHEN_DISPLAY_VIEW,
+    PermissionCode.KITCHEN_TICKET_UPDATE,
+    PermissionCode.ALARM_VIEW,
+    PermissionCode.ALARM_CLAIM
+  ],
+  housekeeping: [
+    PermissionCode.HOUSEKEEPING_VIEW,
+    PermissionCode.HOUSEKEEPING_UPDATE,
+    PermissionCode.ROOMS_VIEW,
+    PermissionCode.ROOMS_STATUS_MANAGE,
+    PermissionCode.ALARM_VIEW,
+    PermissionCode.ALARM_CLAIM
+  ]
+};
+
+// Formats currency paise into INR string, e.g. 250000 -> ₹2,500.00
+export function formatPaiseToINR(paise: number | bigint): string {
+  const numeric = typeof paise === "bigint" ? Number(paise) : paise;
+  const rupees = numeric / 100;
+  return "₹" + rupees.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+}
+
+// User auth schemas
+export const LoginInputSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(6),
+  totpCode: z.string().length(6).optional()
+});
+export type LoginInput = z.infer<typeof LoginInputSchema>;
+
+export const AuthUserSchema = z.object({
+  id: z.string(),
+  email: z.string().email(),
+  fullName: z.string(),
+  role: RoleNameEnum,
+  permissions: z.array(z.string()),
+  totpEnabled: z.boolean(),
+  isActive: z.boolean()
+});
+export type AuthUser = z.infer<typeof AuthUserSchema>;
