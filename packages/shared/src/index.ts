@@ -36,6 +36,7 @@ export const PermissionCode = {
   POS_ORDER_CREATE: "pos:order:create",
   POS_ORDER_VIEW: "pos:order:view",
   POS_ORDER_CANCEL: "pos:order:cancel",
+  MENU_MANAGE: "menu:manage",
   KITCHEN_DISPLAY_VIEW: "kitchen:view",
   KITCHEN_TICKET_UPDATE: "kitchen:ticket:update",
 
@@ -170,6 +171,53 @@ export interface CompleteCheckinPayload {
   allocations: CheckinRoomAllocation[];
   advancePaidPaise: number;
   paymentMode: "Cash" | "UPI" | "Card";
+}
+
+// Stage 3: F&B POS & Kitchen Schemas
+export interface MenuItemDTO {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  name: string;
+  pricePaise: number;
+  taxPercent: number;
+  isVeg: boolean;
+  isSoldOut: boolean;
+  prepTimeMinutes: number;
+}
+
+export interface OrderItemInput {
+  menuItemId: string;
+  quantity: number;
+}
+
+export interface CreateOrderPayload {
+  targetType: "room" | "takeaway";
+  roomNumber?: string;
+  items: OrderItemInput[];
+  paymentMethod: "room_bill" | "cash" | "upi";
+  notes?: string;
+}
+
+export interface OrderDTO {
+  id: string;
+  orderNumber: string;
+  targetType: "room" | "takeaway";
+  roomNumber?: string;
+  guestName?: string;
+  status: "placed" | "preparing" | "ready" | "delivered" | "cancelled";
+  kitchenNotes?: string;
+  items: {
+    name: string;
+    quantity: number;
+    unitPricePaise: number;
+    totalPaise: number;
+  }[];
+  subtotalPaise: number;
+  taxPaise: number;
+  totalPaise: number;
+  paymentStatus: string;
+  createdAt: string;
 }
 
 // Formats currency paise into INR string, e.g. 250000 -> ₹2,500.00

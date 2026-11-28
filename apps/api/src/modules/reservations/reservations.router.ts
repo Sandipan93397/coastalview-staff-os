@@ -1,5 +1,5 @@
 import { Router, Request, Response } from "express";
-import { db } from "../../db/client.js";
+import { db, GuestRecord } from "../../db/client.js";
 import { requireAuth, requirePermission } from "../../middleware/auth.js";
 import { PermissionCode, QuoteResponse } from "@coastal-view/shared";
 import crypto from "crypto";
@@ -74,14 +74,20 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
 
   let guest = db.getGuests().find(g => g.mobile === mobile);
   if (!guest) {
-    guest = {
+    const newGuest: GuestRecord = {
       id: "gst_" + crypto.randomUUID(),
       full_name: guestName,
       mobile,
       email: email || null,
+      visits_count: 1,
       created_at: new Date().toISOString()
     };
-    db.insertGuest(guest);
+    db.insertGuest(newGuest);
+    guest = newGuest;
+  }
+
+  if (!guest) {
+    return res.status(500).json({ error: "Failed to initialize guest record." });
   }
 
   try {

@@ -6,7 +6,8 @@ import { Button } from "../components/ui/Button";
 import { Badge, BadgeStatus } from "../components/ui/Badge";
 import { StatTile, ColourTile } from "../components/ui/Tiles";
 import { Dialog } from "../components/ui/Dialog";
-import { RoomDTO, RoomStatus, formatPaiseToINR } from "@coastal-view/shared";
+import { POSModal } from "../components/ui/POSModal";
+import { RoomDTO, RoomStatus, OrderDTO, formatPaiseToINR } from "@coastal-view/shared";
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
@@ -18,6 +19,14 @@ export const DashboardPage: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [quickSelectNumber, setQuickSelectNumber] = useState<string>("101");
+
+  // POS Modal State
+  const [posModalOpen, setPosModalOpen] = useState(false);
+  const [posTargetRoom, setPosTargetRoom] = useState<string | undefined>(undefined);
+
+  // KDS & Waiter tickets
+  const [kitchenOrders, setKitchenOrders] = useState<OrderDTO[]>([]);
+  const [waiterOrders, setWaiterOrders] = useState<OrderDTO[]>([]);
 
   const [summary, setSummary] = useState({
     totalRooms: 16,
@@ -47,9 +56,43 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
+  const loadKitchenTickets = async () => {
+    try {
+      const res = await fetch("/api/v1/orders/kitchen-tickets");
+      if (res.ok) {
+        const data = await res.json();
+        setKitchenOrders(data.orders || []);
+      }
+    } catch {
+      // offline
+    }
+  };
+
+  const loadWaiterTickets = async () => {
+    try {
+      const res = await fetch("/api/v1/orders/waiter-tickets");
+      if (res.ok) {
+        const data = await res.json();
+        setWaiterOrders(data.orders || []);
+      }
+    } catch {
+      // offline
+    }
+  };
+
   useEffect(() => {
     loadData();
-  }, []);
+    if (user?.role === "cook") {
+      loadKitchenTickets();
+      const interval = setInterval(loadKitchenTickets, 5000);
+      return () => clearInterval(interval);
+    }
+    if (user?.role === "waiter") {
+      loadWaiterTickets();
+      const interval = setInterval(loadWaiterTickets, 5000);
+      return () => clearInterval(interval);
+    }
+  }, [user?.role]);
 
   const handleRoomClick = (room: RoomDTO) => {
     setSelectedRoom(room);
@@ -76,44 +119,162 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
-  // Cook Kitchen Display Screen
+  const handleUpdateOrderStatus = async (orderId: string, status: "preparing" | "ready" | "delivered" | "cancelled") => {
+    try {
+      const res = await fetch(`/api/v1/orders/${orderId}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status })
+      });
+      if (res.ok) {
+        if (user?.role === "cook") loadKitchenTickets();
+        if (user?.role === "waiter") loadWaiterTickets();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  // Cook Kitchen Display Screen (KDS)
   if (user?.role === "cook") {
+    const newOrders = kitchenOrders.filter(o => o.status === "placed");
+    const preparingOrders = kitchenOrders.filter(o => o.status === "preparing");
+    const readyOrders = kitchenOrders.filter(o => o.status === "ready");
+
     return (
       <div className="bg-[#10161a] text-white p-6 rounded-2xl min-h-[75vh]">
-        <div className="flex justify-between items-center mb-6">
-          <h2 className="text-xl font-bold flex items-center gap-2">
-            <span>🍳 Kitchen Display System (KDS)</span>
-          </h2>
-          <span className="text-xs bg-[#ff5a5f] px-3 py-1 rounded-full font-bold">
-            Live Tickets: 1 New
-          </span>
+        <div className="flex justify-between items-center mb-6 flex-wrap gap-3">
+          <div>
+            <h2 className="text-xl font-bold flex items-center gap-2">
+              <span>🍳 Kitchen Display System (KDS)</span>
+            </h2>
+            <p className="text-xs text-neutral-400">Live order punch stream · Auto-refreshes every 5s</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs bg-[#ff5a5f] px-3 py-1 rounded-full font-bold">
+              {newOrders.length} New Orders
+            </span>
+            <Button size="sm" variant="muted" onClick={loadKitchenTickets}>
+              🔄 Refresh
+            </Button>
+          </div>
         </div>
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-[#1c252b] p-4 rounded-xl border-l-4 border-[#ff5a5f]">
-            <span className="text-xs font-bold text-[#ff5a5f] block mb-1">NEW (1)</span>
-            <div className="bg-[#10161a] p-3 rounded-lg mt-2">
-              <div className="flex justify-between text-xs font-bold">
-                <span>KOT-001 · ROOM 104</span>
-                <span className="text-amber-400">1 min ago</span>
-              </div>
-              <div className="text-sm font-semibold mt-2">
-                <div>1 × Masala Chai</div>
-                <div>2 × Aloo Paratha with Curd</div>
-              </div>
-              <Button variant="secondary" size="sm" className="w-full mt-3">
-                Accept & Start
-              </Button>
+          {/* New Orders Column */}
+          <div className="bg-[#1c252b] p-4 rounded-xl border-l-4 border-[#ff5a5f] flex flex-col">
+            <div className="flex justify-between items-center mb-2">
+              <span className="text-xs font-bold text-[#ff5a5f]">NEW ({newOrders.length})</span>
+            </div>
+            <div className="space-y-3 flex-1 overflow-y-auto max-h-[65vh]">
+              {newOrders.map((order) => (
+                <div key={order.id} className="bg-[#10161a] p-3.5 rounded-lg border border-neutral-800">
+                  <div className="flex justify-between text-xs font-bold mb-1">
+                    <span className="text-amber-400 font-mono">{order.orderNumber}</span>
+                    <span className="bg-[#2a1c1c] text-[#ff7575] px-2 py-0.5 rounded">
+                      {order.roomNumber ? `ROOM ${order.roomNumber}` : "DINE-IN / TAKEAWAY"}
+                    </span>
+                  </div>
+                  {order.kitchenNotes && (
+                    <div className="text-[11px] bg-[#222] p-1.5 rounded my-1 text-amber-200">
+                      Note: {order.kitchenNotes}
+                    </div>
+                  )}
+                  <div className="text-sm font-semibold mt-2 divide-y divide-neutral-800">
+                    {order.items?.map((it, idx) => (
+                      <div key={idx} className="py-1 flex justify-between">
+                        <span>{it.quantity} × {it.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="w-full mt-3 bg-[#e8825a] hover:bg-[#d46a40] text-white"
+                    onClick={() => handleUpdateOrderStatus(order.id, "preparing")}
+                  >
+                    Accept & Start Cooking
+                  </Button>
+                </div>
+              ))}
+              {newOrders.length === 0 && (
+                <p className="text-xs text-neutral-500 text-center py-8">No new tickets</p>
+              )}
             </div>
           </div>
 
-          <div className="bg-[#1c252b] p-4 rounded-xl border-l-4 border-[#ffb02e]">
-            <span className="text-xs font-bold text-[#ffb02e] block mb-1">PREPARING (0)</span>
-            <p className="text-xs text-neutral-400 mt-4 text-center">No orders preparing</p>
+          {/* Preparing Column */}
+          <div className="bg-[#1c252b] p-4 rounded-xl border-l-4 border-[#ffb02e] flex flex-col">
+            <div className="flex justify-between items-center mb-2">
+              <span className="text-xs font-bold text-[#ffb02e]">PREPARING ({preparingOrders.length})</span>
+            </div>
+            <div className="space-y-3 flex-1 overflow-y-auto max-h-[65vh]">
+              {preparingOrders.map((order) => (
+                <div key={order.id} className="bg-[#10161a] p-3.5 rounded-lg border border-neutral-800">
+                  <div className="flex justify-between text-xs font-bold mb-1">
+                    <span className="text-amber-400 font-mono">{order.orderNumber}</span>
+                    <span className="bg-[#2a2318] text-[#ffb02e] px-2 py-0.5 rounded">
+                      {order.roomNumber ? `ROOM ${order.roomNumber}` : "DINE-IN / TAKEAWAY"}
+                    </span>
+                  </div>
+                  {order.kitchenNotes && (
+                    <div className="text-[11px] bg-[#222] p-1.5 rounded my-1 text-amber-200">
+                      Note: {order.kitchenNotes}
+                    </div>
+                  )}
+                  <div className="text-sm font-semibold mt-2 divide-y divide-neutral-800">
+                    {order.items?.map((it, idx) => (
+                      <div key={idx} className="py-1 flex justify-between">
+                        <span>{it.quantity} × {it.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="w-full mt-3 bg-[#2fa36b] hover:bg-[#258255] text-white"
+                    onClick={() => handleUpdateOrderStatus(order.id, "ready")}
+                  >
+                    Mark Ready for Pickup
+                  </Button>
+                </div>
+              ))}
+              {preparingOrders.length === 0 && (
+                <p className="text-xs text-neutral-500 text-center py-8">No orders currently preparing</p>
+              )}
+            </div>
           </div>
 
-          <div className="bg-[#1c252b] p-4 rounded-xl border-l-4 border-[#3ddc97]">
-            <span className="text-xs font-bold text-[#3ddc97] block mb-1">READY FOR PICKUP (0)</span>
-            <p className="text-xs text-neutral-400 mt-4 text-center">No orders ready</p>
+          {/* Ready Column */}
+          <div className="bg-[#1c252b] p-4 rounded-xl border-l-4 border-[#3ddc97] flex flex-col">
+            <div className="flex justify-between items-center mb-2">
+              <span className="text-xs font-bold text-[#3ddc97]">READY FOR PICKUP ({readyOrders.length})</span>
+            </div>
+            <div className="space-y-3 flex-1 overflow-y-auto max-h-[65vh]">
+              {readyOrders.map((order) => (
+                <div key={order.id} className="bg-[#10161a] p-3.5 rounded-lg border border-neutral-800 opacity-90">
+                  <div className="flex justify-between text-xs font-bold mb-1">
+                    <span className="text-emerald-400 font-mono">{order.orderNumber}</span>
+                    <span className="bg-[#162d22] text-[#3ddc97] px-2 py-0.5 rounded">
+                      {order.roomNumber ? `ROOM ${order.roomNumber}` : "DINE-IN / TAKEAWAY"}
+                    </span>
+                  </div>
+                  <div className="text-sm font-semibold mt-2 divide-y divide-neutral-800">
+                    {order.items?.map((it, idx) => (
+                      <div key={idx} className="py-1 flex justify-between">
+                        <span>{it.quantity} × {it.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="text-[11px] text-neutral-400 mt-2 text-center">
+                    Awaiting waiter delivery dispatch
+                  </div>
+                </div>
+              ))}
+              {readyOrders.length === 0 && (
+                <p className="text-xs text-neutral-500 text-center py-8">No orders waiting for pickup</p>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -162,18 +323,117 @@ export const DashboardPage: React.FC = () => {
   if (user?.role === "waiter") {
     return (
       <div className="space-y-4">
-        <div className="flex justify-between items-center">
-          <h2 className="text-xl font-bold text-[#14307a]">🍽️ Waiter Order Terminal</h2>
-          <Button variant="primary">
-            + New Order (POS)
-          </Button>
+        <div className="flex justify-between items-center flex-wrap gap-2">
+          <div>
+            <h2 className="text-xl font-bold text-[#14307a]">🍽️ Waiter Order Terminal</h2>
+            <p className="text-xs text-[#6b7468]">Room service punch, KOT tickets & delivery tracking</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              onClick={() => {
+                setPosTargetRoom(undefined);
+                setPosModalOpen(true);
+              }}
+            >
+              + New Order (POS)
+            </Button>
+            <Button variant="muted" size="sm" onClick={loadWaiterTickets}>
+              🔄 Refresh
+            </Button>
+          </div>
         </div>
+
         <Card>
-          <b className="text-sm block mb-2">Active Room Service Tickets</b>
-          <p className="text-xs text-[#6b7468]">
-            Orders placed via guest room QR or staff POS appear here for delivery dispatch.
-          </p>
+          <div className="flex justify-between items-center mb-3">
+            <b className="text-sm text-[#14307a]">Active Room Service & Dining Orders ({waiterOrders.length})</b>
+            <span className="text-xs text-[#6b7468]">Live Kitchen & Delivery Feed</span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {waiterOrders.map(order => (
+              <div
+                key={order.id}
+                className={`p-3.5 rounded-xl border ${
+                  order.status === "ready"
+                    ? "bg-[#eaf8f1] border-[#2fa36b]"
+                    : order.status === "preparing"
+                    ? "bg-[#fff9eb] border-[#ffb02e]"
+                    : "bg-[#f3ece0] border-[#e1d8c6]"
+                } space-y-2`}
+              >
+                <div className="flex justify-between items-center">
+                  <span className="font-mono font-bold text-xs">{order.orderNumber}</span>
+                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                    order.status === "ready"
+                      ? "bg-[#2fa36b] text-white animate-pulse"
+                      : order.status === "preparing"
+                      ? "bg-[#ffb02e] text-white"
+                      : "bg-[#14307a] text-white"
+                  }`}>
+                    {order.status}
+                  </span>
+                </div>
+
+                <div className="text-xs font-semibold text-[#14307a]">
+                  Destination: {order.roomNumber ? `Room ${order.roomNumber}` : "Direct Takeaway / Cash"}
+                </div>
+
+                <div className="text-xs space-y-0.5 py-1.5 border-t border-b border-black/10">
+                  {order.items?.map((it, idx) => (
+                    <div key={idx} className="flex justify-between text-[#333]">
+                      <span>{it.quantity} × {it.name}</span>
+                      <span>{formatPaiseToINR(it.totalPaise)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between font-bold pt-1 text-[#14307a]">
+                    <span>Total Bill:</span>
+                    <span>{formatPaiseToINR(order.totalPaise)}</span>
+                  </div>
+                </div>
+
+                {order.status === "ready" && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    className="w-full bg-[#2fa36b] hover:bg-[#258255] text-white font-bold"
+                    onClick={() => handleUpdateOrderStatus(order.id, "delivered")}
+                  >
+                    🚀 Mark Delivered to Guest
+                  </Button>
+                )}
+
+                {order.status === "preparing" && (
+                  <div className="text-[11px] text-amber-700 italic text-center">
+                    🍳 In Kitchen: Cooking in progress...
+                  </div>
+                )}
+
+                {order.status === "placed" && (
+                  <div className="text-[11px] text-neutral-600 italic text-center">
+                    ⏳ Sent to Kitchen: Awaiting cook acknowledgment
+                  </div>
+                )}
+              </div>
+            ))}
+            {waiterOrders.length === 0 && (
+              <div className="col-span-full py-8 text-center text-xs text-[#6b7468]">
+                No active food orders at the moment. Click "+ New Order (POS)" to punch a room service or dining order.
+              </div>
+            )}
+          </div>
         </Card>
+
+        {/* POS Modal for Waiter */}
+        <POSModal
+          isOpen={posModalOpen}
+          onClose={() => setPosModalOpen(false)}
+          defaultRoomNumber={posTargetRoom}
+          onOrderSuccess={() => {
+            loadWaiterTickets();
+            loadData();
+          }}
+        />
       </div>
     );
   }
@@ -217,7 +477,15 @@ export const DashboardPage: React.FC = () => {
             <ColourTile title="Guest Check-Out" icon="🚪" colorHex="#3aa6a0" />
             <ColourTile title="Reservations" icon="📅" colorHex="#6d7fd1" badgeCount={summary.pendingCheckins} />
             <ColourTile title="Housekeeping" icon="🧹" colorHex="#3bb7d8" />
-            <ColourTile title="Restaurant" icon="🍽️" colorHex="#e8825a" />
+            <ColourTile
+              title="Restaurant"
+              icon="🍽️"
+              colorHex="#e8825a"
+              onClick={() => {
+                setPosTargetRoom(undefined);
+                setPosModalOpen(true);
+              }}
+            />
             <ColourTile title="WhatsApp" icon="💬" colorHex="#35b85a" />
             <ColourTile title="Rooms" icon="🛏️" colorHex="#b565c9" />
             <ColourTile title="Staff" icon="👥" colorHex="#4f8fe0" />
@@ -414,7 +682,15 @@ export const DashboardPage: React.FC = () => {
                 <Button variant="primary" className="w-full">
                   Check Out Guest & Settle Bill
                 </Button>
-                <Button variant="secondary" className="w-full">
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => {
+                    setPosTargetRoom(selectedRoom.roomNumber);
+                    setModalOpen(false);
+                    setPosModalOpen(true);
+                  }}
+                >
                   Order Food to this Room (POS)
                 </Button>
                 <Button variant="navy" className="w-full">
@@ -483,6 +759,16 @@ export const DashboardPage: React.FC = () => {
           )}
         </Dialog>
       )}
+
+      {/* POS Modal for Reception / Manager */}
+      <POSModal
+        isOpen={posModalOpen}
+        onClose={() => setPosModalOpen(false)}
+        defaultRoomNumber={posTargetRoom}
+        onOrderSuccess={() => {
+          loadData();
+        }}
+      />
     </div>
   );
 };

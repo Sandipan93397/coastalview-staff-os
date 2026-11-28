@@ -131,7 +131,7 @@ export async function seedDatabase(customDb = db) {
   customDb.insertRoomType({
     id: "rt_deluxe",
     name: "Deluxe Room",
-    base_rate_paise: 250000, // ₹2,500.00
+    base_rate_paise: 250000,
     base_occupancy: 2,
     max_occupancy: 3,
     extra_bed_rate_paise: 50000
@@ -140,14 +140,13 @@ export async function seedDatabase(customDb = db) {
   customDb.insertRoomType({
     id: "rt_suite",
     name: "Executive Suite",
-    base_rate_paise: 300000, // ₹3,000.00
+    base_rate_paise: 300000,
     base_occupancy: 2,
     max_occupancy: 4,
     extra_bed_rate_paise: 50000
   });
 
   // 6. Seed 16 Rooms Across 2 Floors
-  // Floor 1: Rooms 101 to 108
   for (let r = 101; r <= 108; r++) {
     const status = (r === 101 || r === 102) ? "occupied" : (r === 105 ? "dirty" : "available");
     customDb.insertRoom({
@@ -161,7 +160,6 @@ export async function seedDatabase(customDb = db) {
     });
   }
 
-  // Floor 2: Rooms 201 to 208
   for (let r = 201; r <= 208; r++) {
     const status = r === 204 ? "maintenance" : "available";
     customDb.insertRoom({
@@ -175,12 +173,12 @@ export async function seedDatabase(customDb = db) {
     });
   }
 
-  // 7. Seed Effective-Dated Tax Rates (Marked CONFIRM WITH CA)
+  // 7. Seed Effective-Dated Tax Rates
   customDb.insertTaxRate({
     id: "tax_room_slab1",
     category: "room_accommodation",
     slab_min_paise: 0,
-    slab_max_paise: 750000, // up to ₹7,500.00
+    slab_max_paise: 750000,
     rate_percent: 12,
     effective_from: "2024-01-01T00:00:00.000Z",
     effective_to: null,
@@ -188,22 +186,23 @@ export async function seedDatabase(customDb = db) {
   });
 
   customDb.insertTaxRate({
-    id: "tax_room_slab2",
-    category: "room_accommodation",
-    slab_min_paise: 750001,
-    slab_max_paise: 0, // above ₹7,500.00
-    rate_percent: 18,
+    id: "tax_food_gst",
+    category: "restaurant_food",
+    slab_min_paise: 0,
+    slab_max_paise: 0,
+    rate_percent: 5,
     effective_from: "2024-01-01T00:00:00.000Z",
     effective_to: null,
-    notes: "18% GST for room tariffs > ₹7,500 [CONFIRM WITH CA]"
+    notes: "5% GST on Restaurant Services [CONFIRM WITH CA]"
   });
 
-  // 8. Seed Sample Guests & Stays for Occupied Rooms (101 & 102)
+  // 8. Seed Sample Guests & Stays for 101 & 102
   customDb.insertGuest({
     id: "gst_101",
     full_name: "Rahul Sen",
     mobile: "9876543210",
     email: "rahul.sen@example.com",
+    visits_count: 1,
     created_at: now
   });
 
@@ -212,21 +211,92 @@ export async function seedDatabase(customDb = db) {
     full_name: "Meera Das",
     mobile: "9123456780",
     email: "meera.das@example.com",
+    visits_count: 1,
     created_at: now
   });
 
-  // Stays for 101 & 102
   const yesterday = new Date(Date.now() - 86400000).toISOString().split("T")[0];
   const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
 
   try {
     customDb.createReservation("gst_101", "rm_101", yesterday, tomorrow, 250000, "usr_reception");
     customDb.createReservation("gst_102", "rm_102", yesterday, tomorrow, 250000, "usr_reception");
+
+    if (!customDb.findActiveStayByRoomNumber("101")) {
+      customDb.data.stays.push({
+        id: "sty_seed_101",
+        group_booking_id: "grp_seed_101",
+        room_id: "rm_101",
+        room_number: "101",
+        rent_per_night_paise: 250000,
+        discount_value: 0,
+        discount_type: "%",
+        gst_inclusive: true,
+        gst_percent: 12,
+        check_in_date: yesterday,
+        check_out_date: tomorrow,
+        bed_charge_paise: 0,
+        bed_charge_mode: "fixed",
+        other_charge_paise: 0,
+        other_charge_mode: "fixed",
+        status: "active",
+        created_at: now
+      });
+    }
+
+    if (!customDb.findActiveStayByRoomNumber("102")) {
+      customDb.data.stays.push({
+        id: "sty_seed_102",
+        group_booking_id: "grp_seed_102",
+        room_id: "rm_102",
+        room_number: "102",
+        rent_per_night_paise: 250000,
+        discount_value: 0,
+        discount_type: "%",
+        gst_inclusive: true,
+        gst_percent: 12,
+        check_in_date: yesterday,
+        check_out_date: tomorrow,
+        bed_charge_paise: 0,
+        bed_charge_mode: "fixed",
+        other_charge_paise: 0,
+        other_charge_mode: "fixed",
+        status: "active",
+        created_at: now
+      });
+    }
   } catch {
     // Stays exist
   }
 
-  // 9. Seed System Settings
+  // 9. Seed Menu Categories
+  const categories = [
+    { id: "cat_beverages", name: "Beverages", display_order: 1 },
+    { id: "cat_breakfast", name: "Breakfast", display_order: 2 },
+    { id: "cat_snacks", name: "Snacks", display_order: 3 },
+    { id: "cat_main", name: "Main Course", display_order: 4 },
+    { id: "cat_dessert", name: "Dessert", display_order: 5 }
+  ];
+  categories.forEach(c => customDb.insertMenuCategory(c));
+
+  // 10. Seed Menu Items
+  const menu = [
+    { id: "menu_chai", category_id: "cat_beverages", name: "Masala Chai", price_paise: 3000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 5 },
+    { id: "menu_coffee", category_id: "cat_beverages", name: "Filter Coffee", price_paise: 5000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 5 },
+    { id: "menu_lime_soda", category_id: "cat_beverages", name: "Fresh Lime Soda", price_paise: 7000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 5 },
+    { id: "menu_water", category_id: "cat_beverages", name: "Mineral Water (1L)", price_paise: 3000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 1 },
+    { id: "menu_paratha", category_id: "cat_breakfast", name: "Aloo Paratha with Curd", price_paise: 12000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 15 },
+    { id: "menu_omelette", category_id: "cat_breakfast", name: "Bread Omelette / Toast", price_paise: 10000, tax_percent: 5, is_veg: false, is_sold_out: false, prep_time_minutes: 10 },
+    { id: "menu_sandwich", category_id: "cat_snacks", name: "Veg Sandwich", price_paise: 9000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 10 },
+    { id: "menu_fries", category_id: "cat_snacks", name: "French Fries", price_paise: 11000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 10 },
+    { id: "menu_paneer", category_id: "cat_main", name: "Paneer Butter Masala", price_paise: 24000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 20 },
+    { id: "menu_dal_rice", category_id: "cat_main", name: "Dal Tadka & Rice", price_paise: 18000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 15 },
+    { id: "menu_jamun", category_id: "cat_dessert", name: "Gulab Jamun (2)", price_paise: 8000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 3 },
+    { id: "menu_icecream", category_id: "cat_dessert", name: "Ice Cream", price_paise: 7000, tax_percent: 5, is_veg: true, is_sold_out: false, prep_time_minutes: 2 }
+  ];
+  menu.forEach(m => customDb.insertMenuItem(m));
+
+  // 11. Seed System Settings
   const defaultSettings = [
     { key: "hotel_name", value: JSON.stringify("Coastal View Luxury Stay & Dining") },
     { key: "property_tagline", value: JSON.stringify("Coastal Hospitality, Effortless Operations") },
@@ -247,5 +317,5 @@ export async function seedDatabase(customDb = db) {
     });
   }
 
-  console.log("Database seeded: 16 rooms across 2 floors, room types, CA tax slabs, sample stays.");
+  console.log("Database seeded: 16 rooms, 2 floors, room types, CA tax slabs, sample stays, F&B menu.");
 }

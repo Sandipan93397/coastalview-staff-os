@@ -76,7 +76,7 @@ roomsRouter.get("/dashboard-summary", requireAuth, requirePermission(PermissionC
 
 // 3. Update room status with guard rules
 roomsRouter.patch("/:id/status", requireAuth, requirePermission(PermissionCode.ROOMS_STATUS_MANAGE), (req: Request, res: Response) => {
-  const roomId = req.params.id;
+  const roomId = String(req.params.id);
   const { status, reason } = req.body;
 
   const parseResult = RoomStatusEnum.safeParse(status);

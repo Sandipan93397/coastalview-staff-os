@@ -2,7 +2,7 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { config } from "../config/env.js";
-import { RoomStatus, CheckinRoomAllocation } from "@coastal-view/shared";
+import { RoomStatus, CheckinRoomAllocation, OrderDTO, CreateOrderPayload } from "@coastal-view/shared";
 
 export interface RoleRecord {
   id: string;
@@ -202,6 +202,68 @@ export interface ReservationRoomRecord {
   created_at: string;
 }
 
+// Stage 3 Models
+export interface MenuCategoryRecord {
+  id: string;
+  name: string;
+  display_order: number;
+}
+
+export interface MenuItemRecord {
+  id: string;
+  category_id: string;
+  name: string;
+  price_paise: number;
+  tax_percent: number;
+  is_veg: boolean;
+  is_sold_out: boolean;
+  prep_time_minutes: number;
+}
+
+export interface OrderItemRecord {
+  id: string;
+  order_id: string;
+  menu_item_id: string;
+  item_name: string;
+  unit_price_paise: number;
+  tax_percent: number;
+  quantity: number;
+  total_paise: number;
+}
+
+export interface OrderRecord {
+  id: string;
+  order_number: string;
+  source: "waiter" | "reception" | "guest_portal";
+  target_type: "room" | "takeaway";
+  room_id?: string | null;
+  stay_id?: string | null;
+  room_number?: string | null;
+  guest_name?: string | null;
+  status: "placed" | "preparing" | "ready" | "delivered" | "cancelled";
+  subtotal_paise: number;
+  tax_paise: number;
+  total_paise: number;
+  payment_status: "charged_to_room" | "paid_cash" | "paid_upi" | "pending";
+  notes?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FolioChargeRecord {
+  id: string;
+  stay_id: string;
+  order_id?: string | null;
+  description: string;
+  category: "Food" | "Beverage" | "Service";
+  quantity: number;
+  unit_rate_paise: number;
+  tax_percent: number;
+  total_paise: number;
+  created_at: string;
+}
+
 export interface DatabaseState {
   roles: RoleRecord[];
   permissions: PermissionRecord[];
@@ -218,11 +280,16 @@ export interface DatabaseState {
   guests: GuestRecord[];
   reservations: ReservationRecord[];
   reservationRooms: ReservationRoomRecord[];
-  // Stage 2
   groupBookings: GroupBookingRecord[];
   stays: StayRecord[];
   stayOccupants: StayOccupantRecord[];
   complianceTasks: ComplianceTaskRecord[];
+  // Stage 3
+  menuCategories: MenuCategoryRecord[];
+  menuItems: MenuItemRecord[];
+  orders: OrderRecord[];
+  orderItems: OrderItemRecord[];
+  folioCharges: FolioChargeRecord[];
 }
 
 export class MemoryDbClient {
@@ -245,10 +312,16 @@ export class MemoryDbClient {
     groupBookings: [],
     stays: [],
     stayOccupants: [],
-    complianceTasks: []
+    complianceTasks: [],
+    menuCategories: [],
+    menuItems: [],
+    orders: [],
+    orderItems: [],
+    folioCharges: []
   };
 
   public filePath: string | null = null;
+  private orderSequence = 0;
 
   constructor(filePath?: string) {
     if (filePath && filePath !== ":memory:") {
@@ -364,7 +437,6 @@ export class MemoryDbClient {
     this.save();
   }
 
-  // Audit Logs
   insertAuditLog(log: AuditLogRecord) {
     this.data.auditLogs.push(log);
     this.save();
@@ -373,7 +445,6 @@ export class MemoryDbClient {
     return [...this.data.auditLogs].reverse().slice(0, limit);
   }
 
-  // System Settings
   insertSetting(setting: SystemSettingRecord) {
     const existing = this.data.systemSettings.find(s => s.key === setting.key);
     if (existing) {
@@ -448,7 +519,7 @@ export class MemoryDbClient {
       amountPaise >= r.slab_min_paise &&
       (r.slab_max_paise === 0 || amountPaise <= r.slab_max_paise)
     );
-    return rate ? rate.rate_percent : 12;
+    return rate ? rate.rate_percent : 5;
   }
 
   // Guests
@@ -458,13 +529,6 @@ export class MemoryDbClient {
   insertGuest(guest: GuestRecord) {
     if (!this.data.guests.some(g => g.id === guest.id)) {
       this.data.guests.push(guest);
-      this.save();
-    }
-  }
-  updateGuest(id: string, updates: Partial<GuestRecord>) {
-    const guest = this.data.guests.find(g => g.id === id);
-    if (guest) {
-      Object.assign(guest, updates);
       this.save();
     }
   }
@@ -538,8 +602,14 @@ export class MemoryDbClient {
     return { reservation, reservationRoom };
   }
 
-  // --- STAGE 2: Multi-room Check-in & Ledger ---
   getStays(): StayRecord[] { return [...this.data.stays]; }
+  findActiveStayByRoomNumber(roomNumber: string): StayRecord | undefined {
+    return this.data.stays.find(s => s.room_number === roomNumber && s.status === "active");
+  }
+  findActiveStayByRoomId(roomId: string): StayRecord | undefined {
+    return this.data.stays.find(s => s.room_id === roomId && s.status === "active");
+  }
+
   getGroupBookings(): GroupBookingRecord[] { return [...this.data.groupBookings]; }
   getComplianceTasks(): ComplianceTaskRecord[] { return [...this.data.complianceTasks]; }
 
@@ -549,29 +619,19 @@ export class MemoryDbClient {
     paymentMode: string,
     staffUserId?: string
   ): { groupBookingId: string; stayIds: string[]; totalPaise: number } {
-    // 1. Validate rooms are available and not occupied
     for (const alloc of allocations) {
       const room = this.findRoomById(alloc.roomId);
-      if (!room) {
-        throw new Error(`Room ID ${alloc.roomId} does not exist.`);
-      }
-      if (room.status === "occupied") {
-        throw new Error(`Room ${room.room_number} is already occupied.`);
-      }
-      if (!alloc.guests || alloc.guests.length === 0) {
-        throw new Error(`Room ${room.room_number} requires at least one guest.`);
-      }
+      if (!room) throw new Error(`Room ID ${alloc.roomId} does not exist.`);
+      if (room.status === "occupied") throw new Error(`Room ${room.room_number} is already occupied.`);
+      if (!alloc.guests || alloc.guests.length === 0) throw new Error(`Room ${room.room_number} requires at least one guest.`);
       const leadGuest = alloc.guests.find(g => g.role === "Lead") || alloc.guests[0];
-      if (!leadGuest.name || !leadGuest.mobile) {
-        throw new Error(`Room ${room.room_number} requires guest name and mobile.`);
-      }
+      if (!leadGuest.name || !leadGuest.mobile) throw new Error(`Room ${room.room_number} requires guest name and mobile.`);
     }
 
     const now = new Date().toISOString();
     const todayStr = now.split("T")[0].replace(/-/g, "");
     const groupBookingId = `GRP-${todayStr}-${Math.floor(1000 + Math.random() * 9000)}`;
 
-    // Lead guest of first room is primary booker
     const firstAlloc = allocations[0];
     const firstLead = firstAlloc.guests.find(g => g.role === "Lead") || firstAlloc.guests[0];
 
@@ -596,7 +656,6 @@ export class MemoryDbClient {
       this.save();
     }
 
-    // Insert Group Booking
     this.data.groupBookings.push({
       id: groupBookingId,
       lead_guest_id: primaryGuest.id,
@@ -608,12 +667,10 @@ export class MemoryDbClient {
     const stayIds: string[] = [];
     let grandTotalPaise = 0;
 
-    // Process each room allocation atomically
     for (const alloc of allocations) {
       const stayId = `STY-${todayStr}-${alloc.roomNumber}-${Math.floor(100 + Math.random() * 900)}`;
       stayIds.push(stayId);
 
-      // Nights calculation
       const inTime = new Date(alloc.checkInDate).getTime();
       const outTime = new Date(alloc.checkOutDate).getTime();
       const nights = Math.max(1, Math.round((outTime - inTime) / (1000 * 60 * 60 * 24)));
@@ -633,7 +690,6 @@ export class MemoryDbClient {
       const roomTotal = (alloc.gstInclusive ? netTariff : netTariff + gstPaise) + extraCharges;
       grandTotalPaise += roomTotal;
 
-      // Create Stay record
       this.data.stays.push({
         id: stayId,
         group_booking_id: groupBookingId,
@@ -655,7 +711,6 @@ export class MemoryDbClient {
         created_at: now
       });
 
-      // Link occupants and check for foreign nationality
       for (const occupant of alloc.guests) {
         let occGuest = this.findGuestByMobile(occupant.mobile);
         if (!occGuest) {
@@ -682,7 +737,6 @@ export class MemoryDbClient {
           role: occupant.role
         });
 
-        // Foreign guest compliance check -> Create Form C task
         if (occupant.nationality === "Foreign") {
           this.data.complianceTasks.push({
             id: "tsk_" + crypto.randomUUID(),
@@ -697,7 +751,6 @@ export class MemoryDbClient {
         }
       }
 
-      // Mark room as occupied and log transition
       const room = this.findRoomById(alloc.roomId);
       if (room) {
         room.status = "occupied";
@@ -713,7 +766,6 @@ export class MemoryDbClient {
         });
       }
 
-      // Track active reservation room stay
       this.data.reservationRooms.push({
         id: "rr_" + crypto.randomUUID(),
         reservation_id: groupBookingId,
@@ -729,6 +781,157 @@ export class MemoryDbClient {
 
     this.save();
     return { groupBookingId, stayIds, totalPaise: grandTotalPaise };
+  }
+
+  // --- STAGE 3: Restaurant Menu & KOT POS Operations ---
+  getMenuCategories(): MenuCategoryRecord[] { return [...this.data.menuCategories]; }
+  insertMenuCategory(cat: MenuCategoryRecord) {
+    if (!this.data.menuCategories.some(c => c.id === cat.id)) {
+      this.data.menuCategories.push(cat);
+      this.save();
+    }
+  }
+
+  getMenuItems(): MenuItemRecord[] { return [...this.data.menuItems]; }
+  findMenuItemById(id: string): MenuItemRecord | undefined { return this.data.menuItems.find(m => m.id === id); }
+  insertMenuItem(item: MenuItemRecord) {
+    if (!this.data.menuItems.some(m => m.id === item.id)) {
+      this.data.menuItems.push(item);
+      this.save();
+    }
+  }
+  toggleMenuItemSoldOut(id: string): boolean {
+    const item = this.findMenuItemById(id);
+    if (!item) return false;
+    item.is_sold_out = !item.is_sold_out;
+    this.save();
+    return true;
+  }
+
+  getOrders(): OrderRecord[] { return [...this.data.orders]; }
+  getOrderItems(orderId: string): OrderItemRecord[] {
+    return this.data.orderItems.filter(oi => oi.order_id === orderId);
+  }
+  getFolioChargesForStay(stayId: string): FolioChargeRecord[] {
+    return this.data.folioCharges.filter(fc => fc.stay_id === stayId);
+  }
+
+  createOrder(payload: CreateOrderPayload, staffUserId?: string): { order: OrderRecord; items: OrderItemRecord[] } {
+    let stay: StayRecord | undefined;
+    let room: RoomRecord | undefined;
+
+    if (payload.targetType === "room") {
+      if (!payload.roomNumber) {
+        throw new Error("Room number is required for room-bill orders.");
+      }
+      room = this.findRoomByNumber(payload.roomNumber);
+      if (!room || room.status !== "occupied") {
+        throw new Error(`Room ${payload.roomNumber} is not currently occupied.`);
+      }
+      stay = this.findActiveStayByRoomNumber(payload.roomNumber);
+      if (!stay) {
+        throw new Error(`No active stay found for Room ${payload.roomNumber}.`);
+      }
+    }
+
+    if (!payload.items || payload.items.length === 0) {
+      throw new Error("Order must contain at least one item.");
+    }
+
+    const now = new Date().toISOString();
+    const todayStr = now.split("T")[0].replace(/-/g, "");
+    this.orderSequence += 1;
+    const orderNumber = `KOT-${todayStr}-${String(this.orderSequence).padStart(3, "0")}`;
+    const orderId = "ord_" + crypto.randomUUID();
+
+    let subtotalPaise = 0;
+    const orderItemsToInsert: OrderItemRecord[] = [];
+
+    // Calculate items with strict price snapshotting
+    for (const itemInput of payload.items) {
+      const menuItem = this.findMenuItemById(itemInput.menuItemId);
+      if (!menuItem) {
+        throw new Error(`Menu item ${itemInput.menuItemId} does not exist.`);
+      }
+      if (menuItem.is_sold_out) {
+        throw new Error(`Item "${menuItem.name}" is currently sold out.`);
+      }
+
+      const totalItemPaise = menuItem.price_paise * itemInput.quantity;
+      subtotalPaise += totalItemPaise;
+
+      orderItemsToInsert.push({
+        id: "oi_" + crypto.randomUUID(),
+        order_id: orderId,
+        menu_item_id: menuItem.id,
+        item_name: menuItem.name,
+        unit_price_paise: menuItem.price_paise,
+        tax_percent: menuItem.tax_percent,
+        quantity: itemInput.quantity,
+        total_paise: totalItemPaise
+      });
+    }
+
+    const taxPaise = Math.round(subtotalPaise * 0.05); // 5% Food GST
+    const totalPaise = subtotalPaise + taxPaise;
+
+    let paymentStatus: OrderRecord["payment_status"] = "pending";
+    if (payload.paymentMethod === "room_bill") paymentStatus = "charged_to_room";
+    else if (payload.paymentMethod === "cash") paymentStatus = "paid_cash";
+    else if (payload.paymentMethod === "upi") paymentStatus = "paid_upi";
+
+    const orderRecord: OrderRecord = {
+      id: orderId,
+      order_number: orderNumber,
+      source: "waiter",
+      target_type: payload.targetType,
+      room_id: room?.id || null,
+      stay_id: stay?.id || null,
+      room_number: payload.roomNumber || null,
+      guest_name: stay ? "Checked-in Guest" : "Takeaway",
+      status: "placed",
+      subtotal_paise: subtotalPaise,
+      tax_paise: taxPaise,
+      total_paise: totalPaise,
+      payment_status: paymentStatus,
+      notes: payload.notes || null,
+      created_by: staffUserId || null,
+      created_at: now,
+      updated_at: now
+    };
+
+    this.data.orders.push(orderRecord);
+    this.data.orderItems.push(...orderItemsToInsert);
+
+    // If charged to room, post to stay folio in the exact same transaction
+    if (payload.targetType === "room" && stay) {
+      for (const oi of orderItemsToInsert) {
+        this.data.folioCharges.push({
+          id: "fc_" + crypto.randomUUID(),
+          stay_id: stay.id,
+          order_id: orderId,
+          description: `${oi.item_name} (${orderNumber})`,
+          category: "Food",
+          quantity: oi.quantity,
+          unit_rate_paise: oi.unit_price_paise,
+          tax_percent: oi.tax_percent,
+          total_paise: oi.total_paise,
+          created_at: now
+        });
+      }
+    }
+
+    this.save();
+    return { order: orderRecord, items: orderItemsToInsert };
+  }
+
+  updateOrderStatus(orderId: string, newStatus: OrderRecord["status"]): boolean {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return false;
+    order.status = newStatus;
+    order.updated_at = new Date().toISOString();
+    this.save();
+    return true;
   }
 
   reset() {
@@ -751,8 +954,14 @@ export class MemoryDbClient {
       groupBookings: [],
       stays: [],
       stayOccupants: [],
-      complianceTasks: []
+      complianceTasks: [],
+      menuCategories: [],
+      menuItems: [],
+      orders: [],
+      orderItems: [],
+      folioCharges: []
     };
+    this.orderSequence = 0;
     this.save();
   }
 }
