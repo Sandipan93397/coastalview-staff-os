@@ -73,11 +73,11 @@ erDiagram
 | **Stage 5** | **Guest Portal & Manager Approval** | QR-token guest access, fuzzy guest verification, digital room service ordering, Razorpay integration (TEST mode) vs room-bill charging, real-time order tracker, manager approval triage. |
 | **Stage 6** | **Housekeeping, Check-out & Billing** | Housekeeping task dispatch, group folio consolidation, extra services, gap-free financial year tax invoice engine (`CV/2026-27/000123`), bilingual invoice templates, WhatsApp invoice share. |
 | **Stage 7** | **Android Staff Alarm App** | Native/React Native Android app with high-priority FCM, full-screen lock-screen alert, audio override (`USAGE_ALARM`), one-swipe atomic claim. |
-| **Stage 8** | **Online Booking & Payments** | Public-facing mobile-first hotel booking website, real-time inventory sync, Razorpay webhook processing, automated booking confirmations. |
+| **Stage 8** | **Online Booking & Payments** | Public-facing mobile-first hotel booking website integration, real-time inventory sync, HMAC authentication, idempotency and exclusion guard. |
 | **Stage 9** | **Reports, Backups, Security & Production Go-Live** | Financial & occupancy reporting, automated WAL/pg_dump backup automation, end-to-end security audit, production deployment scripts for Hostinger VPS. |
 
 ---
 
 ## 5. Current Action
-Stage 7 (Android Staff Alarm App, Offline Sync Queue, Haptic Alarms & Photo Cleaning Verification) is **COMPLETED & COMMITTED** (commit `b51fd48`).
-Stage 8 Plan (`docs/stage-8-plan.md`) is written and waiting for user review and approval with **"go"**.
+Stage 8 (Connecting existing Mandarmani hotel website to Coastal View OS with HMAC security, replay protection, idempotency key, concurrency exclusion guard, Reception Website badge, and printable voucher) is **COMPLETED & COMMITTED**.
+Stage 9 Plan (`docs/stage-9-plan.md`) is written and waiting for user review and approval with **"go"**.

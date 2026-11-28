@@ -32,6 +32,10 @@ export const DashboardPage: React.FC = () => {
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
   const [settledInvoice, setSettledInvoice] = useState<InvoiceDTO | null>(null);
 
+  // Stage 8 Reservations Modal State & Website Bookings
+  const [reservationsModalOpen, setReservationsModalOpen] = useState(false);
+  const [reservationsList, setReservationsList] = useState<any[]>([]);
+
   // KDS & Waiter tickets
   const [kitchenOrders, setKitchenOrders] = useState<OrderDTO[]>([]);
   const [waiterOrders, setWaiterOrders] = useState<OrderDTO[]>([]);
@@ -84,9 +88,10 @@ export const DashboardPage: React.FC = () => {
 
   const loadData = async () => {
     try {
-      const [roomsRes, sumRes] = await Promise.all([
+      const [roomsRes, sumRes, resRes] = await Promise.all([
         fetch("/api/v1/rooms"),
-        fetch("/api/v1/rooms/dashboard-summary")
+        fetch("/api/v1/rooms/dashboard-summary"),
+        fetch("/api/v1/reservations")
       ]);
       if (roomsRes.ok) {
         const data = await roomsRes.json();
@@ -95,6 +100,10 @@ export const DashboardPage: React.FC = () => {
       if (sumRes.ok) {
         const sumData = await sumRes.json();
         setSummary(sumData);
+      }
+      if (resRes?.ok) {
+        const rData = await resRes.json();
+        setReservationsList(rData.reservations || []);
       }
     } catch {
       // Fallback local mock state if offline
@@ -534,7 +543,13 @@ export const DashboardPage: React.FC = () => {
                 setCheckoutModalOpen(true);
               }}
             />
-            <ColourTile title="Reservations" icon="📅" colorHex="#6d7fd1" badgeCount={summary.pendingCheckins} />
+            <ColourTile
+              title="Reservations"
+              icon="📅"
+              colorHex="#6d7fd1"
+              badgeCount={reservationsList.length || summary.pendingCheckins}
+              onClick={() => setReservationsModalOpen(true)}
+            />
             <ColourTile title="Housekeeping" icon="🧹" colorHex="#3bb7d8" />
             <ColourTile
               title="Restaurant"
@@ -566,6 +581,61 @@ export const DashboardPage: React.FC = () => {
           </div>
         </Card>
       </div>
+
+      {/* Stage 8: Online Website Bookings Stream Alert */}
+      {reservationsList.some(r => r.source === "website") && (
+        <Card className="bg-[#eff6ff] border-2 border-[#3b82f6] p-4 shadow-sm animate-in fade-in">
+          <div className="flex justify-between items-center mb-2 flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xl">🌐</span>
+              <div>
+                <b className="text-sm font-bold text-[#1e40af]">
+                  Website Bookings ({reservationsList.filter(r => r.source === "website").length})
+                </b>
+                <p className="text-xs text-[#1e3a8a]">
+                  Direct online reservations received from mandarmaniproject
+                </p>
+              </div>
+            </div>
+            <Button size="sm" variant="primary" onClick={() => setReservationsModalOpen(true)}>
+              View All Reservations
+            </Button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 mt-2">
+            {reservationsList.filter(r => r.source === "website").slice(0, 3).map(r => (
+              <div key={r.id} className="bg-white p-3 rounded-lg border border-blue-200 text-xs flex justify-between items-center shadow-2xs">
+                <div>
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <span className="bg-[#1d4ed8] text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded tracking-wider">
+                      WEBSITE
+                    </span>
+                    <span className="font-mono font-bold text-neutral-800">{r.bookingReference || r.id}</span>
+                  </div>
+                  <div className="font-semibold text-neutral-900">{r.guestName} · {r.guestMobile}</div>
+                  <div className="text-[11px] text-neutral-500">
+                    Room {r.rooms?.[0]?.roomNumber || "Assigned"} · {r.rooms?.[0]?.checkInDate} → {r.rooms?.[0]?.checkOutDate}
+                  </div>
+                  {r.externalReference && (
+                    <div className="text-[10px] text-neutral-400 font-mono mt-0.5">
+                      Ext Ref: {r.externalReference}
+                    </div>
+                  )}
+                </div>
+                {r.bookingReference && (
+                  <Button
+                    size="sm"
+                    variant="muted"
+                    className="text-xs"
+                    onClick={() => window.open(`/api/v1/integrations/website/vouchers/${r.bookingReference}`, "_blank")}
+                  >
+                    📄 Voucher
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Pending Room Bill Approvals from Guest Portal */}
       {pendingApprovals.length > 0 && (
@@ -928,6 +998,110 @@ export const DashboardPage: React.FC = () => {
         onClose={() => setInvoiceModalOpen(false)}
         invoice={settledInvoice}
       />
+
+      {/* Stage 8: Reservations & Online Website Bookings Modal */}
+      <Dialog
+        isOpen={reservationsModalOpen}
+        onClose={() => setReservationsModalOpen(false)}
+        title="📅 Reservations & Website Bookings"
+      >
+        <div className="space-y-4 max-h-[75vh] overflow-y-auto">
+          <div className="flex justify-between items-center bg-[#f3ece0] p-3 rounded-xl border border-[#e1d8c6]">
+            <div>
+              <b className="text-sm text-[#14307a]">All Reservations ({reservationsList.length})</b>
+              <p className="text-xs text-[#6b7468]">
+                Shows direct reception walk-ins and automated website intake
+              </p>
+            </div>
+            <Button size="sm" variant="muted" onClick={loadData}>
+              🔄 Refresh
+            </Button>
+          </div>
+
+          <div className="space-y-2.5">
+            {reservationsList.map((res) => {
+              const isWebsite = res.source === "website";
+              return (
+                <div
+                  key={res.id}
+                  className={`p-3.5 rounded-xl border ${
+                    isWebsite ? "bg-[#f0f7ff] border-[#93c5fd]" : "bg-white border-[#e1d8c6]"
+                  } space-y-2`}
+                >
+                  <div className="flex justify-between items-start flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded uppercase tracking-wider ${
+                          isWebsite ? "bg-[#1d4ed8] text-white" : "bg-[#14307a] text-white"
+                        }`}
+                      >
+                        {isWebsite ? "🌐 Website" : "🏢 Reception"}
+                      </span>
+                      <span className="font-mono font-bold text-xs text-neutral-800">
+                        {res.bookingReference || res.id}
+                      </span>
+                      {res.status === "confirmed" ? (
+                        <span className="text-[10px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded font-bold">
+                          Confirmed
+                        </span>
+                      ) : (
+                        <span className="text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-bold">
+                          {res.status}
+                        </span>
+                      )}
+                    </div>
+                    {res.bookingReference && (
+                      <Button
+                        size="sm"
+                        variant="muted"
+                        className="text-xs"
+                        onClick={() => window.open(`/api/v1/integrations/website/vouchers/${res.bookingReference}`, "_blank")}
+                      >
+                        📄 Print Voucher
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <span className="text-neutral-500 block">Guest Name:</span>
+                      <b className="text-neutral-800">{res.guestName}</b>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500 block">Contact:</span>
+                      <span className="font-mono text-neutral-800">{res.guestMobile} {res.guestEmail ? `· ${res.guestEmail}` : ""}</span>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500 block">Stay Dates:</span>
+                      <span className="font-semibold text-neutral-800">
+                        {res.rooms?.[0]?.checkInDate} → {res.rooms?.[0]?.checkOutDate}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500 block">Room Allocation:</span>
+                      <span className="font-bold text-[#14307a]">
+                        {res.rooms?.map((rm: any) => `Room ${rm.roomNumber}`).join(", ") || "Auto-assigned"}
+                      </span>
+                    </div>
+                  </div>
+
+                  {res.externalReference && (
+                    <div className="text-[11px] text-neutral-500 font-mono bg-white/70 p-1.5 rounded border border-neutral-200">
+                      Website Reference: <b>{res.externalReference}</b>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {reservationsList.length === 0 && (
+              <div className="text-center py-8 text-neutral-500 text-xs">
+                No active reservations found.
+              </div>
+            )}
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 };

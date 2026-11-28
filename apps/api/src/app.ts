@@ -15,6 +15,7 @@ import { alarmsRouter } from "./modules/alarms/alarms.router.js";
 import { guestRouter } from "./modules/guest/guest.router.js";
 import { checkoutRouter } from "./modules/checkout/checkout.router.js";
 import { staffRouter } from "./modules/staff/staff.router.js";
+import { websiteRouter } from "./modules/integrations/website.router.js";
 import { db } from "./db/client.js";
 
 export const app = express();
@@ -80,6 +81,7 @@ app.use("/api/v1/alarms", alarmsRouter);
 app.use("/api/v1/guest", guestRouter);
 app.use("/api/v1/checkout", checkoutRouter);
 app.use("/api/v1/staff", staffRouter);
+app.use("/api/v1/integrations/website", websiteRouter);
 
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error("Unhandled error:", err);

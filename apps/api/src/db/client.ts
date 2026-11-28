@@ -12,6 +12,10 @@ import {
   InvoiceDTO,
   InvoiceItemDTO,
   SettleBillPayload,
+  PublicAvailabilityQuery,
+  PublicRoomAvailabilityDTO,
+  CreateOnlineBookingPayload,
+  BookingConfirmationDTO,
   convertPaiseToWords,
   formatPaiseToINR
 } from "@coastal-view/shared";
@@ -228,10 +232,26 @@ export interface ComplianceTaskRecord {
 export interface ReservationRecord {
   id: string;
   guest_id: string;
-  status: "held" | "confirmed" | "checked_in" | "checked_out" | "cancelled";
+  status: "held" | "confirmed" | "checked_in" | "checked_out" | "cancelled" | "pending_confirmation";
   booked_by?: string | null;
+  source?: "reception" | "website" | "direct";
+  external_reference?: string | null;
+  booking_reference?: string | null;
+  special_requests?: string | null;
+  idempotency_key?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ExternalPaymentRecord {
+  id: string;
+  reservation_id: string;
+  gateway_reference: string;
+  amount_paise: number;
+  payment_mode: string;
+  verified: boolean;
+  raw_payload?: string | null;
+  created_at: string;
 }
 
 export interface ReservationRoomRecord {
@@ -398,6 +418,9 @@ export interface DatabaseState {
   portalServiceRequests: PortalServiceRequestRecord[];
   // Stage 6
   invoices: InvoiceRecord[];
+  // Stage 8
+  externalPayments: ExternalPaymentRecord[];
+  idempotencyRecords: Record<string, any>;
 }
 
 export class MemoryDbClient {
@@ -430,7 +453,9 @@ export class MemoryDbClient {
     alarmEvents: [],
     guestPortalTokens: [],
     portalServiceRequests: [],
-    invoices: []
+    invoices: [],
+    externalPayments: [],
+    idempotencyRecords: {}
   };
 
   public filePath: string | null = null;
@@ -655,19 +680,28 @@ export class MemoryDbClient {
   getReservationRooms(): ReservationRoomRecord[] { return [...this.data.reservationRooms]; }
 
   isRoomAvailableForStay(roomId: string, checkInDate: string, checkOutDate: string): boolean {
-    const activeStays = this.data.reservationRooms.filter(rr =>
-      rr.room_id === roomId &&
-      ["held", "confirmed", "checked_in"].includes(rr.status)
-    );
-
     const inTime = new Date(checkInDate).getTime();
     const outTime = new Date(checkOutDate).getTime();
 
-    for (const stay of activeStays) {
+    // 1. Check reservation rooms
+    const activeRes = this.data.reservationRooms.filter(rr =>
+      rr.room_id === roomId &&
+      ["held", "confirmed", "checked_in"].includes(rr.status)
+    );
+    for (const stay of activeRes) {
       const stayIn = new Date(stay.check_in_date).getTime();
       const stayOut = new Date(stay.check_out_date).getTime();
-
       if (inTime < stayOut && outTime > stayIn) {
+        return false;
+      }
+    }
+
+    // 2. Check in-house active stays
+    const inHouse = this.data.stays.filter(s => s.room_id === roomId && s.status === "active");
+    for (const s of inHouse) {
+      const sIn = new Date(s.check_in_date).getTime();
+      const sOut = new Date(s.check_out_date).getTime();
+      if (inTime < sOut && outTime > sIn) {
         return false;
       }
     }
@@ -721,6 +755,8 @@ export class MemoryDbClient {
     return { reservation, reservationRoom };
   }
 
+  getReservations(): ReservationRecord[] { return [...this.data.reservations]; }
+  getExternalPayments(): ExternalPaymentRecord[] { return [...this.data.externalPayments]; }
   getStays(): StayRecord[] { return [...this.data.stays]; }
   findActiveStayByRoomNumber(roomNumber: string): StayRecord | undefined {
     return this.data.stays.find(s => s.room_number === roomNumber && s.status === "active");
@@ -1351,7 +1387,9 @@ export class MemoryDbClient {
       alarmEvents: [],
       guestPortalTokens: [],
       portalServiceRequests: [],
-      invoices: []
+      invoices: [],
+      externalPayments: [],
+      idempotencyRecords: {}
     };
     this.orderSequence = 0;
     this.invoiceSequence = 0;
@@ -1718,6 +1756,292 @@ export class MemoryDbClient {
       checkoutTime,
       logoUrl: "/coastal-view-logo.jpg"
     };
+  }
+
+  // Stage 8: Dynamic availability and quote for external website integration
+  getWebsiteAvailability(checkInDate: string, checkOutDate: string, guests?: number, roomTypeId?: string) {
+    const checkInTime = new Date(checkInDate).getTime();
+    const checkOutTime = new Date(checkOutDate).getTime();
+    const diffDays = Math.round((checkOutTime - checkInTime) / (1000 * 60 * 60 * 24));
+    const nights = Math.max(1, isNaN(diffDays) ? 1 : diffDays);
+
+    const roomTypes = this.getRoomTypes();
+    const allRooms = this.getRooms();
+
+    const results = [];
+
+    for (const rt of roomTypes) {
+      if (roomTypeId && rt.id !== roomTypeId) continue;
+
+      // Find all physical rooms for this type that are not blocked or under maintenance
+      const roomsOfType = allRooms.filter(r => r.room_type_id === rt.id && r.status !== "blocked" && r.status !== "maintenance");
+
+      // Check date availability against exclusion guard
+      const availableRooms = roomsOfType.filter(room => this.isRoomAvailableForStay(room.id, checkInDate, checkOutDate));
+
+      const baseRatePaise = rt.base_rate_paise;
+      const totalRoomRentPaise = baseRatePaise * nights;
+      const gstPercent = this.getEffectiveTaxRate("room_accommodation", baseRatePaise);
+      const gstAmountPaise = Math.round(totalRoomRentPaise * (gstPercent / 100));
+      const grandTotalPaise = totalRoomRentPaise + gstAmountPaise;
+      const requiredAdvancePaise = Math.round(grandTotalPaise * 0.2); // 20% advance matching Mandarmani website policy
+
+      results.push({
+        id: rt.id,
+        roomTypeId: rt.id,
+        roomTypeName: rt.name,
+        availableRoomsCount: availableRooms.length,
+        availableRoomNumbers: availableRooms.map(r => r.room_number),
+        baseRatePaise,
+        baseRatePaisePerNight: baseRatePaise,
+        ratePerNightRupees: Math.floor(baseRatePaise / 100),
+        gstPercent,
+        totalNights: nights,
+        totalRoomRentPaise,
+        gstAmountPaise,
+        grandTotalPaise,
+        totalWithGstPaise: grandTotalPaise,
+        grandTotalRupees: Math.floor(grandTotalPaise / 100),
+        requiredAdvancePaise,
+        requiredAdvanceRupees: Math.floor(requiredAdvancePaise / 100)
+      });
+    }
+
+    return {
+      checkInDate,
+      checkOutDate,
+      nights,
+      roomTypes: results
+    };
+  }
+
+  // Stage 8: Create reservation intake from website with idempotency and exclusion guard
+  createWebsiteReservation(payload: {
+    externalReference: string;
+    roomTypeId: string;
+    checkInDate: string;
+    checkOutDate: string;
+    guestName: string;
+    guestPhone: string;
+    guestEmail?: string;
+    adults?: number;
+    children?: number;
+    roomsCount?: number;
+    specialRequests?: string;
+    payment?: {
+      gatewayReference: string;
+      amountPaise: number;
+      paymentMode: string;
+      verified: boolean;
+    } | null;
+  }, idempotencyKey?: string) {
+    // 1. Idempotency Check: if key was already processed, return existing response without duplicate write
+    if (idempotencyKey && this.data.idempotencyRecords[idempotencyKey]) {
+      return {
+        ...this.data.idempotencyRecords[idempotencyKey],
+        isIdempotentReplay: true
+      };
+    }
+
+    // 2. Find available room using the EXACT exclusion check used by reception
+    const roomTypes = this.getRoomTypes();
+    const rt = roomTypes.find(r => r.id === payload.roomTypeId || r.name.toLowerCase().includes(payload.roomTypeId.toLowerCase()));
+    const targetRoomTypeId = rt ? rt.id : payload.roomTypeId;
+
+    const allRooms = this.getRooms();
+    const roomsOfType = allRooms.filter(r => r.room_type_id === targetRoomTypeId && r.status !== "blocked" && r.status !== "maintenance");
+
+    const availableRooms = roomsOfType.filter(room => this.isRoomAvailableForStay(room.id, payload.checkInDate, payload.checkOutDate));
+
+    if (availableRooms.length === 0) {
+      // Return alternatives
+      const otherTypes = roomTypes.filter(t => t.id !== targetRoomTypeId);
+      const alternatives = otherTypes.map(t => {
+        const free = allRooms.filter(r => r.room_type_id === t.id && this.isRoomAvailableForStay(r.id, payload.checkInDate, payload.checkOutDate));
+        return {
+          roomTypeId: t.id,
+          roomTypeName: t.name,
+          availableRoomsCount: free.length,
+          ratePerNightRupees: Math.floor(t.base_rate_paise / 100)
+        };
+      }).filter(a => a.availableRoomsCount > 0);
+
+      const err: any = new Error("Selected room type is no longer available for the requested dates.");
+      err.code = "ROOM_UNAVAILABLE";
+      err.status = 409;
+      err.alternatives = alternatives;
+      throw err;
+    }
+
+    // Allocate first free room
+    const allocatedRoom = availableRooms[0];
+    const now = new Date().toISOString();
+    const todayStr = now.split("T")[0].replace(/-/g, "");
+
+    // Find or create Guest
+    const phone = payload.guestPhone || (payload as any).mobile;
+    const email = payload.guestEmail || (payload as any).email;
+    let guest = this.findGuestByMobile(phone);
+    if (!guest) {
+      guest = {
+        id: "gst_" + crypto.randomUUID(),
+        full_name: payload.guestName,
+        mobile: phone,
+        email: email || null,
+        visits_count: 1,
+        created_at: now
+      };
+      this.data.guests.push(guest);
+    } else {
+      guest.visits_count += 1;
+      if (email) guest.email = email;
+    }
+
+    // Sequential booking reference: BK-YYYYMMDD-XXXX
+    const bookingSequence = this.data.reservations.length + 1;
+    const bookingReference = `BK-${todayStr}-${String(bookingSequence).padStart(4, "0")}`;
+
+    // Calculate rates
+    const checkInTime = new Date(payload.checkInDate).getTime();
+    const checkOutTime = new Date(payload.checkOutDate).getTime();
+    const diffDays = Math.round((checkOutTime - checkInTime) / (1000 * 60 * 60 * 24));
+    const nights = Math.max(1, isNaN(diffDays) ? 1 : diffDays);
+
+    const baseRatePaise = rt?.base_rate_paise || (allocatedRoom.floor === 1 ? 250000 : 300000);
+    const gstRate = this.getEffectiveTaxRate("room_accommodation", baseRatePaise);
+    const totalRentPaise = baseRatePaise * nights;
+    const gstPaise = Math.round(totalRentPaise * (gstRate / 100));
+    const grandTotalPaise = totalRentPaise + gstPaise;
+
+    // Create Reservation
+    const resId = "res_" + crypto.randomUUID();
+    const reservation: ReservationRecord = {
+      id: resId,
+      guest_id: guest.id,
+      status: "pending_confirmation",
+      booked_by: "Hotel Website",
+      source: "website",
+      external_reference: payload.externalReference,
+      booking_reference: bookingReference,
+      special_requests: payload.specialRequests || null,
+      idempotency_key: idempotencyKey || null,
+      created_at: now,
+      updated_at: now
+    };
+
+    const rrId = "rr_" + crypto.randomUUID();
+    const reservationRoom: ReservationRoomRecord = {
+      id: rrId,
+      reservation_id: resId,
+      room_id: allocatedRoom.id,
+      check_in_date: payload.checkInDate,
+      check_out_date: payload.checkOutDate,
+      rate_per_night_paise: baseRatePaise,
+      gst_rate_percent: gstRate,
+      status: "confirmed",
+      created_at: now
+    };
+
+    this.data.reservations.push(reservation);
+    this.data.reservationRooms.push(reservationRoom);
+
+    // Record payment if provided
+    let advancePaidPaise = 0;
+    if (payload.payment && payload.payment.verified) {
+      advancePaidPaise = payload.payment.amountPaise;
+      this.data.externalPayments.push({
+        id: "exp_" + crypto.randomUUID(),
+        reservation_id: resId,
+        gateway_reference: payload.payment.gatewayReference,
+        amount_paise: payload.payment.amountPaise,
+        payment_mode: payload.payment.paymentMode,
+        verified: true,
+        created_at: now
+      });
+    }
+
+    const balanceDuePaise = Math.max(0, grandTotalPaise - advancePaidPaise);
+
+    // Notify Reception on Front-Desk Dashboard
+    this.createAlarm({
+      title: `Website Reservation: ${payload.guestName} (${bookingReference})`,
+      description: `New online booking from hotel website for Room ${allocatedRoom.room_number} (${rt?.name || 'Room'}). Dates: ${payload.checkInDate} to ${payload.checkOutDate}. Ref: ${payload.externalReference}.`,
+      category: "front_desk",
+      urgency: "medium",
+      targetRoles: ["reception", "manager", "owner"],
+      roomNumber: allocatedRoom.room_number
+    });
+
+    const response = {
+      success: true,
+      bookingReference,
+      externalReference: payload.externalReference,
+      status: "pending_confirmation",
+      source: "website",
+      allocatedRoomNumber: allocatedRoom.room_number,
+      roomTypeName: rt?.name || "Room",
+      checkInDate: payload.checkInDate,
+      checkOutDate: payload.checkOutDate,
+      nights,
+      grandTotalPaise,
+      grandTotalRupees: Math.floor(grandTotalPaise / 100),
+      advancePaidPaise,
+      advancePaidRupees: Math.floor(advancePaidPaise / 100),
+      balanceDuePaise,
+      balanceDueRupees: Math.floor(balanceDuePaise / 100)
+    };
+
+    if (idempotencyKey) {
+      this.data.idempotencyRecords[idempotencyKey] = response;
+    }
+
+    this.save();
+    return response;
+  }
+
+  // Stage 8: Record external verified payment callback
+  recordExternalPayment(params: {
+    reservationId?: string;
+    bookingReference?: string;
+    gatewayReference: string;
+    amountPaise: number;
+    paymentMode: string;
+    verified: boolean;
+    rawPayload?: string;
+  }) {
+    // Check if gateway reference already recorded
+    const existing = this.data.externalPayments.find(p => p.gateway_reference === params.gatewayReference);
+    if (existing) {
+      return { success: true, message: "Payment already recorded", payment: existing, duplicate: true, alreadyRecorded: true };
+    }
+
+    // Find reservation
+    let res = params.reservationId ? this.data.reservations.find(r => r.id === params.reservationId) : undefined;
+    if (!res && params.bookingReference) {
+      res = this.data.reservations.find(r => r.booking_reference === params.bookingReference || r.external_reference === params.bookingReference);
+    }
+
+    const now = new Date().toISOString();
+    const paymentRecord: ExternalPaymentRecord = {
+      id: "exp_" + crypto.randomUUID(),
+      reservation_id: res?.id || "unknown",
+      gateway_reference: params.gatewayReference,
+      amount_paise: params.amountPaise,
+      payment_mode: params.paymentMode,
+      verified: params.verified,
+      raw_payload: params.rawPayload || null,
+      created_at: now
+    };
+
+    this.data.externalPayments.push(paymentRecord);
+
+    if (res && params.verified) {
+      res.status = "confirmed";
+      res.updated_at = now;
+    }
+
+    this.save();
+    return { success: true, payment: paymentRecord, duplicate: false, alreadyRecorded: false };
   }
 
   getInvoiceById(id: string): InvoiceDTO | null {

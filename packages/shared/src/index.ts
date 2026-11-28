@@ -411,6 +411,71 @@ export interface RazorpayVerifyPayload {
   orderId?: string;
 }
 
+// Stage 8 Models: Public Online Booking & Reservations Engine
+export interface PublicAvailabilityQuery {
+  checkInDate: string;
+  checkOutDate: string;
+  roomTypeId?: string;
+  adults?: number;
+  children?: number;
+}
+
+export interface PublicRoomAvailabilityDTO {
+  roomTypeId: string;
+  roomTypeName: string;
+  description: string;
+  baseRatePaise: number;
+  gstPercent: number;
+  maxOccupancy: number;
+  availableRoomsCount: number;
+  availableRoomNumbers: string[];
+  totalNights: number;
+  totalRoomRentPaise: number;
+  gstAmountPaise: number;
+  grandTotalPaise: number;
+  requiredAdvancePaise: number;
+}
+
+export interface CreateOnlineBookingPayload {
+  checkInDate: string;
+  checkOutDate: string;
+  roomTypeId: string;
+  guestName: string;
+  mobile: string;
+  email?: string;
+  adults: number;
+  children?: number;
+  specialRequests?: string;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  razorpaySignature?: string;
+}
+
+export interface BookingConfirmationDTO {
+  bookingId: string;
+  bookingReference: string;
+  hotelName: string;
+  hotelAddress: string;
+  hotelPhones: string;
+  hotelEmail: string;
+  roomNumber: string;
+  roomTypeName: string;
+  checkInDate: string;
+  checkOutDate: string;
+  nights: number;
+  guestName: string;
+  mobile: string;
+  email?: string;
+  adults: number;
+  children: number;
+  grandTotalPaise: number;
+  advancePaidPaise: number;
+  balanceDuePaise: number;
+  paymentMode: string;
+  status: "confirmed";
+  createdAt: string;
+}
+
 // User auth schemas
 export const LoginInputSchema = z.object({
   email: z.string().email(),

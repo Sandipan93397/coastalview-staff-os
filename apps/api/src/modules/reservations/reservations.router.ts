@@ -6,6 +6,48 @@ import crypto from "crypto";
 
 export const reservationsRouter = Router();
 
+// 0. List all reservations (for Reception / Manager Dashboard)
+reservationsRouter.get("/", requireAuth, (req: Request, res: Response) => {
+  const reservations = db.getReservations();
+  const rooms = db.getRooms();
+  const guests = db.getGuests();
+  const reservationRooms = db.getReservationRooms();
+
+  const enriched = reservations.map(r => {
+    const guest = guests.find(g => g.id === r.guest_id);
+    const assignedRooms = reservationRooms.filter(rr => rr.reservation_id === r.id);
+    const roomDetails = assignedRooms.map(rr => {
+      const room = rooms.find(rm => rm.id === rr.room_id);
+      return {
+        id: rr.id,
+        roomId: rr.room_id,
+        roomNumber: room?.room_number || "Unassigned",
+        checkInDate: rr.check_in_date,
+        checkOutDate: rr.check_out_date,
+        ratePerNightPaise: rr.rate_per_night_paise,
+        gstRatePercent: rr.gst_rate_percent,
+        status: rr.status
+      };
+    });
+
+    return {
+      id: r.id,
+      guestId: r.guest_id,
+      guestName: guest?.full_name || "Guest",
+      guestMobile: guest?.mobile || "",
+      guestEmail: guest?.email || "",
+      status: r.status,
+      source: r.source || "reception",
+      bookingReference: r.booking_reference || null,
+      externalReference: r.external_reference || null,
+      createdAt: r.created_at,
+      rooms: roomDetails
+    };
+  });
+
+  res.json({ reservations: enriched });
+});
+
 // 1. Calculate price quote with GST (Effective-Dated CA Slabs)
 reservationsRouter.post("/quote", (req: Request, res: Response) => {
   const { checkInDate, checkOutDate, roomTypeId, roomCount = 1 } = req.body;
