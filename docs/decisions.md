@@ -9,11 +9,9 @@
 - **Contact Email:** stay@coastalview.in
 - **Domain Name:** coastalview.in / app.coastalview.in
 
-## 2. Rooms & Inventory (22 Rooms across 4 Floors)
-- **1st Floor (10 rooms):** 101 to 110 (Deluxe Room, Base Rate: ₹2,500/night)
-- **2nd Floor (4 rooms):** 111 to 114 (Executive Suite, Base Rate: ₹2,500/night)
-- **3rd Floor (4 rooms):** 115 to 118 (Sea View Premium, Base Rate: ₹3,000/night)
-- **4th Floor (4 rooms):** 119 to 122 (Penthouse / Panorama Suite, Base Rate: ₹3,000/night)
+## 2. Rooms & Inventory (16 Rooms across 2 Floors)
+- **1st Floor (8 rooms):** 101 to 108 (Deluxe Room, Base Rate: ₹2,500/night)
+- **2nd Floor (8 rooms):** 201 to 208 (Executive / Sea View Suite, Base Rate: ₹3,000/night)
 - **Extra Bed Rate:** ₹500/night or fixed (configurable)
 - **GST on Room Tariff:** Effective-dated rate table (below ₹7,500 = 12%, above = 18%, *CONFIRM WITH CA*)
 
