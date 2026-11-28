@@ -79,5 +79,5 @@ erDiagram
 ---
 
 ## 5. Current Action
-Stage 6 (Check-out, Multi-Room Folio Settlement, Gap-Free GST Tax Invoicing & Authentic Ani's Mandarmani Bill Template) is **COMPLETED & COMMITTED** (commit `2bc41b7`).
-Stage 7 Plan (`docs/stage-7-plan.md`) is written and waiting for user review and approval with **"go"**.
+Stage 7 (Android Staff Alarm App, Offline Sync Queue, Haptic Alarms & Photo Cleaning Verification) is **COMPLETED & COMMITTED** (commit `b51fd48`).
+Stage 8 Plan (`docs/stage-8-plan.md`) is written and waiting for user review and approval with **"go"**.
