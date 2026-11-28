@@ -51,7 +51,10 @@ export const PermissionCode = {
   ALARM_RESOLVE: "alarm:resolve",
 
   // Approvals & Guest Portal
-  ORDER_APPROVE: "order:approve"
+  ORDER_APPROVE: "order:approve",
+
+  // Stage 9: Reports & Analytics
+  REPORTS_VIEW: "reports:view"
 } as const;
 
 export type PermissionCodeType = typeof PermissionCode[keyof typeof PermissionCode];
@@ -76,7 +79,8 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
     PermissionCode.ALARM_RESOLVE,
-    PermissionCode.ORDER_APPROVE
+    PermissionCode.ORDER_APPROVE,
+    PermissionCode.REPORTS_VIEW
   ],
   waiter: [
     PermissionCode.POS_ORDER_CREATE,
@@ -85,7 +89,8 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
     PermissionCode.ALARM_RESOLVE,
-    PermissionCode.ORDER_APPROVE
+    PermissionCode.ORDER_APPROVE,
+    PermissionCode.REPORTS_VIEW
   ],
   cook: [
     PermissionCode.KITCHEN_DISPLAY_VIEW,
@@ -94,7 +99,8 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
     PermissionCode.ALARM_RESOLVE,
-    PermissionCode.ORDER_APPROVE
+    PermissionCode.ORDER_APPROVE,
+    PermissionCode.REPORTS_VIEW
   ],
   housekeeping: [
     PermissionCode.HOUSEKEEPING_VIEW,
@@ -494,3 +500,93 @@ export const AuthUserSchema = z.object({
   isActive: z.boolean()
 });
 export type AuthUser = z.infer<typeof AuthUserSchema>;
+
+// Stage 9: Reports & Analytics Schemas
+export interface DailyFlashReportDTO {
+  date: string;
+  totalRooms: number;
+  occupiedRooms: number;
+  availableRooms: number;
+  maintenanceRooms: number;
+  dirtyRooms: number;
+  occupancyPercent: number;
+  adrPaise: number;
+  revparPaise: number;
+  revenue: {
+    roomAccommodationPaise: number;
+    restaurantFoodPaise: number;
+    extraChargesPaise: number;
+    totalRevenuePaise: number;
+  };
+  collections: {
+    cashPaise: number;
+    upiPaise: number;
+    cardPaise: number;
+    totalCollectionsPaise: number;
+  };
+  staysCount: {
+    activeStays: number;
+    checkinsToday: number;
+    checkoutsToday: number;
+  };
+}
+
+export interface GstInvoiceSummaryItem {
+  invoiceId: string;
+  invoiceNumber: string;
+  invoiceDate: string;
+  guestName: string;
+  customerGstin?: string | null;
+  roomNumber: string;
+  accommodationTaxablePaise: number;
+  accommodationGstPercent: number;
+  accommodationGstPaise: number;
+  foodTaxablePaise: number;
+  foodGstPercent: number;
+  foodGstPaise: number;
+  totalTaxablePaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  totalGstPaise: number;
+  totalInvoicePaise: number;
+  settlementMode: string;
+}
+
+export interface GstComplianceReportDTO {
+  startDate: string;
+  endDate: string;
+  hotelGstin: string;
+  legalEntityName: string;
+  invoicesCount: number;
+  totals: {
+    accommodationTaxablePaise: number;
+    accommodationGstPaise: number;
+    foodTaxablePaise: number;
+    foodGstPaise: number;
+    totalTaxablePaise: number;
+    cgstPaise: number;
+    sgstPaise: number;
+    totalGstPaise: number;
+    grandTotalPaise: number;
+  };
+  invoices: GstInvoiceSummaryItem[];
+}
+
+export interface MenuItemAnalytics {
+  name: string;
+  categoryName: string;
+  quantitySold: number;
+  revenuePaise: number;
+}
+
+export interface PosAnalyticsDTO {
+  startDate: string;
+  endDate: string;
+  totalOrdersCount: number;
+  totalRevenuePaise: number;
+  roomServiceCount: number;
+  roomServiceRevenuePaise: number;
+  directDineInCount: number;
+  directDineInRevenuePaise: number;
+  topSellingItems: MenuItemAnalytics[];
+}

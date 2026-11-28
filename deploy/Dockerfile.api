@@ -1,0 +1,50 @@
+# Multi-Stage Production Dockerfile for Coastal View OS API
+# Base Node.js 22 Alpine
+FROM node:22-alpine AS builder
+
+WORKDIR /app
+
+# Install build dependencies
+COPY package.json package-lock.json* ./
+COPY packages/shared/package.json ./packages/shared/
+COPY apps/api/package.json ./apps/api/
+COPY apps/web/package.json ./apps/web/
+
+RUN npm ci
+
+# Copy full monorepo source code
+COPY . .
+
+# Build packages and API
+RUN npm run build --workspace=@coastal-view/shared
+RUN npm run build --workspace=@coastal-view/api
+
+# Production Runner Stage
+FROM node:22-alpine AS runner
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV PORT=3001
+
+# Add non-root user for security
+RUN addgroup -S nodejs -g 1001 && adduser -S nodejs -u 1001 -G nodejs
+
+# Copy built artifacts and production dependencies
+COPY --from=builder /app/package.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --from=builder /app/packages/shared/package.json ./packages/shared/package.json
+COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/package.json ./apps/api/package.json
+
+# Persistent data and backups directories
+RUN mkdir -p /app/data /app/backups && chown -R nodejs:nodejs /app
+
+USER nodejs
+
+EXPOSE 3001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider http://localhost:3001/health || exit 1
+
+CMD ["node", "apps/api/dist/index.js"]

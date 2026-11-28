@@ -233,7 +233,6 @@ websiteRouter.get("/vouchers/:ref", (req: Request, res: Response) => {
     });
   }
 
-  // Return authentic printable HTML voucher
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -290,3 +289,4 @@ websiteRouter.get("/vouchers/:ref", (req: Request, res: Response) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.send(html);
 });
+

@@ -1,0 +1,66 @@
+version: "3.8"
+
+services:
+  # 1. PostgreSQL 16 Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: coastal_view_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-coastal_view}
+      POSTGRES_USER: ${POSTGRES_USER:-coastal_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMeSecurelyInProduction!}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coastal_admin -d coastal_view"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - coastal_internal
+
+  # 2. Coastal View OS Backend API
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    container_name: coastal_view_api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ../.env.production
+    environment:
+      PORT: 3001
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-coastal_admin}:${POSTGRES_PASSWORD:-ChangeMeSecurelyInProduction!}@postgres:5432/${POSTGRES_DB:-coastal_view}
+    volumes:
+      - api_data:/app/data
+      - backup_data:/app/backups
+    ports:
+      - "127.0.0.1:3001:3001"
+    networks:
+      - coastal_internal
+
+  # 3. Coastal View OS Frontend Web SPA
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    container_name: coastal_view_web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:80"
+    networks:
+      - coastal_internal
+
+networks:
+  coastal_internal:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  api_data:
+  backup_data:

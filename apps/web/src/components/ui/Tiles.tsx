@@ -5,15 +5,17 @@ interface StatTileProps {
   label: string;
   value: string | number;
   highlight?: boolean;
+  subtext?: string;
 }
 
-export const StatTile: React.FC<StatTileProps> = ({ label, value, highlight }) => {
+export const StatTile: React.FC<StatTileProps> = ({ label, value, highlight, subtext }) => {
   return (
     <div className="bg-[#f3ece0] rounded-lg p-2.5 text-center border border-[#e1d8c6]/60">
       <span className="block text-xs font-medium text-[#6b7468]">{label}</span>
       <b className={clsx("block text-xl font-bold mt-0.5", highlight ? "text-[#1f7a4d]" : "text-[#1b2a22]")}>
         {value}
       </b>
+      {subtext && <span className="block text-[10px] text-[#6b7468] mt-0.5">{subtext}</span>}
     </div>
   );
 };

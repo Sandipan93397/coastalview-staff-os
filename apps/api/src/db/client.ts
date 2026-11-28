@@ -16,6 +16,10 @@ import {
   PublicRoomAvailabilityDTO,
   CreateOnlineBookingPayload,
   BookingConfirmationDTO,
+  DailyFlashReportDTO,
+  GstComplianceReportDTO,
+  GstInvoiceSummaryItem,
+  PosAnalyticsDTO,
   convertPaiseToWords,
   formatPaiseToINR
 } from "@coastal-view/shared";
@@ -756,7 +760,7 @@ export class MemoryDbClient {
   }
 
   getReservations(): ReservationRecord[] { return [...this.data.reservations]; }
-  getExternalPayments(): ExternalPaymentRecord[] { return [...this.data.externalPayments]; }
+  getExternalPayments(): ExternalPaymentRecord[] { return [...(this.data.externalPayments || [])]; }
   getStays(): StayRecord[] { return [...this.data.stays]; }
   findActiveStayByRoomNumber(roomNumber: string): StayRecord | undefined {
     return this.data.stays.find(s => s.room_number === roomNumber && s.status === "active");
@@ -836,7 +840,7 @@ export class MemoryDbClient {
         : alloc.discount * 100;
       const netTariff = roomTariff - discountPaise;
       const extraCharges = (alloc.bedChargeMode === "daily" ? nights : 1) * alloc.bedChargePaise +
-                           (alloc.otherChargeMode === "daily" ? nights : 1) * alloc.otherChargePaise;
+        (alloc.otherChargeMode === "daily" ? nights : 1) * alloc.otherChargePaise;
 
       const gstPaise = alloc.gstInclusive
         ? Math.round((netTariff * alloc.gstPercent) / (100 + alloc.gstPercent))
@@ -1472,8 +1476,8 @@ export class MemoryDbClient {
     // F&B orders charged to room
     const foodOrders = this.data.orders.filter(
       o => (o.stay_id === stay.id || o.room_number === roomNumber) &&
-           o.payment_status === "charged_to_room" &&
-           o.status !== "cancelled"
+        o.payment_status === "charged_to_room" &&
+        o.status !== "cancelled"
     );
     const foodTotalPaise = foodOrders.reduce((sum, o) => sum + o.total_paise, 0);
 
@@ -1586,8 +1590,8 @@ export class MemoryDbClient {
     // F&B orders charged to room
     const foodOrders = this.data.orders.filter(
       o => (o.stay_id === stay.id || o.room_number === stay.room_number) &&
-           o.payment_status === "charged_to_room" &&
-           o.status !== "cancelled"
+        o.payment_status === "charged_to_room" &&
+        o.status !== "cancelled"
     );
     for (const fo of foodOrders) {
       const orderItems = this.data.orderItems.filter(oi => oi.order_id === fo.id);
@@ -1879,22 +1883,20 @@ export class MemoryDbClient {
     const todayStr = now.split("T")[0].replace(/-/g, "");
 
     // Find or create Guest
-    const phone = payload.guestPhone || (payload as any).mobile;
-    const email = payload.guestEmail || (payload as any).email;
-    let guest = this.findGuestByMobile(phone);
+    let guest = this.findGuestByMobile(payload.guestPhone);
     if (!guest) {
       guest = {
         id: "gst_" + crypto.randomUUID(),
         full_name: payload.guestName,
-        mobile: phone,
-        email: email || null,
+        mobile: payload.guestPhone,
+        email: payload.guestEmail || null,
         visits_count: 1,
         created_at: now
       };
       this.data.guests.push(guest);
     } else {
       guest.visits_count += 1;
-      if (email) guest.email = email;
+      if (payload.guestEmail) guest.email = payload.guestEmail;
     }
 
     // Sequential booking reference: BK-YYYYMMDD-XXXX
@@ -2098,6 +2100,278 @@ export class MemoryDbClient {
       hotelGstin: getVal("gstin", "19BDJPD6308M1Z9"),
       checkoutTime: getVal("checkout_time", "9:30 A.M."),
       logoUrl: "/coastal-view-logo.jpg"
+    };
+  }
+
+  // Stage 9: Daily Manager Flash Report
+  getDailyFlashReport(targetDate?: string): DailyFlashReportDTO {
+    const dateStr = targetDate || new Date().toISOString().split("T")[0];
+    const allRooms = this.getRooms();
+    const totalRooms = allRooms.length; // 16
+
+    const occupiedRooms = allRooms.filter(r => r.status === "occupied").length;
+    const availableRooms = allRooms.filter(r => r.status === "available").length;
+    const dirtyRooms = allRooms.filter(r => r.status === "dirty").length;
+    const maintenanceRooms = allRooms.filter(r => r.status === "maintenance" || r.status === "blocked").length;
+
+    const occupancyPercent = totalRooms > 0 ? Math.round((occupiedRooms / totalRooms) * 100) : 0;
+
+    // Room revenue from active stays today
+    const stays = this.getStays();
+    const activeStays = stays.filter(s => s.status === "active");
+
+    let roomAccommodationPaise = 0;
+    for (const stay of activeStays) {
+      const room = allRooms.find(r => r.id === stay.room_id);
+      const rt = room ? this.findRoomTypeById(room.room_type_id) : undefined;
+      const rate = rt?.base_rate_paise || (room?.floor === 1 ? 250000 : 300000);
+      roomAccommodationPaise += rate;
+    }
+
+    const adrPaise = occupiedRooms > 0 ? Math.round(roomAccommodationPaise / occupiedRooms) : 0;
+    const revparPaise = totalRooms > 0 ? Math.round(roomAccommodationPaise / totalRooms) : 0;
+
+    // F&B Food revenue today (from orders placed or delivered today)
+    const orders = this.getOrders();
+    const todaysOrders = orders.filter(o => o.created_at.startsWith(dateStr) && o.status !== "cancelled");
+    const restaurantFoodPaise = todaysOrders.reduce((sum, o) => sum + o.total_paise, 0);
+
+    const extraChargesPaise = 0;
+    const totalRevenuePaise = roomAccommodationPaise + restaurantFoodPaise + extraChargesPaise;
+
+    // Collections from invoices or payments today
+    const invoices = this.getInvoices().filter(i => i.invoice_date === dateStr || i.created_at.startsWith(dateStr));
+    let cashPaise = 0;
+    let upiPaise = 0;
+    let cardPaise = 0;
+
+    for (const inv of invoices) {
+      const mode = (inv.payment_mode || "cash").toLowerCase();
+      if (mode.includes("upi")) upiPaise += inv.total_receipt_paise;
+      else if (mode.includes("card")) cardPaise += inv.total_receipt_paise;
+      else cashPaise += inv.total_receipt_paise;
+    }
+
+    // Include external website payments if any today
+    const extPayments = (this.data.externalPayments || []).filter(p => p.created_at.startsWith(dateStr));
+    for (const ep of extPayments) {
+      const mode = (ep.payment_mode || "").toLowerCase();
+      if (mode.includes("upi")) upiPaise += ep.amount_paise;
+      else if (mode.includes("card")) cardPaise += ep.amount_paise;
+      else cashPaise += ep.amount_paise;
+    }
+
+    const totalCollectionsPaise = cashPaise + upiPaise + cardPaise;
+
+    const checkinsToday = stays.filter(s => s.check_in_date === dateStr).length;
+    const checkoutsToday = stays.filter(s => s.check_out_date === dateStr).length;
+
+    return {
+      date: dateStr,
+      totalRooms,
+      occupiedRooms,
+      availableRooms,
+      dirtyRooms,
+      maintenanceRooms,
+      occupancyPercent,
+      adrPaise,
+      revparPaise,
+      revenue: {
+        roomAccommodationPaise,
+        restaurantFoodPaise,
+        extraChargesPaise,
+        totalRevenuePaise
+      },
+      collections: {
+        cashPaise,
+        upiPaise,
+        cardPaise,
+        totalCollectionsPaise
+      },
+      staysCount: {
+        activeStays: activeStays.length,
+        checkinsToday,
+        checkoutsToday
+      }
+    };
+  }
+
+  // Stage 9: GST & Tax Compliance Report (GSTR-1 & GSTR-3B Ready)
+  getGstComplianceReport(startDate?: string, endDate?: string): GstComplianceReportDTO {
+    const sDate = startDate || "2026-01-01";
+    const eDate = endDate || "2026-12-31";
+
+    const settings = this.getSettings();
+    const getVal = (key: string, fallback: string) => {
+      const match = settings.find(s => s.key === key);
+      if (!match) return fallback;
+      try { return JSON.parse(match.value); } catch { return match.value; }
+    };
+
+    const hotelGstin = getVal("gstin", "19BDJPD6308M1Z9");
+    const legalEntityName = getVal("hotel_name", "Hotel Coastal View Manage by Ani's");
+
+    const normalizeDate = (rawDate: string): string => {
+      if (!rawDate) return "";
+      if (rawDate.includes(".")) {
+        const parts = rawDate.split(".");
+        if (parts.length === 3) {
+          const day = parts[0].padStart(2, "0");
+          const month = parts[1].padStart(2, "0");
+          const year = parts[2];
+          return `${year}-${month}-${day}`;
+        }
+      }
+      if (rawDate.includes("T")) {
+        return rawDate.split("T")[0];
+      }
+      return rawDate;
+    };
+
+    const invoices = this.getInvoices().filter(i => {
+      const d = normalizeDate(i.invoice_date) || normalizeDate(i.created_at);
+      return !sDate || !eDate || (d >= sDate && d <= eDate);
+    });
+
+    const summaryItems: GstInvoiceSummaryItem[] = invoices.map(inv => {
+      let roomTaxable = 0;
+      let foodTaxable = 0;
+
+      if (inv.items && inv.items.length > 0) {
+        for (const it of inv.items) {
+          const desc = (it.description || "").toLowerCase();
+          const amt = it.amountPaise || (it as any).amount_paise || (it.ratePaise ? it.ratePaise * it.quantity : 0);
+          if (desc.includes("room") || desc.includes("deluxe") || desc.includes("suite") || desc.includes("accommodation") || desc.includes("driver")) {
+            roomTaxable += amt;
+          } else {
+            foodTaxable += amt;
+          }
+        }
+      }
+      if (roomTaxable === 0 && foodTaxable === 0) {
+        roomTaxable = inv.subtotal_paise || 0;
+      }
+
+      const roomGst = Math.round((roomTaxable * 12) / 100);
+      const foodGst = Math.round((foodTaxable * 5) / 100);
+      const totalTaxable = roomTaxable + foodTaxable;
+      const totalGst = roomGst + foodGst;
+      const cgst = Math.round(totalGst / 2);
+      const sgst = totalGst - cgst;
+
+      return {
+        invoiceId: inv.id,
+        invoiceNumber: inv.invoice_number,
+        invoiceDate: inv.invoice_date,
+        guestName: inv.customer_name,
+        customerGstin: inv.customer_gstin || null,
+        roomNumber: inv.total_rooms || "101",
+        accommodationTaxablePaise: roomTaxable,
+        accommodationGstPercent: 12,
+        accommodationGstPaise: roomGst,
+        foodTaxablePaise: foodTaxable,
+        foodGstPercent: 5,
+        foodGstPaise: foodGst,
+        totalTaxablePaise: totalTaxable,
+        cgstPaise: cgst,
+        sgstPaise: sgst,
+        totalGstPaise: totalGst,
+        totalInvoicePaise: totalTaxable + totalGst,
+        settlementMode: inv.payment_mode
+      };
+    });
+
+    const totals = summaryItems.reduce((acc, it) => {
+      acc.accommodationTaxablePaise += it.accommodationTaxablePaise;
+      acc.accommodationGstPaise += it.accommodationGstPaise;
+      acc.foodTaxablePaise += it.foodTaxablePaise;
+      acc.foodGstPaise += it.foodGstPaise;
+      acc.totalTaxablePaise += it.totalTaxablePaise;
+      acc.cgstPaise += it.cgstPaise;
+      acc.sgstPaise += it.sgstPaise;
+      acc.totalGstPaise += it.totalGstPaise;
+      acc.grandTotalPaise += it.totalInvoicePaise;
+      return acc;
+    }, {
+      accommodationTaxablePaise: 0,
+      accommodationGstPaise: 0,
+      foodTaxablePaise: 0,
+      foodGstPaise: 0,
+      totalTaxablePaise: 0,
+      cgstPaise: 0,
+      sgstPaise: 0,
+      totalGstPaise: 0,
+      grandTotalPaise: 0
+    });
+
+    return {
+      startDate: sDate,
+      endDate: eDate,
+      hotelGstin,
+      legalEntityName,
+      invoicesCount: summaryItems.length,
+      totals,
+      invoices: summaryItems
+    };
+  }
+
+  // Stage 9: Kitchen & POS Analytics
+  getPosAnalytics(startDate?: string, endDate?: string): PosAnalyticsDTO {
+    const sDate = startDate || "2026-01-01";
+    const eDate = endDate || "2026-12-31";
+
+    const orders = this.getOrders().filter(o => {
+      const d = o.created_at.split("T")[0];
+      return d >= sDate && d <= eDate && o.status !== "cancelled";
+    });
+
+    let roomServiceCount = 0;
+    let roomServiceRevenuePaise = 0;
+    let directDineInCount = 0;
+    let directDineInRevenuePaise = 0;
+
+    const itemMap = new Map<string, { name: string; categoryName: string; quantitySold: number; revenuePaise: number }>();
+
+    for (const ord of orders) {
+      if (ord.target_type === "room") {
+        roomServiceCount++;
+        roomServiceRevenuePaise += ord.total_paise;
+      } else {
+        directDineInCount++;
+        directDineInRevenuePaise += ord.total_paise;
+      }
+
+      const items = this.getOrderItems(ord.id);
+      for (const it of items) {
+        const existing = itemMap.get(it.menu_item_id);
+        const revenue = it.total_paise;
+        if (existing) {
+          existing.quantitySold += it.quantity;
+          existing.revenuePaise += revenue;
+        } else {
+          const menuItem = this.getMenuItems().find(m => m.id === it.menu_item_id);
+          itemMap.set(it.menu_item_id, {
+            name: menuItem?.name || "Special Dish",
+            categoryName: menuItem ? this.getMenuCategories().find(c => c.id === menuItem.category_id)?.name || "Food" : "Food",
+            quantitySold: it.quantity,
+            revenuePaise: revenue
+          });
+        }
+      }
+    }
+
+    const topSellingItems = Array.from(itemMap.values()).sort((a, b) => b.quantitySold - a.quantitySold);
+
+    return {
+      startDate: sDate,
+      endDate: eDate,
+      totalOrdersCount: orders.length,
+      totalRevenuePaise: roomServiceRevenuePaise + directDineInRevenuePaise,
+      roomServiceCount,
+      roomServiceRevenuePaise,
+      directDineInCount,
+      directDineInRevenuePaise,
+      topSellingItems
     };
   }
 }
