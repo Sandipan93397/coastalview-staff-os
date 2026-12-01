@@ -1,0 +1,5 @@
+{
+  "lineIdx": 691,
+  "target": "  getInvoiceById(id: string): InvoiceDTO | null {",
+  "replacement": "  findInvoiceById(id: string): InvoiceRecord | null {\n    const inv = this.data.invoices.find(i => i.id === id);\n    return inv || null;\n  }\n\n  updateInvoice(id: string, updates: Partial<InvoiceRecord>): InvoiceRecord | null {\n    const inv = this.data.invoices.find(i => i.id === id);\n    if (!inv) return null;\n    Object.assign(inv, updates);\n    this.save();\n    return inv;\n  }\n\n  getInvoiceById(id: string): InvoiceDTO | null {"
+}

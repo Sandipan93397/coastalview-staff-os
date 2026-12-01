@@ -1,0 +1,19 @@
+# Coastal View Staff Android App Configuration
+# Copy to config.properties (gitignored). Read by app/build.gradle.kts at build time - no URLs live in source code.
+
+# --- Dev tunnel (Cloudflare Tunnel) ---
+# Address the WebView loads (staff web app)
+DEBUG_BASE_URL=https://dev-app.hotelcoastalview.online
+# Address for native calls (push registration, heartbeat, alarm claim). Defaults to DEBUG_BASE_URL if omitted.
+DEBUG_API_URL=https://dev-api.hotelcoastalview.online
+# Cloudflare Access service token (Zero Trust > Access > Service Auth). Debug builds only. Leave empty if unused.
+DEBUG_CF_ACCESS_CLIENT_ID=
+DEBUG_CF_ACCESS_CLIENT_SECRET=
+
+# --- Alternative: USB testing with `adb reverse tcp:5173 tcp:5173` and `adb reverse tcp:4000 tcp:4000` ---
+# DEBUG_BASE_URL=http://127.0.0.1:5173
+# DEBUG_API_URL=http://127.0.0.1:4000
+
+# --- Release build (later: https://app.hotelcoastalview.online / https://api.hotelcoastalview.online on the VPS) ---
+RELEASE_BASE_URL=https://app.hotelcoastalview.online
+RELEASE_API_URL=https://api.hotelcoastalview.online

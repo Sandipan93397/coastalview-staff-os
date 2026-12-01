@@ -1,0 +1,8 @@
+    room.status = newStatus;
+    room.updated_at = new Date().toISOString();
+
+    if (newStatus !== "occupied") {
+      this.revokeVerifiedGuestSessionsForRoom(room.room_number);
+    }
+
+    const historyId = "rsh_" + crypto.randomUUID();

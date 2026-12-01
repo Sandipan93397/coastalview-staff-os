@@ -1,0 +1,192 @@
+package com.coastalview.staff
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+
+class AlarmActivity : AppCompatActivity() {
+
+    private lateinit var tvAlarmCategory: TextView
+    private lateinit var tvRoomNumber: TextView
+    private lateinit var tvGuestName: TextView
+    private lateinit var tvVerificationBadge: TextView
+    private lateinit var tvOrderItems: TextView
+    private lateinit var tvPaymentChoice: TextView
+    private lateinit var tvTimer: TextView
+    private lateinit var btnAccept: MaterialButton
+    private lateinit var btnReject: MaterialButton
+
+    private var secondsElapsed = 0
+    private val handler = Handler(Looper.getMainLooper())
+    private val timerRunnable = object : Runnable {
+        override fun run() {
+            secondsElapsed++
+            val minutes = secondsElapsed / 60
+            val seconds = secondsElapsed % 60
+            tvTimer.text = String.format("%02d:%02d", minutes, seconds)
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setupLockScreenFlags()
+        setContentView(R.layout.activity_alarm)
+
+        tvAlarmCategory = findViewById(R.id.tvAlarmCategory)
+        tvRoomNumber = findViewById(R.id.tvRoomNumber)
+        tvGuestName = findViewById(R.id.tvGuestName)
+        tvVerificationBadge = findViewById(R.id.tvVerificationBadge)
+        tvOrderItems = findViewById(R.id.tvOrderItems)
+        tvPaymentChoice = findViewById(R.id.tvPaymentChoice)
+        tvTimer = findViewById(R.id.tvTimer)
+        btnAccept = findViewById(R.id.btnAccept)
+        btnReject = findViewById(R.id.btnReject)
+
+        val room = intent.getStringExtra(AlarmService.EXTRA_ROOM) ?: "ROOM 204"
+        val guest = intent.getStringExtra(AlarmService.EXTRA_GUEST_NAME) ?: "Rohan Sharma"
+        val category = intent.getStringExtra(AlarmService.EXTRA_CATEGORY) ?: "NEW GUEST ORDER"
+        val items = intent.getStringExtra(AlarmService.EXTRA_ITEMS) ?: "2x Prawn Malai Curry\n1x Steamed Basmati Rice\n2x Mineral Water 1L"
+        val payment = intent.getStringExtra(AlarmService.EXTRA_PAYMENT) ?: "Pay at Delivery (Cash)"
+        val verification = intent.getStringExtra(AlarmService.EXTRA_VERIFICATION) ?: "verified"
+
+        tvRoomNumber.text = room
+        tvGuestName.text = guest
+        tvAlarmCategory.text = "🚨 $category"
+        tvOrderItems.text = items
+        tvPaymentChoice.text = "💳 Payment: $payment"
+
+        if (verification.equals("mismatch", ignoreCase = true) || verification.equals("name_mismatch", ignoreCase = true)) {
+            tvVerificationBadge.text = "⚠ NAME MISMATCH"
+            tvVerificationBadge.setBackgroundColor(0xFFDC2626.toInt()) // Red
+        } else {
+            tvVerificationBadge.text = "✓ VERIFIED GUEST"
+            tvVerificationBadge.setBackgroundColor(0xFF059669.toInt()) // Green
+        }
+
+        btnAccept.setOnClickListener {
+            handleAction(accepted = true)
+        }
+
+        btnReject.setOnClickListener {
+            handleAction(accepted = false)
+        }
+
+        handler.post(timerRunnable)
+    }
+
+    private fun setupLockScreenFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+            val keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            keyguardManager.requestDismissKeyguard(this, null)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun handleAction(accepted: Boolean) {
+        // Stop the alarm sound and foreground service immediately
+        AlarmService.stopAlarm(this)
+        handler.removeCallbacks(timerRunnable)
+
+        val alarmId = intent.getStringExtra(AlarmService.EXTRA_ALARM_ID)
+
+        if (!alarmId.isNullOrEmpty()) {
+            val baseUrl = ApiConfig.apiBase()
+            val endpoint = "$baseUrl/api/v1/alarms/$alarmId/claim"
+
+            val json = JSONObject().apply {
+                put("action", if (accepted) "accept" else "reject")
+                put("reason", if (accepted) "Accepted by staff on mobile" else "Staff rejected on mobile")
+            }
+
+            val cookie = CookieManager.getInstance().getCookie(baseUrl)
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val requestBody = json.toString().toRequestBody(mediaType)
+
+            val requestBuilder = Request.Builder().withApiAccess()
+                .url(endpoint)
+                .post(requestBody)
+
+            if (!cookie.isNullOrEmpty()) {
+                requestBuilder.header("Cookie", cookie)
+            }
+
+            val client = OkHttpClient()
+            client.newCall(requestBuilder.build()).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    runOnUiThread {
+                        Log.w("AlarmActivity", "Claim call failed: ${e.message}")
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use {
+                        val body = response.body?.string() ?: ""
+                        runOnUiThread {
+                            if (response.code == 409) {
+                                try {
+                                    val errJson = JSONObject(body)
+                                    val claimant = errJson.optString("alreadyClaimedBy", "another staff member")
+                                    Toast.makeText(this@AlarmActivity, "Already handled by $claimant", Toast.LENGTH_LONG).show()
+                                } catch (e: Exception) {
+                                    Toast.makeText(this@AlarmActivity, "Already handled by another staff member", Toast.LENGTH_LONG).show()
+                                }
+                            } else if (response.isSuccessful) {
+                                if (accepted) {
+                                    Toast.makeText(this@AlarmActivity, "Order Claimed & Accepted!", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        }
+
+        if (accepted) {
+            val intent = Intent(this, ShellActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            startActivity(intent)
+        }
+
+        finish()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacks(timerRunnable)
+    }
+
+    override fun onBackPressed() {
+        Toast.makeText(this, "Please Accept or Reject the order", Toast.LENGTH_SHORT).show()
+    }
+}

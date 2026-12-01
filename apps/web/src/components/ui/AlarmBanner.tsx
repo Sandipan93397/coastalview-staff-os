@@ -1,15 +1,21 @@
 import React, { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useAlarm } from "../../context/AlarmContext";
-import { Bell, Volume2, VolumeX, ShieldCheck, Check, AlertTriangle, Monitor, X } from "lucide-react";
+import { WebAlarmAudio } from "../../services/WebAlarmAudio";
+import { Bell, Volume2, VolumeX, ShieldCheck, Check, AlertTriangle, Monitor, X, ArrowRight, BellOff, Inbox } from "lucide-react";
 
 export const AlarmBanner: React.FC = () => {
+  const navigate = useNavigate();
   const {
     ringingAlarm,
     activeAlarms,
     claimedNotification,
     isAudioMuted,
+    isAutoplayBlocked,
     isWakeLockActive,
     claimAlarm,
+    resolveAlarm,
+    silenceAllAlarms,
     toggleAudioMute,
     toggleStationMode,
     dismissClaimNotification
@@ -32,6 +38,42 @@ export const AlarmBanner: React.FC = () => {
     }
   };
 
+  const handleClaimAndOpenBooking = async (id: string) => {
+    setClaimLoading(true);
+    setClaimError(null);
+    await claimAlarm(id);
+    setClaimLoading(false);
+    // Navigate straight to the online booking intake queue workflow
+    navigate("/online-bookings");
+  };
+
+  const handleClaimAndGoToRoom = async (id: string, roomNumber: string) => {
+    setClaimLoading(true);
+    setClaimError(null);
+    await claimAlarm(id);
+    setClaimLoading(false);
+    navigate("/", { state: { highlightedRoomNumber: roomNumber } });
+  };
+
+  const handleResolve = async (id: string) => {
+    setClaimLoading(true);
+    await resolveAlarm(id);
+    setClaimLoading(false);
+  };
+
+  const handleSilenceAll = async () => {
+    setClaimLoading(true);
+    await silenceAllAlarms();
+    setClaimLoading(false);
+  };
+
+  // Check if ringing alarm is an Online Booking request
+  const isOnlineBooking =
+    ringingAlarm &&
+    (ringingAlarm.category === "front_desk" ||
+      ringingAlarm.title.includes("Online Booking") ||
+      ringingAlarm.title.includes("BK-"));
+
   return (
     <div className="z-50 sticky top-[57px] left-0 right-0 shadow-md">
       {/* 1. Claimed Silence Notification Bar */}
@@ -51,6 +93,22 @@ export const AlarmBanner: React.FC = () => {
         </div>
       )}
 
+      {/* 1.5 Browser Autoplay Suspended Warning Banner */}
+      {ringingAlarm && isAutoplayBlocked && !isAudioMuted && (
+        <div
+          onClick={() => WebAlarmAudio.unlockAudio()}
+          className="bg-amber-400 hover:bg-amber-300 text-black px-4 py-2 text-xs font-black flex items-center justify-between cursor-pointer animate-pulse transition-all shadow-md select-none border-b border-black/20"
+        >
+          <div className="flex items-center gap-2">
+            <Volume2 className="animate-bounce shrink-0" size={18} />
+            <span>⚠️ ALARM RINGING! Tap anywhere on screen to enable loud audio sound.</span>
+          </div>
+          <span className="bg-black text-amber-400 px-3 py-1 rounded-md text-[11px] font-black uppercase tracking-wider shrink-0">
+            Tap to Sound
+          </span>
+        </div>
+      )}
+
       {/* 2. Active Ringing Alarm Pulse Banner */}
       {ringingAlarm && (
         <div
@@ -64,7 +122,7 @@ export const AlarmBanner: React.FC = () => {
         >
           {/* Left Info */}
           <div className="flex items-center gap-3 flex-1 min-w-[280px]">
-            <div className="bg-white/20 p-2 rounded-full flex items-center justify-center animate-bounce">
+            <div className="bg-white/20 p-2 rounded-full flex items-center justify-center animate-bounce shrink-0">
               <Bell size={20} className="text-white" />
             </div>
 
@@ -122,13 +180,61 @@ export const AlarmBanner: React.FC = () => {
               {isWakeLockActive && <ShieldCheck size={14} className="text-emerald-400" />}
             </button>
 
-            {/* Atomic Claim Button */}
+            {/* Silence All Button */}
+            {activeAlarms.length > 0 && (
+              <button
+                onClick={handleSilenceAll}
+                disabled={claimLoading}
+                className="bg-black/40 hover:bg-black/60 text-white px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                title="Silence and dismiss all alarms"
+              >
+                <BellOff size={15} />
+                <span className="hidden sm:inline">Silence All ({activeAlarms.length})</span>
+              </button>
+            )}
+
+            {/* Contextual Workflow Action Button */}
+            {isOnlineBooking ? (
+              <button
+                onClick={() => handleClaimAndOpenBooking(ringingAlarm.id)}
+                disabled={claimLoading}
+                className="bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-white font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 cursor-pointer transition-transform"
+                title="Claim alarm, silence ring, and open online booking intake workflow"
+              >
+                <Inbox size={16} />
+                <span>📥 Accept / View Booking</span>
+                <ArrowRight size={15} />
+              </button>
+            ) : ringingAlarm.roomNumber ? (
+              <button
+                onClick={() => handleClaimAndGoToRoom(ringingAlarm.id, ringingAlarm.roomNumber!)}
+                disabled={claimLoading}
+                className="bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 cursor-pointer transition-transform"
+              >
+                <span>🚪 Go to Room {ringingAlarm.roomNumber}</span>
+                <ArrowRight size={15} />
+              </button>
+            ) : null}
+
+            {/* Atomic Claim & Silence Button */}
             <button
               onClick={() => handleClaim(ringingAlarm.id)}
               disabled={claimLoading}
-              className="bg-amber-400 hover:bg-amber-300 active:scale-95 text-black font-extrabold text-sm px-5 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-2"
+              className="bg-amber-400 hover:bg-amber-300 active:scale-95 text-black font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-2"
+              title="Claim this task and silence alarm"
             >
-              <span>🚨 CLAIM ALARM</span>
+              <span>🚨 Claim & Silence</span>
+            </button>
+
+            {/* Resolve Button */}
+            <button
+              onClick={() => handleResolve(ringingAlarm.id)}
+              disabled={claimLoading}
+              className="bg-emerald-700/80 hover:bg-emerald-700 text-white font-bold text-xs px-3 py-2.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Mark alarm resolved"
+            >
+              <Check size={14} />
+              <span className="hidden sm:inline">Resolve</span>
             </button>
           </div>
         </div>

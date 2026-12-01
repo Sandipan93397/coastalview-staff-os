@@ -1,0 +1,100 @@
+diff --git a/apps/api/src/db/client.ts b/apps/api/src/db/client.ts
+index 8ce21f2..473d3f4 100644
+--- a/apps/api/src/db/client.ts
++++ b/apps/api/src/db/client.ts
+@@ -77,14 +77,19 @@ export interface RolePermissionRecord {
+ export interface UserRecord {
+   id: string;
+   email: string;
++  username?: string;
++  mobile?: string | null;
+   full_name: string;
+   role_id: string;
+   password_hash: string;
++  pin_hash?: string | null;
++  must_change_password?: boolean;
+   totp_secret?: string | null;
+   totp_enabled: boolean;
+   is_active: boolean;
+   locked_until?: string | null;
+   failed_login_count: number;
++  last_login_at?: string | null;
+   created_at: string;
+   updated_at: string;
+ }
+@@ -97,6 +102,8 @@ export interface UserSessionRecord {
+   ip_address?: string | null;
+   is_revoked: boolean;
+   expires_at: string;
++  absolute_expires_at?: string;
++  idle_expires_at?: string;
+   created_at: string;
+   last_active_at: string;
+ }
+@@ -126,8 +133,10 @@ export interface AuditLogRecord {
+ export interface SystemSettingRecord {
+   key: string;
+   value: string;
++  category?: string;
+   description?: string | null;
+   updated_by?: string | null;
++  updated_by_name?: string | null;
+   updated_at: string;
+ }
+ 
+@@ -237,13 +246,53 @@ export interface ComplianceTaskRecord {
+ export interface ReservationRecord {
+   id: string;
+   guest_id: string;
+-  status: "held" | "confirmed" | "checked_in" | "checked_out" | "cancelled" | "pending_confirmation";
++  status: "held" | "confirmed" | "checked_in" | "checked_out" | "cancelled" | "pending" | "pending_confirmation" | "rejected" | "expired" | "no_show";
+   booked_by?: string | null;
+-  source?: "reception" | "website" | "direct";
++  source?: "reception" | "website" | "direct" | "phone" | "corporate";
+   external_reference?: string | null;
+   booking_reference?: string | null;
+   special_requests?: string | null;
+   idempotency_key?: string | null;
++  cancel_reason?: string | null;
++  cancellation_fee_paise?: number;
++  is_test?: boolean;
++  room_change_log?: any[];
++  created_at: string;
++  updated_at: string;
++}
++
++export interface RoomBlockRecord {
++  id: string;
++  room_id: string;
++  check_in_date: string;
++  check_out_date: string;
++  reason: "owner_use" | "maintenance" | "renovation" | "event" | "other";
++  note?: string | null;
++  created_by: string;
++  created_by_name?: string | null;
++  created_at: string;
++}
++
++export interface CalendarAlertRecord {
++  id: string;
++  alert_type: string;
++  severity: "critical" | "warning" | "info";
++  start_date: string;
++  end_date: string;
++  room_id?: string | null;
++  room_number?: string | null;
++  booking_reference?: string | null;
++  reservation_id?: string | null;
++  online_booking_id?: string | null;
++  title: string;
++  message: string;
++  action_label?: string | null;
++  action_url?: string | null;
++  status: "open" | "acknowledged" | "snoozed" | "resolved";
++  snoozed_until?: string | null;
++  acknowledged_by?: string | null;
++  resolved_by?: string | null;
++  resolved_at?: string | null;
+   created_at: string;
+   updated_at: string;
+ }

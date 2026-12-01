@@ -1,0 +1,5 @@
+{
+  "lineIdx": 174,
+  "target": "  staffServiceRequests: StaffServiceRequestRecord[];\n  staffShifts: StaffShiftRecord[];\n}",
+  "replacement": "  staffServiceRequests: StaffServiceRequestRecord[];\n  staffShifts: StaffShiftRecord[];\n  settingHistory: SettingHistoryRecord[];\n  taxCategories: GstTaxCategory[];\n  accommodationSlabs: AccommodationSlabRule[];\n  servicesCatalogue: ServiceExtraItemRecord[];\n}"
+}

@@ -1,9 +1,106 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
-import { requireAuth } from "../../middleware/auth.js";
+import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
+import { getAllDevices } from "../devices/devices.service.js";
+import { setStaffShiftStatus } from "../routing/routing.service.js";
 
 export const staffRouter = Router();
+
+// Shift Management
+staffRouter.get("/shift", requireAuth, (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const shift = db.getStaffShift(userId);
+  res.json({ success: true, shift });
+});
+
+staffRouter.post("/shift/toggle", requireAuth, async (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const { onDuty } = req.body || {};
+  const current = db.getStaffShift(userId);
+  const nextOnDuty = typeof onDuty === "boolean" ? onDuty : !(current?.on_duty ?? false);
+  await setStaffShiftStatus(userId, nextOnDuty, userId, db);
+  const shift = db.getStaffShift(userId);
+
+  logAudit({
+    userId,
+    action: "staff:shift_toggled",
+    entityType: "staff_shift",
+    entityId: userId,
+    afterState: { onDuty: shift?.on_duty ?? nextOnDuty },
+    ipAddress: null
+  });
+
+  res.json({ success: true, shift });
+});
+
+// Manager/Owner: Consolidated Staff Roster with live shift & device counts
+staffRouter.get("/roster", requireAuth, requireRole(["owner", "manager"]), (_req: Request, res: Response) => {
+  const users = db.getUsers();
+  const roles = db.getRoles();
+  const roleMap = new Map(roles.map(r => [r.id, r.name]));
+  const shifts = db.getStaffShifts();
+  const shiftMap = new Map(shifts.map(s => [s.staff_id, s]));
+  const devices = getAllDevices();
+
+  const roster = users.map(u => {
+    const roleName = roleMap.get(u.role_id) || "staff";
+    const shift = shiftMap.get(u.id);
+    const boundDevices = devices.filter(d => d.userId === u.id);
+    return {
+      id: u.id,
+      fullName: u.full_name,
+      email: u.email,
+      mobile: u.mobile || null,
+      role: roleName,
+      roleId: u.role_id,
+      isActive: u.is_active !== false,
+      hasPin: Boolean(u.pin_hash),
+      onDuty: shift ? shift.on_duty : false,
+      shiftStart: shift?.shift_start || null,
+      shiftEnd: shift?.shift_end || null,
+      deviceCount: boundDevices.length,
+      lastLoginAt: u.last_login_at || null
+    };
+  });
+
+  res.json({ success: true, staff: roster, roles });
+});
+
+// Manager/Owner: Toggle any staff member's On-Duty shift
+staffRouter.post("/:staffId/shift/toggle", requireAuth, requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
+  const staffId = String(req.params.staffId);
+  const user = db.findUserById(staffId);
+  if (!user) {
+    return res.status(404).json({ error: "Staff user not found." });
+  }
+
+  const { onDuty } = req.body || {};
+  const current = db.getStaffShift(staffId);
+  const nextOnDuty = typeof onDuty === "boolean" ? onDuty : !(current?.on_duty ?? false);
+  await setStaffShiftStatus(staffId, nextOnDuty, req.user!.id, db);
+  const shift = db.getStaffShift(staffId);
+
+  logAudit({
+    userId: req.user?.id,
+    action: "staff:shift_toggled_by_manager",
+    entityType: "staff_shift",
+    entityId: staffId,
+    afterState: { staffName: user.full_name, onDuty: shift?.on_duty ?? nextOnDuty },
+    ipAddress: null
+  });
+
+  res.json({ success: true, shift });
+});
+
+// Manager/Owner: Attendance Log (punch-in / punch-out history)
+staffRouter.get("/attendance", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const date = typeof req.query.date === "string" && req.query.date ? req.query.date : undefined;
+  const staffId = typeof req.query.staffId === "string" && req.query.staffId ? req.query.staffId : undefined;
+
+  const records = db.getStaffAttendance({ date, staffId });
+  res.json({ success: true, attendance: records });
+});
 
 // 1. Get consolidated staff tasks based on role
 staffRouter.get("/tasks", requireAuth, (req: Request, res: Response) => {

@@ -1,0 +1,5 @@
+{
+  "lineIdx": 482,
+  "target": "  public filePath: string | null = null;\n  private orderSequence = 0;\n  private invoiceSequence = 0;",
+  "replacement": "  public filePath: string | null = null;\n  private orderSequence = 0;\n  private invoiceSequences: Record<string, number> = {};"
+}

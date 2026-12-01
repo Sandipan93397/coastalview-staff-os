@@ -51,9 +51,9 @@ describe("Stage 1: Rooms, Rates & Concurrency Tests", () => {
     expect(res.status).toBe(200);
     expect(res.body.quote.nights).toBe(2);
     expect(res.body.quote.subtotalPaise).toBe(500000); // 2 * 250000 = ₹5,000.00
-    expect(res.body.quote.gstPercent).toBe(12);
-    expect(res.body.quote.gstPaise).toBe(60000); // 12% of 500000 = ₹600.00
-    expect(res.body.quote.totalPaise).toBe(560000); // ₹5,600.00
+    expect(res.body.quote.gstPercent).toBe(5); // Dynamic 5% GST slab (tariff <= ₹7,500/night)
+    expect(res.body.quote.gstPaise).toBe(25000); // 5% of 500000 = ₹250.00
+    expect(res.body.quote.totalPaise).toBe(525000); // ₹5,250.00
   });
 
   it("Occupied room is LOCKED: manual status change to available/dirty fails", async () => {
@@ -162,5 +162,41 @@ describe("Stage 1: Rooms, Rates & Concurrency Tests", () => {
 
     expect(successes.length).toBe(1);
     expect(failures.length).toBe(19);
+  });
+
+  it("POST /api/v1/rooms/seed allows manager to seed/reset inventory to 16 rooms across 2 floors", async () => {
+    // 1. Receptionist attempt should be rejected with 403
+    const recRes = await request(app)
+      .post("/api/v1/rooms/seed")
+      .set("Cookie", receptionistCookie);
+    expect(recRes.status).toBe(403);
+
+    // 2. Manager login
+    const managerUser = db.findUserByEmail("manager@coastalview.local");
+    db.updateUser(managerUser!.id, { totp_enabled: false });
+    const mgrLogin = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: "manager@coastalview.local", password: "Manager@123456" });
+    expect(mgrLogin.status).toBe(200);
+    const mgrCookie = mgrLogin.headers["set-cookie"];
+
+    // 3. Manager seed
+    const seedRes = await request(app)
+      .post("/api/v1/rooms/seed")
+      .set("Cookie", mgrCookie);
+    expect(seedRes.status).toBe(200);
+    expect(seedRes.body.count).toBe(16);
+
+    // Verify 16 rooms returned from GET /api/v1/rooms
+    const roomsRes = await request(app)
+      .get("/api/v1/rooms")
+      .set("Cookie", mgrCookie);
+    expect(roomsRes.status).toBe(200);
+    expect(roomsRes.body.rooms.length).toBe(16);
+
+    const floor1 = roomsRes.body.rooms.filter((r: any) => r.floor === 1);
+    const floor2 = roomsRes.body.rooms.filter((r: any) => r.floor === 2);
+    expect(floor1.length).toBe(7);
+    expect(floor2.length).toBe(9);
   });
 });

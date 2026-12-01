@@ -1,4 +1,15 @@
 import { z } from "zod";
+export * from "./tax/gst-engine.js";
+export * from "./printing/amount-to-words.js";
+export * from "./printing/invoice-types.js";
+export * from "./printing/template-a4.js";
+export * from "./printing/template-a5.js";
+export * from "./printing/template-80mm.js";
+export * from "./printing/escpos.js";
+export * from "./ocr/types.js";
+export * from "./ocr/mrz-parser.js";
+export * from "./ocr/id-parsers.js";
+import type { GstRegistrationType } from "./tax/gst-engine.js";
 
 // Role definitions
 export const RoleNameEnum = z.enum([
@@ -54,7 +65,20 @@ export const PermissionCode = {
   ORDER_APPROVE: "order:approve",
 
   // Stage 9: Reports & Analytics
-  REPORTS_VIEW: "reports:view"
+  REPORTS_VIEW: "reports:view",
+
+  // Online Bookings
+  ONLINE_BOOKINGS_VIEW: "online_bookings:view",
+  ONLINE_BOOKINGS_MANAGE: "online_bookings:manage",
+
+  // Tables & Shifts
+  TABLES_VIEW: "tables:view",
+  TABLES_MANAGE: "tables:manage",
+  SHIFT_MANAGE: "shift:manage",
+
+  // Availability Calendar & Blocks
+  CALENDAR_VIEW: "calendar:view",
+  CALENDAR_MANAGE: "calendar:manage"
 } as const;
 
 export type PermissionCodeType = typeof PermissionCode[keyof typeof PermissionCode];
@@ -80,33 +104,41 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.ALARM_CREATE,
     PermissionCode.ALARM_RESOLVE,
     PermissionCode.ORDER_APPROVE,
-    PermissionCode.REPORTS_VIEW
+    PermissionCode.REPORTS_VIEW,
+    PermissionCode.ONLINE_BOOKINGS_VIEW,
+    PermissionCode.ONLINE_BOOKINGS_MANAGE,
+    PermissionCode.CALENDAR_VIEW,
+    PermissionCode.CALENDAR_MANAGE
   ],
   waiter: [
     PermissionCode.POS_ORDER_CREATE,
     PermissionCode.POS_ORDER_VIEW,
+    PermissionCode.POS_ORDER_CANCEL,
+    PermissionCode.TABLES_VIEW,
+    PermissionCode.TABLES_MANAGE,
+    PermissionCode.SHIFT_MANAGE,
+    PermissionCode.ROOMS_VIEW,
     PermissionCode.ALARM_VIEW,
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
-    PermissionCode.ALARM_RESOLVE,
-    PermissionCode.ORDER_APPROVE,
-    PermissionCode.REPORTS_VIEW
+    PermissionCode.ALARM_RESOLVE
   ],
   cook: [
     PermissionCode.KITCHEN_DISPLAY_VIEW,
     PermissionCode.KITCHEN_TICKET_UPDATE,
+    PermissionCode.MENU_MANAGE,
+    PermissionCode.SHIFT_MANAGE,
     PermissionCode.ALARM_VIEW,
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
-    PermissionCode.ALARM_RESOLVE,
-    PermissionCode.ORDER_APPROVE,
-    PermissionCode.REPORTS_VIEW
+    PermissionCode.ALARM_RESOLVE
   ],
   housekeeping: [
     PermissionCode.HOUSEKEEPING_VIEW,
     PermissionCode.HOUSEKEEPING_UPDATE,
     PermissionCode.ROOMS_VIEW,
     PermissionCode.ROOMS_STATUS_MANAGE,
+    PermissionCode.SHIFT_MANAGE,
     PermissionCode.ALARM_VIEW,
     PermissionCode.ALARM_CLAIM,
     PermissionCode.ALARM_CREATE,
@@ -162,19 +194,39 @@ export interface GuestOccupantInput {
   role: "Lead" | "Adult" | "Child";
   name: string;
   mobile: string;
+  dob?: string; // dd/mm/yyyy
   age?: number | string;
   sex: "Male" | "Female" | "Other";
   nationality: "Indian" | "Foreign";
   idType?: string;
   idNumber?: string;
   idPhotoUrl?: string;
+  idPhotoOriginalUrl?: string;
+  idPhotoCroppedUrl?: string;
   passportNumber?: string;
   visaDetails?: string;
+  linkedAdultGuestName?: string;
+  isUnder18?: boolean;
+  fromIdFields?: string[];
+  lowConfidenceFields?: string[];
+  address?: string;
 }
 
 export interface CheckinRoomAllocation {
   roomId: string;
   roomNumber: string;
+  stayType?: "overnight" | "hourly";
+  billingUnit?: "night" | "hour";
+  hoursBooked?: number;
+  minutesBooked?: number;
+  expectedCheckInAt?: string;
+  expectedCheckOutAt?: string;
+  priceMode?: "rate_plan" | "manual";
+  priceEntryMode?: "total" | "per_hour";
+  perHourRatePaise?: number;
+  manualAmountPaise?: number;
+  priceReason?: string;
+  overrideConflictReason?: string;
   rentPerNightPaise: number;
   discount: number;
   discountType: "%" | "₹";
@@ -182,6 +234,12 @@ export interface CheckinRoomAllocation {
   gstPercent: number;
   checkInDate: string;
   checkOutDate: string;
+  checkInTime?: string;
+  checkOutTime?: string;
+  lateCheckOutTime?: string;
+  nights?: number;
+  lateCheckOutReason?: string;
+  lateCheckOutFeePaise?: number;
   bedChargePaise: number;
   bedChargeMode: "fixed" | "daily";
   otherChargePaise: number;
@@ -192,50 +250,356 @@ export interface CheckinRoomAllocation {
 
 export interface CompleteCheckinPayload {
   allocations: CheckinRoomAllocation[];
+  stayType?: "overnight" | "hourly";
   advancePaidPaise: number;
   paymentMode: "Cash" | "UPI" | "Card";
+  saveMode?: "save_later" | "bill_now";
+  reservationId?: string | null;
+  onlineBookingId?: string | null;
+  minorOverrideReason?: string;
+  minorGuardianContact?: string;
+}
+
+/**
+ * Calculates exact age in Indian Standard Time (IST, UTC+5:30) as of checkInDate.
+ * Expects dobStr in dd/mm/yyyy format (or yyyy-mm-dd ISO fallback).
+ * Correctly accounts for same-day birthdays.
+ */
+export function calculateAgeFromDob(dobStr: string, checkInDateStr?: string): number {
+  if (!dobStr) return 0;
+
+  let birthDay = 0;
+  let birthMonth = 0; // 1-12
+  let birthYear = 0;
+
+  if (dobStr.includes("/")) {
+    const parts = dobStr.split("/").map(p => parseInt(p.trim(), 10));
+    if (parts.length === 3) {
+      birthDay = parts[0];
+      birthMonth = parts[1];
+      birthYear = parts[2];
+    }
+  } else if (dobStr.includes("-")) {
+    const parts = dobStr.split("-").map(p => parseInt(p.trim(), 10));
+    if (parts.length === 3) {
+      if (parts[0] > 1000) {
+        // yyyy-mm-dd
+        birthYear = parts[0];
+        birthMonth = parts[1];
+        birthDay = parts[2];
+      } else {
+        // dd-mm-yyyy
+        birthDay = parts[0];
+        birthMonth = parts[1];
+        birthYear = parts[2];
+      }
+    }
+  }
+
+  if (!birthYear || !birthMonth || !birthDay || isNaN(birthYear) || isNaN(birthMonth) || isNaN(birthDay)) {
+    return 0;
+  }
+
+  // Determine reference check-in date in IST (UTC+5:30)
+  let refYear: number;
+  let refMonth: number;
+  let refDay: number;
+
+  if (checkInDateStr) {
+    const parts = checkInDateStr.split(/[-/]/).map(p => parseInt(p.trim(), 10));
+    if (parts[0] > 1000) {
+      refYear = parts[0];
+      refMonth = parts[1];
+      refDay = parts[2];
+    } else {
+      refDay = parts[0];
+      refMonth = parts[1];
+      refYear = parts[2];
+    }
+  } else {
+    // Current IST date
+    const nowUtc = new Date().getTime();
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const istDate = new Date(nowUtc + istOffsetMs);
+    refYear = istDate.getUTCFullYear();
+    refMonth = istDate.getUTCMonth() + 1;
+    refDay = istDate.getUTCDate();
+  }
+
+  let age = refYear - birthYear;
+  if (refMonth < birthMonth || (refMonth === birthMonth && refDay < birthDay)) {
+    age--;
+  }
+
+  return Math.max(0, age);
 }
 
 // Stage 3: F&B POS & Kitchen Schemas
+export type DietTag = "V" | "E" | "N";
+export type MenuStation = "kitchen" | "bar";
+
+export interface MenuCategoryDTO {
+  id: string;
+  code: string;
+  name: string;
+  sortOrder: number;
+  defaultTaxCategoryId?: string;
+  defaultTaxCategory?: string;
+  defaultStation?: string;
+  station: MenuStation;
+  timeWindow?: { start: string; end: string } | null;
+  isActive: boolean;
+  itemCount?: number;
+  createdAt: string;
+  changedAt?: string;
+  changedBy?: string;
+  updatedAt: string;
+}
+
+export interface MenuItemVariantDTO {
+  id: string;
+  itemId: string;
+  code?: string;
+  name: string;
+  pricePaise: number;
+  diet?: DietTag;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface MenuItemOptionDTO {
+  id: string;
+  itemId: string;
+  code?: string;
+  name: string;
+  extraPricePaise: number;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface MenuItemModifierDTO {
+  id: string;
+  itemId?: string;
+  name: string;
+  pricePaise: number;
+  isActive: boolean;
+}
+
 export interface MenuItemDTO {
   id: string;
+  code: string;
   categoryId: string;
   categoryName: string;
   name: string;
+  nameHi?: string;
+  diet: DietTag;
+  isVeg: boolean;
   pricePaise: number;
   taxPercent: number;
-  isVeg: boolean;
+  taxCategoryId?: string;
   isSoldOut: boolean;
   prepTimeMinutes: number;
+  station: MenuStation;
+  note?: string;
+  description?: string;
+  isPricedByWeight?: boolean;
+  photoKey?: string;
+  photoUrl?: string;
+  sortOrder: number;
+  isActive: boolean;
+  showInPos: boolean;
+  showInPortal: boolean;
+  byWeight: boolean;
+  needsConfirm: boolean;
+  confirmReason?: string;
+  spiceLevel?: number;
+  allergens?: string[];
+  availableDays?: string[];
+  availableTimes?: { start: string; end: string } | null;
+  variants: MenuItemVariantDTO[];
+  options: MenuItemOptionDTO[];
+  modifiers: MenuItemModifierDTO[];
+  finalPricePaise?: number;
+  appliedGstPercent?: number;
+}
+
+export interface MenuPriceHistoryDTO {
+  id: string;
+  batchId: string;
+  itemId: string;
+  variantId?: string | null;
+  itemName: string;
+  variantName?: string | null;
+  oldPricePaise: number;
+  newPricePaise: number;
+  changedByUserId: string;
+  changedByName: string;
+  reason?: string;
+  createdAt: string;
+}
+
+export interface ScheduledPriceChangeDTO {
+  id: string;
+  batchId: string;
+  itemId: string;
+  variantId?: string | null;
+  itemName: string;
+  variantName?: string | null;
+  oldPricePaise: number;
+  newPricePaise: number;
+  reason: string;
+  effectiveAt: string;
+  status: "pending" | "applied" | "cancelled";
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface MenuNoticeDTO {
+  id: string;
+  key: string;
+  title: string;
+  text: string;
+  enabled: boolean;
+  isEnabled?: boolean;
+  sortOrder: number;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BulkPricePreviewItemDTO {
+  itemId: string;
+  variantId?: string | null;
+  itemName: string;
+  variantName?: string | null;
+  categoryName: string;
+  currentPricePaise: number;
+  newPricePaise: number;
+  diffPaise: number;
+  appliedGstPercent: number;
+  currentFinalPaise: number;
+  newFinalPaise: number;
+  oldPricePaise?: number;
+  finalPriceWithTaxPaise?: number;
 }
 
 export interface OrderItemInput {
   menuItemId: string;
+  variantId?: string;
+  variantName?: string;
+  optionId?: string;
+  optionName?: string;
   quantity: number;
+  modifiers?: string[];
+  notes?: string;
 }
 
 export interface CreateOrderPayload {
-  targetType: "room" | "takeaway";
+  targetType: "room" | "table" | "takeaway";
   roomNumber?: string;
+  tableNumber?: string;
   items: OrderItemInput[];
   paymentMethod: "room_bill" | "cash" | "upi";
   notes?: string;
+  placedBy?: string;
+}
+
+export interface RestaurantTableDTO {
+  id: string;
+  tableNumber: string;
+  capacity: number;
+  status: "free" | "busy" | "bill_requested";
+  currentOrderId?: string | null;
+  currentOrderNumber?: string | null;
+  activeItemsCount?: number;
+  totalPaise?: number;
+  updatedAt: string;
+}
+
+export interface KotItemDTO {
+  menuItemId: string;
+  itemName: string;
+  variantName?: string;
+  optionName?: string;
+  quantity: number;
+  modifiers?: string[];
+  notes?: string;
+  isSoldOut?: boolean;
+  station?: MenuStation;
+}
+
+export interface KotDTO {
+  id: string;
+  orderId: string;
+  kotNumber: string;
+  sequence: number;
+  targetType: "room" | "table" | "takeaway";
+  roomNumber?: string;
+  tableNumber?: string;
+  source: "waiter" | "reception" | "guest_portal";
+  placedBy?: string;
+  placedByName?: string;
+  items: KotItemDTO[];
+  status: "new" | "preparing" | "ready" | "cancelled";
+  acceptedBy?: string | null;
+  acceptedByName?: string | null;
+  acceptedAt?: string | null;
+  readyAt?: string | null;
+  estimatedPrepMinutes?: number;
+  createdAt: string;
 }
 
 export interface OrderDTO {
   id: string;
   orderNumber: string;
-  targetType: "room" | "takeaway";
+  source?: "waiter" | "reception" | "guest_portal";
+  type?: "food" | "room_items";
+  targetType: "room" | "table" | "takeaway";
   roomNumber?: string;
+  tableNumber?: string;
   guestName?: string;
-  status: "pending_approval" | "placed" | "preparing" | "ready" | "delivered" | "cancelled";
+  placedBy?: string;
+  placedByName?: string;
+  status: "pending_approval" | "placed" | "preparing" | "ready" | "delivered" | "cancelled" | "approved" | "in_kitchen" | "settled" | "new" | "on_hold" | "confirmed" | "waiter_assigned" | "on_the_way" | "rejected";
   approvalStatus?: "pending" | "approved" | "declined";
   approvedBy?: string;
   approvedAt?: string;
+  holdReason?: string | null;
+  holdUntil?: string | null;
+  cancelReason?: string | null;
+  cancelTellGuest?: string | null;
+  confirmedBy?: string | null;
+  confirmedAt?: string | null;
+  assignedWaiterId?: string | null;
+  assignedWaiterName?: string | null;
+  waiterAssignedAt?: string | null;
+  readyAt?: string | null;
+  pickedUpAt?: string | null;
+  deliveredAt?: string | null;
   kitchenNotes?: string;
+  verificationStatus?: "verified" | "mismatch" | null;
+  typedName?: string | null;
+  realLeadGuestName?: string | null;
+  inHouseMobile?: string | null;
+  callConfirmedBy?: string | null;
+  callConfirmedAt?: string | null;
+  guestSessionId?: string | null;
+  trackingId?: string | null;
+  paymentChoice?: GuestPaymentChoice | null;
+  highValueFlag?: boolean;
+  fraudFlags?: string[];
+  guestRating?: number | null;
+  guestFeedback?: string | null;
+  rejectionReason?: string | null;
+  isUnoccupiedRoomRequest?: boolean;
+  expiresAt?: string | null;
   items: {
+    menuItemId?: string;
     name: string;
     quantity: number;
+    modifiers?: string[];
+    notes?: string;
     unitPricePaise: number;
     totalPaise: number;
   }[];
@@ -256,36 +620,6 @@ export function formatPaiseToINR(paise: number | bigint): string {
   });
 }
 
-// Converts paise to Indian currency words format (e.g. Rupees Thirteen Thousand Eight Hundred Sixty Only)
-export function convertPaiseToWords(paise: number | bigint): string {
-  const numeric = typeof paise === "bigint" ? Number(paise) : paise;
-  const rupees = Math.floor(numeric / 100);
-  const remainingPaise = numeric % 100;
-
-  if (rupees === 0 && remainingPaise === 0) return "Rupees Zero Only";
-
-  const a = [
-    "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
-    "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"
-  ];
-  const b = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
-
-  function inWords(num: number): string {
-    if (num < 20) return a[num];
-    if (num < 100) return b[Math.floor(num / 10)] + (num % 10 !== 0 ? " " + a[num % 10] : "");
-    if (num < 1000) return a[Math.floor(num / 100)] + " Hundred" + (num % 100 !== 0 ? " " + inWords(num % 100) : "");
-    if (num < 100000) return inWords(Math.floor(num / 1000)) + " Thousand" + (num % 1000 !== 0 ? " " + inWords(num % 1000) : "");
-    if (num < 10000000) return inWords(Math.floor(num / 100000)) + " Lakh" + (num % 100000 !== 0 ? " " + inWords(num % 100000) : "");
-    return inWords(Math.floor(num / 10000000)) + " Crore" + (num % 10000000 !== 0 ? " " + inWords(num % 10000000) : "");
-  }
-
-  let words = "Rupees " + inWords(rupees);
-  if (remainingPaise > 0) {
-    words += " and " + inWords(remainingPaise) + " Paise";
-  }
-  return words + " Only";
-}
-
 // Stage 6 Models: Check-out, Folio & Tax Invoicing
 export interface InvoiceItemDTO {
   description: string;
@@ -293,6 +627,12 @@ export interface InvoiceItemDTO {
   ratePaise: number;
   quantity: number;
   amountPaise: number;
+  taxRatePercent?: number;
+  cgstPaise?: number;
+  sgstPaise?: number;
+  igstPaise?: number;
+  sacCode?: string;
+  appliedGstin?: string;
 }
 
 export interface InvoiceDTO {
@@ -301,6 +641,8 @@ export interface InvoiceDTO {
   invoiceDate: string;
   customerName: string;
   customerMobile: string;
+  customerEmail?: string | null;
+  customerGstin?: string | null;
   noOfPax: string;
   totalRooms: string;
   gstin: string;
@@ -315,9 +657,11 @@ export interface InvoiceDTO {
   advancePaise: number;
   guestChargesPaise: number;
   cancellationChargesPaise: number;
+  roundOffPaise?: number;
   totalReceiptPaise: number;
   totalInWords: string;
   paymentMode: string;
+  paymentReference?: string | null;
   hotelName: string;
   hotelAddress: string;
   hotelPhones: string;
@@ -325,12 +669,18 @@ export interface InvoiceDTO {
   hotelGstin: string;
   checkoutTime: string;
   logoUrl?: string;
+  registrationType?: GstRegistrationType;
+  documentTitle?: "TAX INVOICE" | "BILL OF SUPPLY";
+  disclaimer?: string;
+  emailStatus?: string;
 }
 
 export interface SettleBillPayload {
   stayId: string;
   customerName?: string;
   customerMobile?: string;
+  customerEmail?: string;
+  saveEmailToGuestProfile?: boolean;
   customerGstin?: string;
   paymentMode: "cash" | "upi" | "card" | "multi";
   paymentReference?: string;
@@ -343,18 +693,41 @@ export interface SettleBillPayload {
 }
 
 // Stage 4 Models: Alarms & Realtime Notifications
-export type AlarmCategory = "order" | "housekeeping" | "front_desk" | "emergency";
+export type AlarmCategory = "order" | "housekeeping" | "front_desk" | "emergency" | "name_mismatch";
 export type AlarmUrgency = "low" | "medium" | "high" | "critical";
 export type AlarmStatus = "active" | "claimed" | "resolved" | "cancelled";
+
+export type AlarmType =
+  | "new_guest_order"
+  | "order_held_reminder"
+  | "order_for_waiter"
+  | "order_for_kitchen"
+  | "ready_for_pickup"
+  | "housekeeping_checkout"
+  | "housekeeping_request"
+  | "housekeeping_emergency"
+  | "order_out_of_stock"
+  | "maintenance_issue"
+  | "order"
+  | "name_mismatch"
+  | "emergency"
+  | "front_desk";
 
 export interface AlarmDTO {
   id: string;
   title: string;
   description: string;
   category: AlarmCategory;
+  alarmType?: AlarmType;
   urgency: AlarmUrgency;
   targetRoles: string[];
   roomNumber?: string;
+  tableNumber?: string;
+  targetType?: "room" | "table" | "takeaway";
+  placedBy?: string;
+  orderId?: string;
+  kotId?: string;
+  itemsSummary?: string;
   status: AlarmStatus;
   claimedBy?: string;
   claimedByName?: string;
@@ -362,6 +735,9 @@ export interface AlarmDTO {
   resolvedBy?: string;
   resolvedAt?: string;
   escalationLevel: number;
+  offeredToUserId?: string;
+  offerId?: string;
+  expiresAt?: string;
   createdAt: string;
 }
 
@@ -369,37 +745,170 @@ export interface CreateAlarmPayload {
   title: string;
   description: string;
   category: AlarmCategory;
+  alarmType?: AlarmType;
   urgency?: AlarmUrgency;
   targetRoles?: string[];
+  offeredToUserId?: string;
+  offerId?: string;
+  expiresAt?: string;
   roomNumber?: string;
+  tableNumber?: string;
+  targetType?: "room" | "table" | "takeaway";
+  placedBy?: string;
+  orderId?: string;
+  kotId?: string;
+  itemsSummary?: string;
 }
 
 export interface AlarmEventPayload {
   type: "alarm_created" | "alarm_claimed" | "alarm_silenced" | "alarm_escalated" | "alarm_resolved";
   alarm: AlarmDTO;
+  targetUserIds?: string[];
   message?: string;
 }
 
-// Stage 5 Models: Guest Portal & Razorpay Test Mode
-export interface GuestAccessPayload {
-  token?: string;
-  roomNumber?: string;
-  verificationKey?: string;
-}
-
-export interface GuestStayInfoDTO {
-  stayId: string;
+// Housekeeping & Shifts
+export interface HousekeepingTaskDTO {
+  id: string;
   roomNumber: string;
-  roomTypeName: string;
-  guestName: string;
-  checkInDate: string;
-  checkOutDate: string;
-  folioChargesPaise: number;
+  type: "checkout_clean" | "guest_request" | "maintenance_issue";
+  priority: "normal" | "priority" | "emergency";
+  neededBy?: string | null;
+  note?: string | null;
+  photoUrl?: string | null;
+  checklist?: Record<string, boolean>;
+  status: "to_do" | "in_progress" | "done";
+  acceptedBy?: string | null;
+  acceptedByName?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  source: "checkout" | "staff" | "housekeeper";
+  inspectedBy?: string | null;
+  inspectedByName?: string | null;
+  inspectionStatus?: "approved" | "reclean_needed" | null;
+  inspectedAt?: string | null;
+  inspectionNotes?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
-export interface GuestServiceRequestPayload {
-  requestType: "water" | "cleaning" | "linen" | "luggage" | "other";
-  notes?: string;
+export interface StaffShiftDTO {
+  userId: string;
+  onDuty: boolean;
+  lastToggledAt: string;
+}
+
+export interface StaffServiceRequestDTO {
+  id: string;
+  roomNumber: string;
+  requestedBy: string;
+  requestedByName: string;
+  type: "cleaning" | "towels" | "water" | "extra_bed" | "amenities" | "laundry" | "other" | "emergency";
+  note?: string | null;
+  status: "pending" | "claimed" | "completed";
+  createdAt: string;
+}
+
+// Guest Food Ordering Portal Models (No QR Tokens, Room + Name Confirmation)
+export type GuestVerificationStatus = "verified" | "mismatch";
+export type GuestPaymentChoice = "room_bill" | "pay_now";
+
+export interface GuestPortalConfigDTO {
+  requireMobileLast4: boolean;
+  receptionPhone: string;
+  turnstileSiteKey: string | null;
+  highValueThresholdPaise: number;
+  maxItemsPerOrder: number;
+  maxOrderValuePaise: number;
+  portalEnabled?: boolean;
+  onlinePaymentsEnabled?: boolean;
+  orderingHours?: { start: string; end: string };
+}
+
+export interface GuestSessionCreatePayload {
+  roomNumber: string;
+  guestName: string;
+  mobileLast4?: string;
+  deviceId?: string;
+  turnstileToken?: string;
+  companyFax?: string;
+}
+
+export interface GuestSessionDTO {
+  sessionId: string;
+  sessionFallbackToken?: string;
+  roomNumberEntered: string;
+  enteredName: string;
+  verificationStatus: "verified" | "not_verified";
+  message: string | null;
+  turnstileRequired?: boolean;
+  paused?: boolean;
+}
+
+export interface GuestOrderItemSummary {
+  menuItemId?: string;
+  name: string;
+  quantity: number;
+  unitPricePaise: number;
+  totalPaise: number;
+}
+
+export interface GuestOrderDTO {
+  id: string;
+  trackingId: string;
+  orderNumber: string;
+  type?: "food" | "room_items";
+  roomNumber: string;
+  status: string;
+  approvalStatus?: string | null;
+  holdReason?: string | null;
+  cancelTellGuest?: string | null;
+  assignedWaiterName?: string | null;
+  etaMinutes?: number | null;
+  guestRating?: number | null;
+  guestFeedback?: string | null;
+  paymentChoice: GuestPaymentChoice;
+  paymentStatus: string;
+  subtotalPaise: number;
+  taxPaise: number;
+  totalPaise: number;
+  rejectionReason?: string | null;
+  items: GuestOrderItemSummary[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoomItemCatalogueDTO {
+  id: string;
+  name: string;
+  nameHi?: string;
+  photoUrl?: string;
+  limitPerRequest: number;
+  isFree: boolean;
+  ratePaise: number;
+  taxCategoryId: string;
+  sacCode: string;
+  gstPercent: number;
+  active: boolean;
+  sortOrder: number;
+}
+
+export interface GuestCheckoutOrderPayload {
+  roomNumber: string;
+  guestName: string;
+  mobileLast4?: string;
+  paymentChoice: GuestPaymentChoice;
+  type?: "food" | "room_items";
+  items: Array<{
+    menuItemId: string;
+    quantity: number;
+    modifiers?: string[];
+    notes?: string;
+  }>;
+  kitchenNotes?: string;
+  companyFax?: string;
+  turnstileToken?: string;
+  deviceId?: string;
 }
 
 export interface RazorpayOrderDTO {
@@ -591,3 +1100,743 @@ export interface PosAnalyticsDTO {
   directDineInRevenuePaise: number;
   topSellingItems: MenuItemAnalytics[];
 }
+
+// Online Bookings Types
+export const OnlineBookingStatusEnum = z.enum([
+  "new",
+  "pending",
+  "under_review",
+  "accepted",
+  "confirmed",
+  "id_pending",
+  "ready_for_arrival",
+  "checked_in",
+  "checked_out",
+  "rejected",
+  "expired",
+  "cancelled",
+  "no_show"
+]);
+export type OnlineBookingStatus = z.infer<typeof OnlineBookingStatusEnum>;
+
+export type OnlineBookingSource = "website" | "phone" | "manual";
+export type OnlineBookingPaymentStatus = "pay_at_hotel" | "advance_paid" | "fully_paid" | "refund_pending" | "refunded";
+export type BookingGuestRole = "Lead" | "Adult" | "Child";
+export type BookingGuestIdStatus = "missing" | "uploaded" | "verified" | "rejected";
+
+export interface BookingStatusHistoryItem {
+  id: string;
+  fromStatus: OnlineBookingStatus;
+  toStatus: OnlineBookingStatus;
+  changedBy: string;
+  changedByName?: string;
+  reason?: string | null;
+  createdAt: string;
+}
+
+export interface BookingGuestDTO {
+  id: string;
+  bookingRequestId: string;
+  role: BookingGuestRole;
+  name: string;
+  dateOfBirth?: string | null;
+  age?: number | null;
+  gender?: string | null;
+  nationality: string;
+  passportNumber?: string | null;
+  visaNumber?: string | null;
+  visaExpiryDate?: string | null;
+  idStatus: BookingGuestIdStatus;
+  idDocument?: BookingIdDocumentDTO | null;
+}
+
+export interface BookingIdDocumentDTO {
+  id: string;
+  bookingGuestId: string;
+  idType: string;
+  idNumberMasked: string;
+  vaultOriginalKey: string;
+  vaultCroppedKey: string;
+  ocrConfidence?: number | null;
+  ocrRawData?: Record<string, any> | null;
+  verifiedBy?: string | null;
+  verifiedAt?: string | null;
+  rejectionReason?: string | null;
+  previewUrl?: string;
+}
+
+export interface OnlineBookingRequestDTO {
+  id: string;
+  reference: string; // BK-YYYYMMDD-XXXX
+  externalReference?: string | null;
+  source: OnlineBookingSource;
+  status: OnlineBookingStatus;
+  guestName: string;
+  guestMobile: string;
+  guestEmail?: string | null;
+  checkInDate: string;
+  checkOutDate: string;
+  nights: number;
+  requestedRoomTypeId: string;
+  requestedRoomTypeName: string;
+  assignedRoomId?: string | null;
+  assignedRoomNumber?: string | null;
+  assignedReservationId?: string | null;
+  adults: number;
+  children: number;
+  specialRequests?: string | null;
+  quotedBaseRatePaise: number;
+  quotedGstPercent: number;
+  quotedTotalPaise: number;
+  advancePaidPaise: number;
+  balanceDuePaise: number;
+  paymentStatus: OnlineBookingPaymentStatus;
+  paymentReference?: string | null;
+  cancellationPolicySnapshot?: string | null;
+  rejectionReason?: string | null;
+  handledByUserId?: string | null;
+  handledByUserName?: string | null;
+  expiresAt: string;
+  createdAt: string;
+  updatedAt: string;
+  guests?: BookingGuestDTO[];
+  statusHistory?: BookingStatusHistoryItem[];
+  preArrivalToken?: string;
+}
+
+export interface AcceptBookingPayload {
+  assignedRoomId: string;
+  upgradeDowngradeReason?: string;
+  managerPin?: string;
+}
+
+export interface RejectBookingPayload {
+  reason: string;
+}
+
+export interface PreArrivalSubmitPayload {
+  consentObtained: boolean;
+  guests: {
+    guestId?: string;
+    role: BookingGuestRole;
+    name: string;
+    dateOfBirth?: string;
+    gender?: string;
+    nationality?: string;
+    passportNumber?: string;
+    visaNumber?: string;
+    visaExpiryDate?: string;
+    idType?: string;
+    idNumber?: string;
+    imageBase64?: string;
+  }[];
+}
+
+// Export GST Engine
+export * from "./tax/gst-engine.js";
+
+// ==========================================
+// AVAILABILITY CALENDAR & DATE ALERTS TYPES
+// ==========================================
+
+export type RoomBlockReason = "owner_use" | "maintenance" | "renovation" | "event" | "other";
+
+export interface RoomBlockDTO {
+  id: string;
+  roomId: string;
+  roomNumber: string;
+  floor?: number;
+  roomTypeId?: string;
+  roomTypeName?: string;
+  checkInDate: string;
+  checkOutDate: string;
+  reason: RoomBlockReason;
+  note?: string | null;
+  createdBy: string;
+  createdByName?: string | null;
+  createdAt: string;
+}
+
+export interface CreateRoomBlockPayload {
+  roomId: string;
+  checkInDate: string;
+  checkOutDate: string;
+  reason: RoomBlockReason;
+  note?: string;
+}
+
+export type CalendarAlertType =
+  | "occupancy_high"
+  | "pending_waiting_too_long"
+  | "pending_competing"
+  | "duplicate_guest_bookings"
+  | "arrival_today_room_unready"
+  | "conflict"
+  | "maintenance_overlap"
+  | "nearly_full"
+  | "fully_booked"
+  | "sla_breach"
+  | "competing_requests"
+  | "duplicate_guest"
+  | "arrival_room_dirty"
+  | "arrival_id_pending"
+  | "unusual_dates"
+  | "overbooking_risk";
+
+export type CalendarAlertSeverity = "critical" | "warning" | "info";
+export type CalendarAlertStatus = "open" | "acknowledged" | "snoozed" | "resolved";
+
+export interface CalendarAlertDTO {
+  id: string;
+  alertType: CalendarAlertType;
+  severity: CalendarAlertSeverity;
+  startDate: string;
+  endDate: string;
+  roomId?: string | null;
+  roomNumber?: string | null;
+  bookingReference?: string | null;
+  reservationId?: string | null;
+  onlineBookingId?: string | null;
+  title: string;
+  message: string;
+  actionLabel?: string | null;
+  actionUrl?: string | null;
+  status: CalendarAlertStatus;
+  snoozedUntil?: string | null;
+  acknowledgedBy?: string | null;
+  resolvedBy?: string | null;
+  resolvedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CalendarBarStatus =
+  | "available"
+  | "confirmed"
+  | "pending"
+  | "checked_in"
+  | "blocked"
+  | "maintenance"
+  | "conflict";
+
+export interface TapeChartBookingBarDTO {
+  totalPricePaise?: number;
+  isConflict?: boolean;
+  conflictDetails?: any;
+  id: string;
+  reservationId?: string | null;
+  onlineBookingId?: string | null;
+  blockId?: string | null;
+  guestName: string;
+  guestMobile?: string | null;
+  guestEmail?: string | null;
+  bookingReference: string;
+  source: string; // 'website' | 'reception' | 'phone' | 'corporate'
+  status: CalendarBarStatus;
+  statusCode?: string;
+  checkInDate: string;
+  checkOutDate: string;
+  nights: number;
+  roomId: string;
+  roomNumber: string;
+  hasConflict?: boolean;
+  conflictReason?: string | null;
+  alertSeverity?: CalendarAlertSeverity | null;
+  isTest?: boolean;
+  [key: string]: any;
+}
+
+export interface TapeChartRoomDTO {
+  roomId?: string;
+  id: string;
+  roomNumber: string;
+  floor: number;
+  roomTypeId: string;
+  roomTypeName: string;
+  baseRatePaise: number;
+  basePricePaise?: number;
+  currentStatus: string;
+  bars: TapeChartBookingBarDTO[];
+  [key: string]: any;
+}
+
+export interface MonthDaySummaryDTO {
+  availableRooms?: number;
+  blockedRooms?: number;
+  date: string;
+  totalRooms: number;
+  occupiedRooms: number;
+  occupancyPercent: number;
+  arrivalsCount: number;
+  departuresCount: number;
+  stayOverCount: number;
+  hasCriticalAlert?: boolean;
+  hasWarningAlert?: boolean;
+  freeRoomsByType: Record<string, number>;
+  [key: string]: any;
+}
+
+export interface CalendarDataResponseDTO {
+  totalRooms?: number;
+  success: boolean;
+  startDate: string;
+  endDate: string;
+  dates: string[];
+  rooms: TapeChartRoomDTO[];
+  monthSummary: Record<string, MonthDaySummaryDTO>;
+  monthSummaries?: Record<string, MonthDaySummaryDTO>;
+  alerts: CalendarAlertDTO[];
+  holdPendingEnabled: boolean;
+  holdPendingHours: number;
+  [key: string]: any;
+}
+
+export interface ConfirmWebsiteBookingPayload {
+  finalPricePaise?: number;
+  roomChangeReason?: string;
+  roomId: string;
+  upgradeDowngradeReason?: string;
+  note?: string;
+}
+
+export interface CancelWebsiteBookingPayload {
+  flagForRefund?: boolean;
+  reason: string;
+  note?: string;
+  flagRefund?: boolean;
+}
+
+export interface MoveBookingPayload {
+  targetRoomId?: string;
+  targetCheckInDate?: string;
+  targetCheckOutDate?: string;
+  newPricePaise?: number;
+  newRoomId: string;
+  newCheckInDate?: string;
+  newCheckOutDate?: string;
+  reason?: string;
+}
+
+// --- Check-out Dates, Extensions & Reminder Engine Types ---
+
+export interface LateCheckoutFeeBand {
+  id: string;
+  maxHour: string; // e.g. "12:00", "15:00", "23:59"
+  chargeType: "flat" | "percent";
+  value: number; // paise for flat, percentage (e.g. 50, 100) for percent
+  label: string; // e.g. "Up to 12:00 PM (Half-day)", "After 15:00 (Full-day)"
+  requiresManagerApprovalAbovePaise?: number;
+}
+
+export interface ReminderStepConfig {
+  step: 1 | 2 | 3 | 4;
+  name: string;
+  enabled: boolean;
+  timeOrOffset: string; // e.g. "18:00", "07:30", "-30m", "+15m"
+  channels: ("whatsapp" | "email")[];
+  templateEn: string;
+  templateHi: string;
+}
+
+export interface CheckoutRemindersSettings {
+  standardCheckoutTime: string; // default "09:30"
+  standardCheckinTime: string;  // default "12:00"
+  minimumStayNights: number;    // default 1
+  maximumStayNights: number;    // default 30
+  dayUseEnabled: boolean;       // default false
+  openStayEnabled: boolean;      // default false
+  earlyCheckoutPolicy: "charge_as_booked" | "refund_by_policy";
+  lateCheckoutFeeBands: LateCheckoutFeeBand[];
+  lateCheckoutManagerThresholdPaise: number;
+  steps: ReminderStepConfig[];
+  quietHoursStart: string; // default "21:30"
+  quietHoursEnd: string;   // default "06:30"
+  overdueGraceMinutes: number; // default 15
+  staffAlertEveningTime: string; // default "17:00"
+  staffAlertMorningTime: string; // default "06:30"
+  housekeepingAdvanceHours: number; // default 2
+  overdueEscalationMinutes: number; // default 60
+  guestRequestLinkEnabled: boolean; // default true
+}
+
+export interface StayChangeDTO {
+  id: string;
+  stayId: string;
+  changedBy: string;
+  changedByName?: string;
+  changeType: "extension" | "early_checkout" | "late_checkout" | "date_correction";
+  oldCheckInAt?: string;
+  newCheckInAt?: string;
+  oldCheckOutAt: string;
+  newCheckOutAt: string;
+  nightsDelta: number;
+  feePaise: number;
+  taxPaise: number;
+  reason: string;
+  managerOverride: boolean;
+  createdAt: string;
+}
+
+export interface CheckoutReminderDTO {
+  id: string;
+  stayId: string;
+  step: 1 | 2 | 3 | 4;
+  channel: "whatsapp" | "email";
+  dueAt: string;
+  sentAt?: string;
+  status: "queued" | "sent" | "skipped" | "failed";
+  skipReason?: "quiet_hours" | "do_not_message" | "no_contact" | "already_checked_out";
+  errorSummary?: string;
+  messageId?: string;
+  leadGuestName?: string;
+  roomNumber?: string;
+  createdAt: string;
+}
+
+export interface ExtensionRequestDTO {
+  id: string;
+  stayId: string;
+  roomNumber: string;
+  guestName: string;
+  token: string;
+  requestType: "extension" | "late_checkout";
+  currentCheckOutDate: string;
+  currentCheckOutTime: string;
+  requestedCheckOutDate?: string;
+  requestedCheckOutTime?: string;
+  guestNotes?: string;
+  status: "pending" | "approved" | "declined" | "expired";
+  decidedBy?: string;
+  decidedByName?: string;
+  decisionReason?: string;
+  extraFeePaise?: number;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface RoomAvailabilityCheckResult {
+  available: boolean;
+  conflicts: {
+    type: "reservation" | "block" | "stay";
+    id: string;
+    description: string;
+    startDate: string;
+    endDate: string;
+  }[];
+  maxAvailableCheckOutDate?: string;
+}
+
+export interface ExtendStayPayload {
+  newCheckOutDate: string;
+  reason?: string;
+  allowRoomChange?: boolean;
+}
+
+export interface LateCheckoutPayload {
+  newCheckOutTime: string; // "14:00"
+  reason: string;
+  customFeePaise?: number;
+  managerApproved?: boolean;
+}
+
+export * from "./printing/template-a4.js";
+
+export interface EarlyCheckoutPayload {
+  reason: string;
+  overridePolicy?: "charge_as_booked" | "refund_by_policy";
+  managerOverrideReason?: string;
+}
+
+export type StayType = "overnight" | "hourly";
+export type BillingUnit = "night" | "hour";
+export type PriceMode = "rate_plan" | "manual";
+
+export interface HourlySuggestedPrice {
+  hours: number;
+  pricePaise: number;
+}
+
+export interface HourlyStaySettingsDTO {
+  enabled: boolean;
+  quickDurationsHours: number[];
+  minHours: number;
+  maxHours: number;
+  allowMinutes: boolean;
+  suggestedPrices: HourlySuggestedPrice[];
+  minPricePaise: number;
+  maxPricePaise: number;
+  freeStayRequiresManager: boolean;
+  cleaningBufferMinutes: number;
+  overtimeGraceMinutes: number;
+  overtimeHintPerHourPaise: number;
+  autoConvertOvertimeBlock: boolean;
+  earlyCheckoutPolicy: "no_refund" | "pro_rata_manager";
+  staffReminderBeforeMinutes: number;
+  staffEscalateOverdueMinutes: number;
+  guestReminderEnabled: boolean;
+  guestReminderBeforeMinutes: number;
+  guestReminderTemplateEn: string;
+  guestReminderTemplateHi: string;
+  taxCategoryId: string;
+  sacCode: string; // TODO: CONFIRM WITH CA
+  complianceNote: string; // TODO: CONFIRM WITH LAWYER
+}
+
+export interface StayPriceHistoryDTO {
+  id: string;
+  stayId: string;
+  oldAmountPaise: number;
+  newAmountPaise: number;
+  changedBy: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface HourlyExtensionDTO {
+  id: string;
+  stayId: string;
+  extraHours: number;
+  extraMinutes: number;
+  pricePaise: number;
+  gstMode: "inclusive" | "exclusive";
+  previousCheckOutAt: string;
+  newCheckOutAt: string;
+  createdBy: string;
+  reason?: string | null;
+  createdAt: string;
+}
+
+export interface HourlyStayReportDTO {
+  fromDate: string;
+  toDate: string;
+  totalHourlyStays: number;
+  totalHoursSold: number;
+  totalRevenuePaise: number;
+  averagePricePerHourPaise: number;
+  extensionsCount: number;
+  overdueCount: number;
+  conversionsToOvernightCount: number;
+  byDay: {
+    date: string;
+    stays: number;
+    hoursSold: number;
+    revenuePaise: number;
+  }[];
+  byRoom: {
+    roomNumber: string;
+    stays: number;
+    hoursSold: number;
+    revenuePaise: number;
+  }[];
+  reconciledInvoiceTotalPaise: number;
+  reconciledPaymentTotalPaise: number;
+}
+
+// Smart Job Routing (Busy / Free) Types
+export type StaffAvailabilityStatus = "OFF_DUTY" | "AVAILABLE" | "BUSY" | "ON_BREAK";
+export type StaffRejectReason = "out_of_stock" | "with_another_guest" | "other";
+
+export type RoutingJobType =
+  | "guest_order_waiter"
+  | "kitchen_ticket"
+  | "ready_for_pickup"
+  | "housekeeping_clean"
+  | "housekeeping_delivery"
+  | "housekeeping_service"
+  | "manager_approval"
+  | "manager_alert"
+  | "emergency";
+
+export type WorkQueuePriority = "emergency" | "priority" | "high" | "normal";
+export type WorkQueueStatus = "queued" | "offered" | "assigned" | "completed" | "cancelled";
+export type JobOfferStatus = "offered" | "accepted" | "rejected" | "expired" | "cancelled";
+export type JobAssignmentStatus = "active" | "finished" | "reassigned" | "released";
+
+export interface RoutingSettingsDTO {
+  managerHasReceptionPermissions: boolean;
+  capacities: {
+    waiter: number;
+    cook: number;
+    housekeeping: number;
+  };
+  weights: {
+    waiterInKitchen: number;
+    waiterCarrying: number;
+    cookTicket: number;
+    housekeepingCleaning: number;
+    housekeepingDelivery: number;
+  };
+  offerTimeoutsSec: {
+    waiter: number;
+    cook: number;
+    housekeeping: number;
+    manager: number;
+    pickupOwner: number;
+  };
+  queueAlertManagerSec: number;
+  queueEscalateOwnerSec: number;
+  voiceCallFallbackSec: number;
+  heartbeatStaleMinutes: number;
+  breakAutoReleaseMinutes: number;
+  housekeepingPriorityArrivalMinutes: number;
+  ringAllIfAllBusyEnabled: boolean;
+  ringAllAfterSec: number;
+  ownerQuietHours: {
+    enabled: boolean;
+    start: string; // HH:mm
+    end: string;   // HH:mm
+  };
+  ownerAlwaysNotify: boolean;
+}
+
+export const DEFAULT_ROUTING_SETTINGS: RoutingSettingsDTO = {
+  managerHasReceptionPermissions: true,
+  capacities: {
+    waiter: 3,
+    cook: 4,
+    housekeeping: 1
+  },
+  weights: {
+    waiterInKitchen: 0.3,
+    waiterCarrying: 1.0,
+    cookTicket: 1.0,
+    housekeepingCleaning: 1.0,
+    housekeepingDelivery: 0.3
+  },
+  offerTimeoutsSec: {
+    waiter: 30,
+    cook: 20,
+    housekeeping: 30,
+    manager: 60,
+    pickupOwner: 20
+  },
+  queueAlertManagerSec: 60,
+  queueEscalateOwnerSec: 180,
+  voiceCallFallbackSec: 180,
+  heartbeatStaleMinutes: 20,
+  breakAutoReleaseMinutes: 15,
+  housekeepingPriorityArrivalMinutes: 60,
+  ringAllIfAllBusyEnabled: false,
+  ringAllAfterSec: 60,
+  ownerQuietHours: {
+    enabled: true,
+    start: "23:00",
+    end: "07:00"
+  },
+  ownerAlwaysNotify: false
+};
+
+export interface StaffStatusDTO {
+  userId: string;
+  onDuty: boolean;
+  status: StaffAvailabilityStatus;
+  manualFlag: boolean;
+  since: string;
+  setBy: string;
+  setByName?: string | null;
+  breakExpiresAt?: string | null;
+  lastHeartbeatAt?: string | null;
+  androidReady: boolean;
+  readinessIssues: string[];
+  unreachable: boolean;
+  lastJobFinishedAt?: string | null;
+  lastAssignedAt?: string | null;
+}
+
+export interface StaffLoadDTO {
+  userId: string;
+  role: RoleName;
+  currentLoad: number;
+  capacity: number;
+  isCarryingOrder: boolean;
+  activeJobCount: number;
+  updatedAt: string;
+}
+
+export interface JobOfferDTO {
+  id: string;
+  jobId: string;
+  step: number;
+  userId: string;
+  userName?: string;
+  alarmId: string;
+  status: JobOfferStatus;
+  reason?: string | null;
+  offeredAt: string;
+  expiresAt: string;
+  respondedAt?: string | null;
+}
+
+export interface JobAssignmentDTO {
+  id: string;
+  jobId: string;
+  jobType: RoutingJobType;
+  subjectType: string;
+  subjectId: string;
+  userId: string;
+  userName?: string;
+  weight: number;
+  status: JobAssignmentStatus;
+  acceptedAt: string;
+  finishedAt?: string | null;
+  reassignedReason?: string | null;
+  title?: string;
+  roomNumber?: string;
+  tableNumber?: string;
+}
+
+export interface WorkQueueItemDTO {
+  id: string;
+  jobType: RoutingJobType;
+  targetRole: RoleName;
+  subjectType: string;
+  subjectId: string;
+  weight: number;
+  priority: WorkQueuePriority;
+  priorityRank: number;
+  preferredUserId?: string | null;
+  status: WorkQueueStatus;
+  escalationLevel: number;
+  currentStep: number;
+  metadata?: Record<string, any>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TeamBoardMemberDTO {
+  userId: string;
+  fullName: string;
+  role: RoleName;
+  status: StaffAvailabilityStatus;
+  onDuty: boolean;
+  manualFlag: boolean;
+  since: string;
+  setBy: string;
+  setByName?: string | null;
+  breakExpiresAt?: string | null;
+  unreachable: boolean;
+  androidReady: boolean;
+  readinessIssues: string[];
+  lastHeartbeatAt?: string | null;
+  currentLoad: number;
+  capacity: number;
+  isCarryingOrder: boolean;
+  activeJobs: JobAssignmentDTO[];
+  jobsDoneToday: number;
+  avgAcceptSeconds: number | null;
+  rejectsToday: number;
+  repeatedRejectsWarning: boolean;
+}
+
+export interface TeamBoardResponseDTO {
+  members: TeamBoardMemberDTO[];
+  queue: WorkQueueItemDTO[];
+  activeOffers: JobOfferDTO[];
+  settings: RoutingSettingsDTO;
+  serverTime: string;
+}
+
+
+
+
+

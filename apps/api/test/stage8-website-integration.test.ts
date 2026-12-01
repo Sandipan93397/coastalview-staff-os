@@ -62,8 +62,8 @@ describe("Stage 8: Website Integration Tests (HMAC, Idempotency, Concurrency Exc
     const deluxe = res.body.roomTypes.find((r: any) => r.id === "rt_deluxe");
     expect(deluxe).toBeDefined();
     expect(deluxe.baseRatePaisePerNight).toBe(250000);
-    expect(deluxe.gstPercent).toBe(12); // Under CA GST slabs (> ₹1000 and <= ₹7500 = 12%)
-    expect(deluxe.totalWithGstPaise).toBe(250000 * 2 + Math.round((250000 * 2 * 12) / 100));
+    expect(deluxe.gstPercent).toBe(5); // Dynamic 5% GST slab (tariff <= ₹7,500/night)
+    expect(deluxe.totalWithGstPaise).toBe(250000 * 2 + Math.round((250000 * 2 * 5) / 100));
     expect(deluxe.availableRoomsCount).toBeGreaterThan(0);
   });
 

@@ -239,9 +239,25 @@ export const POSModal: React.FC<POSModalProps> = ({
                   }`}
                 >
                   <div>
-                    <span className="text-[10px] bg-[#1f7a4d] text-white px-1.5 py-0.2 rounded font-semibold inline-block mb-1">
-                      {item.categoryName}
-                    </span>
+                    <div className="flex items-center gap-1 mb-1 flex-wrap">
+                      <span className="text-[10px] bg-[#1f7a4d] text-white px-1.5 py-0.2 rounded font-semibold inline-block">
+                        {item.categoryName}
+                      </span>
+                      {item.diet === "V" && (
+                        <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300">V</span>
+                      )}
+                      {item.diet === "E" && (
+                        <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300">E</span>
+                      )}
+                      {item.diet === "N" && (
+                        <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-300">N</span>
+                      )}
+                      {item.isSoldOut && (
+                        <span className="text-[9px] bg-rose-600 text-white font-bold px-1.5 py-0.2 rounded">
+                          Back soon
+                        </span>
+                      )}
+                    </div>
                     <b className="text-xs block text-[#1b2a22] line-clamp-2">{item.name}</b>
                   </div>
                   <div className="flex justify-between items-center mt-2">

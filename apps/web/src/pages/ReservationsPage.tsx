@@ -1,0 +1,982 @@
+import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
+import { Card } from "../components/ui/Card";
+import { Button } from "../components/ui/Button";
+import { Dialog } from "../components/ui/Dialog";
+import { formatPaiseToINR } from "@coastal-view/shared";
+import {
+  Calendar,
+  List,
+  Search,
+  Plus,
+  Edit2,
+  CalendarDays,
+  DoorOpen,
+  XCircle,
+  Phone,
+  CheckCircle2
+} from "lucide-react";
+
+interface ReservationItem {
+  id: string;
+  guestId: string;
+  guestName: string;
+  guestMobile: string;
+  guestEmail: string;
+  status: string;
+  source: string;
+  bookingReference: string | null;
+  createdAt: string;
+  checkInDate?: string;
+  checkOutDate?: string;
+  assignedRoomNumber?: string;
+  roomTypeId?: string;
+  cancelReason?: string | null;
+  cancellationFeePaise?: number;
+  rooms: {
+    id: string;
+    roomId: string;
+    roomNumber: string;
+    roomTypeId?: string;
+    checkInDate: string;
+    checkOutDate: string;
+    ratePerNightPaise: number;
+    status: string;
+  }[];
+}
+
+interface CalendarRoomData {
+  id: string;
+  roomNumber: string;
+  floor: number;
+  roomTypeId: string;
+  status: string;
+  dayStatuses: Record<string, {
+    status: "available" | "occupied" | "reserved" | "blocked";
+    guestName?: string;
+    reservationId?: string;
+    stayId?: string;
+  }>;
+}
+
+export const ReservationsPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
+  const [loading, setLoading] = useState(false);
+  void loading;
+  const [reservations, setReservations] = useState<ReservationItem[]>([]);
+  const [calendarRooms, setCalendarRooms] = useState<CalendarRoomData[]>([]);
+  const [calendarDates, setCalendarDates] = useState<string[]>([]);
+
+  // Filters
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [roomTypeFilter, setRoomTypeFilter] = useState("all");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [hideTestData, setHideTestData] = useState(true);
+
+  // Modals
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [editModalRes, setEditModalRes] = useState<ReservationItem | null>(null);
+  const [extendModalRes, setExtendModalRes] = useState<ReservationItem | null>(null);
+  const [changeRoomModalRes, setChangeRoomModalRes] = useState<ReservationItem | null>(null);
+  const [cancelModalRes, setCancelModalRes] = useState<ReservationItem | null>(null);
+
+  // Form states
+  const [availableRoomsList, setAvailableRoomsList] = useState<any[]>([]);
+  const [createForm, setCreateForm] = useState({
+    guestName: "",
+    mobile: "",
+    email: "",
+    roomId: "",
+    checkInDate: new Date().toISOString().split("T")[0],
+    checkOutDate: new Date(Date.now() + 86400000).toISOString().split("T")[0],
+    advancePaidPaise: 0,
+    paymentMode: "Cash"
+  });
+  const [editForm, setEditForm] = useState({ guestName: "", mobile: "", email: "", notes: "" });
+  const [extendDate, setExtendDate] = useState("");
+  const [targetRoomId, setTargetRoomId] = useState("");
+  const [changeRoomReason, setChangeRoomReason] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+
+  const fetchReservations = async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (search) params.set("search", search);
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (roomTypeFilter !== "all") params.set("roomTypeId", roomTypeFilter);
+      if (startDate) params.set("startDate", startDate);
+      if (endDate) params.set("endDate", endDate);
+
+      const res = await fetch(`/api/v1/reservations?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        setReservations(data.reservations || []);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchCalendar = async () => {
+    try {
+      const res = await fetch("/api/v1/reservations/calendar");
+      if (res.ok) {
+        const data = await res.json();
+        setCalendarDates(data.dates || []);
+        setCalendarRooms(data.rooms || []);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const fetchAvailableRooms = async (inDate: string, outDate: string) => {
+    try {
+      const res = await fetch("/api/v1/reservations/search-availability", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ checkInDate: inDate, checkOutDate: outDate })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setAvailableRoomsList(data.availableRooms || []);
+        if (data.availableRooms && data.availableRooms.length > 0 && !createForm.roomId) {
+          setCreateForm(prev => ({ ...prev, roomId: data.availableRooms[0].id }));
+        }
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    fetchReservations();
+    fetchCalendar();
+  }, [search, statusFilter, roomTypeFilter, startDate, endDate]);
+
+  useEffect(() => {
+    if (createModalOpen) {
+      fetchAvailableRooms(createForm.checkInDate, createForm.checkOutDate);
+    }
+  }, [createModalOpen, createForm.checkInDate, createForm.checkOutDate]);
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    try {
+      const res = await fetch("/api/v1/reservations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(createForm)
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setCreateModalOpen(false);
+        setActionSuccess("Reservation created successfully!");
+        setTimeout(() => setActionSuccess(null), 3000);
+        fetchReservations();
+        fetchCalendar();
+      } else {
+        setActionError(data.error || "Failed to create reservation");
+      }
+    } catch (err: any) {
+      setActionError(err.message || "Failed to create reservation");
+    }
+  };
+
+  const handleEditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editModalRes) return;
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/v1/reservations/${editModalRes.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editForm)
+      });
+      if (res.ok) {
+        setEditModalRes(null);
+        setActionSuccess("Reservation updated successfully!");
+        setTimeout(() => setActionSuccess(null), 3000);
+        fetchReservations();
+      } else {
+        const data = await res.json();
+        setActionError(data.error || "Failed to update reservation");
+      }
+    } catch (err: any) {
+      setActionError(err.message || "Failed to update reservation");
+    }
+  };
+
+  const handleExtendSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!extendModalRes || !extendDate) return;
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/v1/reservations/${extendModalRes.id}/extend`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newCheckOutDate: extendDate })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setExtendModalRes(null);
+        setActionSuccess(`Reservation extended to ${extendDate}! Additional charge: ${formatPaiseToINR(data.additionalPaise || 0)}`);
+        setTimeout(() => setActionSuccess(null), 4000);
+        fetchReservations();
+        fetchCalendar();
+      } else {
+        setActionError(data.error || "Failed to extend reservation");
+      }
+    } catch (err: any) {
+      setActionError(err.message || "Failed to extend reservation");
+    }
+  };
+
+  const handleChangeRoomSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!changeRoomModalRes || !targetRoomId) return;
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/v1/reservations/${changeRoomModalRes.id}/change-room`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newRoomId: targetRoomId, reason: changeRoomReason })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setChangeRoomModalRes(null);
+        setActionSuccess(`Reassigned to room ${data.newRoomNumber}!`);
+        setTimeout(() => setActionSuccess(null), 3000);
+        fetchReservations();
+        fetchCalendar();
+      } else {
+        setActionError(data.error || "Failed to change room");
+      }
+    } catch (err: any) {
+      setActionError(err.message || "Failed to change room");
+    }
+  };
+
+  const handleCancelSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelModalRes || !cancelReason.trim()) return;
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/v1/reservations/${cancelModalRes.id}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: cancelReason })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setCancelModalRes(null);
+        setActionSuccess(`Reservation cancelled. Fee applied: ${formatPaiseToINR(data.cancellationFeePaise || 0)}`);
+        setTimeout(() => setActionSuccess(null), 4000);
+        fetchReservations();
+        fetchCalendar();
+      } else {
+        setActionError(data.error || "Failed to cancel reservation");
+      }
+    } catch (err: any) {
+      setActionError(err.message || "Failed to cancel reservation");
+    }
+  };
+
+  const handleDirectCheckin = (resItem: ReservationItem) => {
+    const firstRoom = resItem.rooms?.[0];
+    navigate("/checkin", {
+      state: {
+        reservation: {
+          id: resItem.id,
+          guestName: resItem.guestName,
+          mobile: resItem.guestMobile,
+          checkInDate: firstRoom?.checkInDate,
+          checkOutDate: firstRoom?.checkOutDate,
+          roomTypeId: firstRoom?.roomTypeId || "rt_deluxe",
+          assignedRoomId: firstRoom?.roomId,
+          assignedRoomNumber: firstRoom?.roomNumber,
+          advancePaise: (resItem as any).advancePaidPaise || 0
+        }
+      }
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Banner */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-5 rounded-2xl border border-gray-200 shadow-xs">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-black text-gray-900 tracking-tight">📅 Reservations</h1>
+            <span className="bg-blue-100 text-blue-800 text-xs font-bold px-2.5 py-0.5 rounded-full">
+              {reservations.length} Bookings
+            </span>
+          </div>
+          <p className="text-xs text-gray-500 mt-1">
+            Mandarmani Property Inventory (16 Rooms across 2 Floors) · Direct Reception & Automated Online Inflow
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 w-full sm:w-auto">
+          {/* View mode toggle */}
+          <div className="flex bg-gray-100 p-1 rounded-xl border border-gray-200 text-xs font-bold">
+            <button
+              onClick={() => setViewMode("list")}
+              className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all ${
+                viewMode === "list" ? "bg-white text-gray-900 shadow-xs" : "text-gray-500 hover:text-gray-900"
+              }`}
+            >
+              <List className="w-3.5 h-3.5" /> List View
+            </button>
+            <button
+              onClick={() => setViewMode("calendar")}
+              className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all ${
+                viewMode === "calendar" ? "bg-white text-gray-900 shadow-xs" : "text-gray-500 hover:text-gray-900"
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5" /> Calendar View
+            </button>
+          </div>
+
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => {
+              setCreateForm({
+                guestName: "",
+                mobile: "",
+                email: "",
+                roomId: "",
+                checkInDate: new Date().toISOString().split("T")[0],
+                checkOutDate: new Date(Date.now() + 86400000).toISOString().split("T")[0],
+                advancePaidPaise: 0,
+                paymentMode: "Cash"
+              });
+              setCreateModalOpen(true);
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" /> New Booking
+          </Button>
+        </div>
+      </div>
+
+      {/* Success / Error Alerts */}
+      {actionSuccess && (
+        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-xl text-xs font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          {actionSuccess}
+        </div>
+      )}
+      {actionError && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-xl text-xs font-semibold flex items-center gap-2">
+          <XCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+          {actionError}
+        </div>
+      )}
+
+      {/* Filter Toolbar */}
+      <Card className="p-4 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          {/* Search */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search guest, mobile, room..."
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none"
+            />
+          </div>
+
+          {/* Status Filter */}
+          <select
+            value={statusFilter}
+            onChange={e => setStatusFilter(e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-medium bg-white"
+          >
+            <option value="all">All Statuses</option>
+            <option value="confirmed">Confirmed</option>
+            <option value="checked_in">Checked In</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+
+          {/* Room Type Filter */}
+          <select
+            value={roomTypeFilter}
+            onChange={e => setRoomTypeFilter(e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-medium bg-white"
+          >
+            <option value="all">All Room Types</option>
+            <option value="rt_sea_view">Sea View Room</option>
+            <option value="rt_deluxe">Deluxe Room</option>
+            <option value="rt_driver">Driver Room</option>
+          </select>
+
+          {/* Date from */}
+          <input
+            type="date"
+            value={startDate}
+            onChange={e => setStartDate(e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none bg-white"
+            title="Check-in from date"
+          />
+
+          {/* Date to */}
+          <input
+            type="date"
+            value={endDate}
+            onChange={e => setEndDate(e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none bg-white"
+            title="Check-in to date"
+          />
+        </div>
+        <div className="mt-2 flex items-center justify-end">
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hideTestData}
+              onChange={e => setHideTestData(e.target.checked)}
+            />
+            Hide test data
+          </label>
+        </div>
+      </Card>
+
+      {/* Main View: List or Calendar */}
+      {viewMode === "list" ? (
+        <div className="space-y-3">
+          {reservations.length === 0 ? (
+            <Card className="p-12 text-center text-gray-500">
+              <Calendar className="w-12 h-12 text-gray-300 mx-auto mb-3" />
+              <b className="text-base text-gray-800 block">No reservations found</b>
+              <p className="text-xs text-gray-500 mt-1">Try adjusting your search criteria or create a new booking.</p>
+              <div className="mt-2 flex items-center justify-end">
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hideTestData}
+              onChange={e => setHideTestData(e.target.checked)}
+            />
+            Hide test data
+          </label>
+        </div>
+      </Card>
+          ) : (
+            reservations
+              .filter(res => !hideTestData || !(res as any).isTest)
+              .map(res => {
+              const firstRoom = res.rooms?.[0];
+              const isConfirmed = res.status === "confirmed";
+              const isCheckedIn = res.status === "checked_in";
+
+              return (
+                <Card key={res.id} className="p-4 transition-all hover:border-blue-300 shadow-xs">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    {/* Guest & Room Details */}
+                    <div className="space-y-1.5 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wider ${
+                          isConfirmed ? "bg-blue-100 text-blue-800" :
+                          isCheckedIn ? "bg-emerald-100 text-emerald-800" :
+                          "bg-rose-100 text-rose-800"
+                        }`}>
+                          {res.status}
+                        </span>
+                        {res.bookingReference && (
+                          <span className="font-mono text-xs font-bold text-gray-700 bg-gray-100 px-2 py-0.5 rounded">
+                            {res.bookingReference}
+                          </span>
+                        )}
+                        <span className="text-xs text-gray-400 font-mono">ID: {res.id.slice(-8)}</span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <b className="text-base text-gray-900 font-bold">{res.guestName}</b>
+                        <span className="text-xs text-gray-500 flex items-center gap-1">
+                          <Phone className="w-3 h-3" /> {res.guestMobile}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-gray-600 flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <span>
+                          Room: <strong className="text-blue-900">{firstRoom?.roomNumber || "Unassigned"}</strong>
+                        </span>
+                        <span>
+                          Stay: <strong>{firstRoom?.checkInDate}</strong> to <strong>{firstRoom?.checkOutDate}</strong>
+                        </span>
+                        {firstRoom?.ratePerNightPaise && (
+                          <span>Rate: <strong>{formatPaiseToINR(firstRoom.ratePerNightPaise)}/night</strong></span>
+                        )}
+                        {(res as any).advancePaidPaise > 0 && (
+                          <span className="text-emerald-700 font-semibold">
+                            Advance: {formatPaiseToINR((res as any).advancePaidPaise)}
+                          </span>
+                        )}
+                      </div>
+
+                      {res.cancelReason && (
+                        <div className="text-xs text-rose-600 italic">
+                          Cancellation note: {res.cancelReason} · Fee: {formatPaiseToINR(res.cancellationFeePaise || 0)}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Operational Action Buttons */}
+                    <div className="flex flex-wrap items-center gap-2 justify-end">
+                      {isConfirmed && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => handleDirectCheckin(res)}
+                          className="bg-emerald-700 hover:bg-emerald-800 text-white flex items-center gap-1 font-bold text-xs"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Check In
+                        </Button>
+                      )}
+
+                      {isConfirmed && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="muted"
+                            onClick={() => {
+                              setExtendDate(firstRoom?.checkOutDate || "");
+                              setExtendModalRes(res);
+                            }}
+                            className="text-xs flex items-center gap-1"
+                            title="Extend check-out date"
+                          >
+                            <CalendarDays className="w-3.5 h-3.5" /> Extend
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant="muted"
+                            onClick={() => {
+                              if (firstRoom) {
+                                fetchAvailableRooms(firstRoom.checkInDate, firstRoom.checkOutDate);
+                              }
+                              setTargetRoomId("");
+                              setChangeRoomReason("");
+                              setChangeRoomModalRes(res);
+                            }}
+                            className="text-xs flex items-center gap-1"
+                            title="Reassign to another room"
+                          >
+                            <DoorOpen className="w-3.5 h-3.5" /> Move Room
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant="muted"
+                            onClick={() => {
+                              setEditForm({
+                                guestName: res.guestName,
+                                mobile: res.guestMobile,
+                                email: res.guestEmail || "",
+                                notes: (res as any).notes || ""
+                              });
+                              setEditModalRes(res);
+                            }}
+                            className="text-xs flex items-center gap-1"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" /> Edit
+                          </Button>
+
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => {
+                              setCancelReason("");
+                              setCancelModalRes(res);
+                            }}
+                            className="text-xs flex items-center gap-1"
+                          >
+                            <XCircle className="w-3.5 h-3.5" /> Cancel
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-center justify-end">
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hideTestData}
+              onChange={e => setHideTestData(e.target.checked)}
+            />
+            Hide test data
+          </label>
+        </div>
+      </Card>
+              );
+            })
+          )}
+        </div>
+      ) : (
+        /* Calendar / Room Timeline Matrix */
+        <Card className="p-4 overflow-x-auto">
+          <div className="min-w-[800px]">
+            <div className="flex items-center justify-between mb-4">
+              <b className="text-sm font-bold text-gray-900">Room Timeline & Availability Matrix</b>
+              <div className="flex items-center gap-4 text-xs font-semibold">
+                <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-emerald-500 rounded-sm"></span> Available</span>
+                <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-blue-500 rounded-sm"></span> Reserved</span>
+                <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-indigo-600 rounded-sm"></span> Occupied (Stay)</span>
+                <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-gray-400 rounded-sm"></span> Blocked</span>
+              </div>
+            </div>
+
+            <table className="w-full text-xs border border-gray-200">
+              <thead>
+                <tr className="bg-gray-100">
+                  <th className="p-2 border border-gray-200 text-left w-24 sticky left-0 bg-gray-100 z-10">Room</th>
+                  {calendarDates.slice(0, 14).map(d => (
+                    <th key={d} className="p-2 border border-gray-200 text-center text-[10px] font-mono">
+                      {d.slice(5)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {calendarRooms.map(rm => (
+                  <tr key={rm.id} className="hover:bg-gray-50">
+                    <td className="p-2 border border-gray-200 font-bold sticky left-0 bg-white z-10">
+                      Room {rm.roomNumber}
+                      <span className="block text-[9px] text-gray-400 font-normal">Fl. {rm.floor}</span>
+                    </td>
+                    {calendarDates.slice(0, 14).map(d => {
+                      const st = rm.dayStatuses?.[d];
+                      const status = st?.status || "available";
+                      let bgClass = "bg-emerald-50 hover:bg-emerald-100 text-emerald-800";
+                      if (status === "reserved") bgClass = "bg-blue-100 text-blue-900 font-bold";
+                      else if (status === "occupied") bgClass = "bg-indigo-600 text-white font-bold";
+                      else if (status === "blocked") bgClass = "bg-gray-300 text-gray-700";
+
+                      return (
+                        <td
+                          key={d}
+                          title={`${rm.roomNumber} on ${d}: ${status}${st?.guestName ? ` (${st.guestName})` : ""}`}
+                          className={`p-1.5 border border-gray-200 text-center text-[10px] transition-colors ${bgClass}`}
+                        >
+                          {status === "reserved" ? "Res" : status === "occupied" ? "Occ" : "—"}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="mt-2 flex items-center justify-end">
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={hideTestData}
+              onChange={e => setHideTestData(e.target.checked)}
+            />
+            Hide test data
+          </label>
+        </div>
+      </Card>
+      )}
+
+      {/* CREATE DIRECT RESERVATION MODAL */}
+      <Dialog
+        isOpen={createModalOpen}
+        onClose={() => setCreateModalOpen(false)}
+        title="📅 New Direct Reservation"
+      >
+        <form onSubmit={handleCreateSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Guest Full Name *</label>
+              <input
+                type="text"
+                required
+                value={createForm.guestName}
+                onChange={e => setCreateForm({ ...createForm, guestName: e.target.value })}
+                className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+                placeholder="e.g. Suman Chatterjee"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Mobile Number *</label>
+              <input
+                type="tel"
+                required
+                value={createForm.mobile}
+                onChange={e => setCreateForm({ ...createForm, mobile: e.target.value })}
+                className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+                placeholder="10-digit mobile"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Check-In Date *</label>
+              <input
+                type="date"
+                required
+                value={createForm.checkInDate}
+                onChange={e => setCreateForm({ ...createForm, checkInDate: e.target.value })}
+                className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Check-Out Date *</label>
+              <input
+                type="date"
+                required
+                value={createForm.checkOutDate}
+                onChange={e => setCreateForm({ ...createForm, checkOutDate: e.target.value })}
+                className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Assign Room *</label>
+            <select
+              required
+              value={createForm.roomId}
+              onChange={e => setCreateForm({ ...createForm, roomId: e.target.value })}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl bg-white"
+            >
+              {availableRoomsList.length === 0 ? (
+                <option value="">No available rooms for these dates</option>
+              ) : (
+                availableRoomsList.map(r => (
+                  <option key={r.id} value={r.id}>
+                    Room {r.roomNumber} ({r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe"})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Advance Payment (₹)</label>
+              <input
+                type="number"
+                min="0"
+                value={createForm.advancePaidPaise / 100}
+                onChange={e => setCreateForm({ ...createForm, advancePaidPaise: Math.round(Number(e.target.value) * 100) })}
+                className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+                placeholder="0"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Payment Mode</label>
+              <select
+                value={createForm.paymentMode}
+                onChange={e => setCreateForm({ ...createForm, paymentMode: e.target.value })}
+                className="w-full p-2.5 text-xs border border-gray-300 rounded-xl bg-white"
+              >
+                <option value="Cash">Cash</option>
+                <option value="UPI">UPI</option>
+                <option value="Card">Card</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <Button type="button" variant="muted" onClick={() => setCreateModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Confirm Reservation
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* EXTEND STAY MODAL */}
+      <Dialog
+        isOpen={Boolean(extendModalRes)}
+        onClose={() => setExtendModalRes(null)}
+        title="📅 Extend Stay Dates"
+      >
+        <form onSubmit={handleExtendSubmit} className="space-y-4">
+          <p className="text-xs text-gray-600">
+            Extend booking for <strong>{extendModalRes?.guestName}</strong> in room <strong>{extendModalRes?.assignedRoomNumber}</strong>.
+          </p>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">New Check-Out Date *</label>
+            <input
+              type="date"
+              required
+              min={extendModalRes?.checkOutDate}
+              value={extendDate}
+              onChange={e => setExtendDate(e.target.value)}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <Button type="button" variant="muted" onClick={() => setExtendModalRes(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Extend Stay
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* CHANGE ROOM MODAL */}
+      <Dialog
+        isOpen={Boolean(changeRoomModalRes)}
+        onClose={() => setChangeRoomModalRes(null)}
+        title="🚪 Change Assigned Room"
+      >
+        <form onSubmit={handleChangeRoomSubmit} className="space-y-4">
+          <p className="text-xs text-gray-600">
+            Move <strong>{changeRoomModalRes?.guestName}</strong> from room <strong>{changeRoomModalRes?.assignedRoomNumber}</strong> to an available room for stay span.
+          </p>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Select Target Room *</label>
+            <select
+              required
+              value={targetRoomId}
+              onChange={e => setTargetRoomId(e.target.value)}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl bg-white"
+            >
+              <option value="">-- Choose available room --</option>
+              {availableRoomsList.filter(r => r.id !== changeRoomModalRes?.rooms?.[0]?.roomId).map(r => (
+                <option key={r.id} value={r.id}>
+                  Room {r.roomNumber} ({r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe"})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Reason for Reassignment</label>
+            <input
+              type="text"
+              value={changeRoomReason}
+              onChange={e => setChangeRoomReason(e.target.value)}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+              placeholder="e.g. Guest requested sea view, AC repair"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <Button type="button" variant="muted" onClick={() => setChangeRoomModalRes(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Confirm Move
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* CANCEL MODAL */}
+      <Dialog
+        isOpen={Boolean(cancelModalRes)}
+        onClose={() => setCancelModalRes(null)}
+        title="❌ Cancel Reservation"
+      >
+        <form onSubmit={handleCancelSubmit} className="space-y-4">
+          <p className="text-xs text-gray-600">
+            Are you sure you want to cancel the reservation for <strong>{cancelModalRes?.guestName}</strong>?
+            The assigned room will be immediately released back to available inventory.
+          </p>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Cancellation Reason *</label>
+            <textarea
+              required
+              value={cancelReason}
+              onChange={e => setCancelReason(e.target.value)}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+              placeholder="e.g. Guest travel plan cancelled, emergency"
+              rows={3}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <Button type="button" variant="muted" onClick={() => setCancelModalRes(null)}>
+              Back
+            </Button>
+            <Button type="submit" variant="destructive">
+              Confirm Cancellation
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* EDIT MODAL */}
+      <Dialog
+        isOpen={Boolean(editModalRes)}
+        onClose={() => setEditModalRes(null)}
+        title="✏️ Edit Reservation Details"
+      >
+        <form onSubmit={handleEditSubmit} className="space-y-4">
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Guest Name *</label>
+            <input
+              type="text"
+              required
+              value={editForm.guestName}
+              onChange={e => setEditForm({ ...editForm, guestName: e.target.value })}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Mobile *</label>
+            <input
+              type="tel"
+              required
+              value={editForm.mobile}
+              onChange={e => setEditForm({ ...editForm, mobile: e.target.value })}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Email</label>
+            <input
+              type="email"
+              value={editForm.email}
+              onChange={e => setEditForm({ ...editForm, email: e.target.value })}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Notes</label>
+            <input
+              type="text"
+              value={editForm.notes}
+              onChange={e => setEditForm({ ...editForm, notes: e.target.value })}
+              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+              placeholder="Special requests, arrival notes"
+            />
+          </div>
+          <div className="flex justify-end gap-2.5 pt-2">
+            <Button type="button" variant="muted" onClick={() => setEditModalRes(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary">
+              Save Changes
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+    </div>
+  );
+};

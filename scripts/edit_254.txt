@@ -1,0 +1,142 @@
+      hotelGstin: getVal("gstin", "19BDJPD6308M1Z9"),
+      checkoutTime: getVal("checkout_time", "9:30 A.M."),
+      logoUrl: "/coastal-view-logo.jpg",
+      customerEmail: inv.customer_email || null,
+      emailStatus: (this.getEmailLogsForRelatedId(inv.id).slice(-1)[0]?.status) || (inv.customer_email ? "queued" : "skipped")
+    };
+  }
+
+  insertEmailLog(log: EmailLogRecord): EmailLogRecord {
+    if (!this.data.emailLogs) this.data.emailLogs = [];
+    this.data.emailLogs.push(log);
+    this.save();
+    return log;
+  }
+
+  updateEmailLog(id: string, updates: Partial<EmailLogRecord>): void {
+    if (!this.data.emailLogs) this.data.emailLogs = [];
+    const idx = this.data.emailLogs.findIndex(l => l.id === id);
+    if (idx !== -1) {
+      this.data.emailLogs[idx] = {
+        ...this.data.emailLogs[idx],
+        ...updates
+      };
+      this.save();
+    }
+  }
+
+  getEmailLogsForRelatedId(relatedId: string): EmailLogRecord[] {
+    if (!this.data.emailLogs) return [];
+    return this.data.emailLogs.filter(l => l.related_id === relatedId);
+  }
+
+  getEmailLogById(id: string): EmailLogRecord | undefined {
+    if (!this.data.emailLogs) return undefined;
+    return this.data.emailLogs.find(l => l.id === id);
+  }
+
+  getAllEmailLogs(): EmailLogRecord[] {
+    return this.data.emailLogs || [];
+  }
+
+  resendInvoiceEmail(invoiceId: string, customRecipient?: string, staffUserId?: string): { success: boolean; logId?: string; message?: string } {
+    const invoice = this.findInvoiceById(invoiceId);
+    if (!invoice) throw new Error(`Invoice with ID ${invoiceId} not found`);
+
+    const recipient = (customRecipient || invoice.customer_email || "").trim();
+    if (!recipient) {
+      throw new Error("No recipient email provided and no email on file for this invoice");
+    }
+
+    const valRes = validateAndDetectEmailTypo(recipient);
+    if (!valRes.isValid) {
+      throw new Error(valRes.error || "Invalid recipient email address");
+    }
+
+    const cleanEmail = valRes.cleanedEmail;
+
+    // Audit log
+    this.insertAuditLog({
+      id: "aud_" + crypto.randomUUID(),
+      user_id: staffUserId || null,
+      action: "invoice:email_resent",
+      entity_type: "invoice",
+      entity_id: invoice.id,
+      reason: `Invoice email manually resent to ${maskEmail(cleanEmail)}`,
+      created_at: new Date().toISOString()
+    });
+
+    const emailLogId = "eml_" + crypto.randomUUID();
+    const rendered = renderCheckoutEmail({
+      guest_name: invoice.customer_name,
+      hotel_name: invoice.hotel_name || "Hotel Coastal View Manage by Ani's",
+      check_in: invoice.check_in_date,
+      check_out: invoice.check_out_date,
+      invoice_number: invoice.invoice_number,
+      total: formatPaiseToINR(invoice.total_receipt_paise),
+      website: "https://hotelcoastalview.online",
+      phone: invoice.hotel_phones || "78120 27551, +91 96205 36361",
+      property_address: invoice.hotel_address || "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455"
+    }, "en");
+
+    const logRecord: EmailLogRecord = {
+      id: emailLogId,
+      type: "manual_resend",
+      related_id: invoice.id,
+      recipient: cleanEmail,
+      recipient_masked: maskEmail(cleanEmail),
+      subject: rendered.subject,
+      status: "queued",
+      attempts: 0,
+      queued_at: new Date().toISOString(),
+      created_at: new Date().toISOString()
+    };
+
+    if (!this.data.emailLogs) this.data.emailLogs = [];
+    this.data.emailLogs.push(logRecord);
+    this.save();
+
+    // Async outbox dispatch
+    const safeInvoiceFilename = `Invoice_${invoice.invoice_number.replace(/[/\\?%*:|"<>]/g, '_')}.pdf`;
+    const dispatchJob = async () => {
+      let pdfBuffer: Buffer | null = null;
+      if (invoice.pdf_path && fs.existsSync(invoice.pdf_path)) {
+        pdfBuffer = fs.readFileSync(invoice.pdf_path);
+      } else {
+        const printData = mapInvoiceRecordToPrintData(invoice, { format: "a4", language: "en" });
+        const html = renderInvoiceA4Html(printData);
+        pdfBuffer = await generatePdfFromHtml(html, { format: "A4" });
+        const stored = storeInvoicePdfInVault(invoice.id, pdfBuffer);
+        invoice.pdf_path = stored.filePath;
+        invoice.pdf_hash = stored.sha256Hash;
+      }
+
+      await emailQueueService.enqueue({
+        logId: emailLogId,
+        type: "manual_resend",
+        relatedId: invoice.id,
+        recipient: cleanEmail,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+        replyTo: invoice.hotel_email,
+        attachments: [
+          {
+            filename: safeInvoiceFilename,
+            content: pdfBuffer,
+            contentType: "application/pdf"
+          }
+        ],
+        attempts: 0,
+        maxAttempts: 5
+      });
+    };
+
+    dispatchJob().catch(e => console.error("Manual resend outbox job error:", e));
+
+    return {
+      success: true,
+      logId: emailLogId,
+      message: `Invoice email queued for delivery to ${maskEmail(cleanEmail)}`
+    };
+  }

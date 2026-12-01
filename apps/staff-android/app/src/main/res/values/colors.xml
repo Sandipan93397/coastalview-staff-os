@@ -1,0 +1,10 @@
+<resources>
+    <color name="primary_navy">#14307a</color>
+    <color name="primary_navy_dark">#0c1e4d</color>
+    <color name="sand_bg">#f4f1ea</color>
+    <color name="coral_accent">#d9534f</color>
+    <color name="teal_accent">#0d9488</color>
+    <color name="white">#ffffff</color>
+    <color name="text_dark">#1e293b</color>
+    <color name="text_muted">#64748b</color>
+</resources>

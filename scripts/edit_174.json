@@ -1,0 +1,5 @@
+{
+  "Path": "C:\\Hotelstaffmanagment\\apps\\api\\src\\db\\client.ts",
+  "Replacement": "  staffServiceRequests: StaffServiceRequestRecord[];\n  staffShifts: StaffShiftRecord[];\n  settingHistory: SettingHistoryRecord[];\n  taxCategories: GstTaxCategory[];\n  accommodationSlabs: AccommodationSlabRule[];\n  servicesCatalogue: ServiceExtraItemRecord[];\n}",
+  "Target": "  staffServiceRequests: StaffServiceRequestRecord[];\n  staffShifts: StaffShiftRecord[];\n}"
+}

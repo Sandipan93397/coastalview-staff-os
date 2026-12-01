@@ -1,0 +1,5 @@
+{
+  "lineIdx": 439,
+  "target": "    const nextSeq = Math.max(maxSeq, this.invoiceSequence) + 1;\n    this.invoiceSequence = nextSeq;\n    const formattedSeq = String(nextSeq).padStart(6, \"0\");",
+  "replacement": "    const nextSeq = maxSeq + 1;\n    const formattedSeq = String(nextSeq).padStart(6, \"0\");"
+}

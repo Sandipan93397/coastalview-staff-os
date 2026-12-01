@@ -1,0 +1,5 @@
+{
+  "lineIdx": 487,
+  "target": "    this.orderSequence = 0;\n    this.invoiceSequence = 0;\n    this.save();",
+  "replacement": "    this.orderSequence = 0;\n    this.invoiceSequences = {};\n    this.save();"
+}

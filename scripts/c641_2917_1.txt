@@ -1,0 +1,33 @@
+  revokeUserSessions(userId: string) {
+    this.data.userSessions.forEach(s => {
+      if (s.user_id === userId) {
+        s.is_revoked = true;
+      }
+    });
+    this.save();
+  }
+
+  // Devices for Shared PIN Login
+  getDevices(): DeviceRecord[] {
+    return (this.data as any).devices || [];
+  }
+  findDeviceById(id: string): DeviceRecord | undefined {
+    return this.getDevices().find(d => d.id === id && !d.is_revoked);
+  }
+  findDeviceByTokenHash(tokenHash: string): DeviceRecord | undefined {
+    return this.getDevices().find(d => d.device_token_hash === tokenHash && !d.is_revoked);
+  }
+  insertDevice(device: DeviceRecord) {
+    if (!(this.data as any).devices) {
+      (this.data as any).devices = [];
+    }
+    (this.data as any).devices.push(device);
+    this.save();
+  }
+  revokeDevice(deviceId: string) {
+    const dev = this.getDevices().find(d => d.id === deviceId);
+    if (dev) {
+      dev.is_revoked = true;
+      this.save();
+    }
+  }

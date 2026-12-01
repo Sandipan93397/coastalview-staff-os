@@ -1,0 +1,3437 @@
+diff --git a/apps/api/src/db/client.ts b/apps/api/src/db/client.ts
+index 8ce21f2..77f38d4 100644
+--- a/apps/api/src/db/client.ts
++++ b/apps/api/src/db/client.ts
+@@ -1,13 +1,16 @@
+-import crypto from "crypto";
+-import fs from "fs";
+-import path from "path";
++import * as crypto from "crypto";
++import * as fs from "fs";
++import * as path from "path";
+ import { config } from "../config/env.js";
+ import {
++  RoleName,
+   RoomStatus,
+   CheckinRoomAllocation,
++  calculateAgeFromDob,
+   OrderDTO,
+   CreateOrderPayload,
+   CreateAlarmPayload,
++  AlarmCategory,
+   AlarmDTO,
+   InvoiceDTO,
+   InvoiceItemDTO,
+@@ -21,7 +24,40 @@ import {
+   GstInvoiceSummaryItem,
+   PosAnalyticsDTO,
+   convertPaiseToWords,
+-  formatPaiseToINR
++  formatPaiseToINR,
++  OnlineBookingStatus,
++  OnlineBookingSource,
++  OnlineBookingPaymentStatus,
++  BookingGuestRole,
++  BookingGuestIdStatus,
++  BookingGuestDTO,
++  BookingIdDocumentDTO,
++  OnlineBookingRequestDTO,
++  PreArrivalSubmitPayload,
++  GstRegistrationType,
++  PricingMode,
++  RoundingPolicy,
++  GstTaxCategory,
++  AccommodationSlabRule,
++  GstEngineConfig,
++  TaxLineInput,
++  computeGstTaxes,
++  getShortFinancialYear,
++  RoomBlockDTO,
++  CreateRoomBlockPayload,
++  RoomBlockReason,
++  CalendarAlertType,
++  CalendarAlertSeverity,
++  CalendarAlertStatus,
++  CalendarAlertDTO,
++  CalendarBarStatus,
++  TapeChartBookingBarDTO,
++  TapeChartRoomDTO,
++  MonthDaySummaryDTO,
++  CalendarDataResponseDTO,
++  ConfirmWebsiteBookingPayload,
++  CancelWebsiteBookingPayload,
++  MoveBookingPayload
+ } from "@coastal-view/shared";
+ 
+ export interface InvoiceRecord {
+@@ -34,6 +70,7 @@ export interface InvoiceRecord {
+   customer_name: string;
+   customer_mobile: string;
+   customer_gstin?: string | null;
++  customer_email?: string | null;
+   no_of_pax: string;
+   total_rooms: string;
+   invoice_date: string;
+@@ -42,18 +79,22 @@ export interface InvoiceRecord {
+   nights: number;
+   items: InvoiceItemDTO[];
+   subtotal_paise: number;
++  discount_paise: number;
+   cgst_paise: number;
+   sgst_paise: number;
+   igst_paise: number;
+-  advance_paise: number;
+-  guest_charges_paise: number;
+-  cancellation_charges_paise: number;
+-  total_receipt_paise: number;
+-  total_in_words: string;
++  tax_paise: number;
++  total_paise: number;
++  round_off_paise: number;
++  amount_in_words: string;
+   payment_mode: string;
+-  payment_reference?: string | null;
+-  settled_by?: string | null;
++  payment_status: "paid" | "partially_paid" | "pending";
++  paid_amount_paise: number;
++  qr_code_data: string;
++  hsn_summary?: any;
++  created_by: string;
+   created_at: string;
++  updated_at: string;
+ }
+ 
+ export interface RoleRecord {
+@@ -76,29 +117,44 @@ export interface RolePermissionRecord {
+ 
+ export interface UserRecord {
+   id: string;
++  username: string; // unique, e.g. "pooja.sharma" or mobile "9830012345"
+   email: string;
++  mobile?: string | null;
+   full_name: string;
+   role_id: string;
++  additional_roles?: string[];
+   password_hash: string;
++  pin_hash?: string | null;
++  must_change_password?: boolean;
+   totp_secret?: string | null;
+   totp_enabled: boolean;
+   is_active: boolean;
+   locked_until?: string | null;
+-  failed_login_count: number;
++  last_login_at?: string | null;
+   created_at: string;
+   updated_at: string;
+ }
+ 
++export interface DeviceRecord {
++  id: string; // dev_xxxx
++  name: string; // e.g. "Kitchen Tablet 1"
++  device_token_hash: string;
++  registered_by: string;
++  allowed_roles: RoleName[];
++  is_revoked: boolean;
++  last_seen_at: string;
++  created_at: string;
++}
++
+ export interface UserSessionRecord {
+   id: string;
+   user_id: string;
+   token_hash: string;
+-  user_agent?: string | null;
+-  ip_address?: string | null;
+-  is_revoked: boolean;
+   expires_at: string;
++  idle_expires_at?: string;
++  absolute_expires_at?: string;
+   created_at: string;
+-  last_active_at: string;
++  last_activity_at?: string;
+ }
+ 
+ export interface LoginAttemptRecord {
+@@ -126,8 +182,10 @@ export interface AuditLogRecord {
+ export interface SystemSettingRecord {
+   key: string;
+   value: string;
++  category?: string;
+   description?: string | null;
+   updated_by?: string | null;
++  updated_by_name?: string | null;
+   updated_at: string;
+ }
+ 
+@@ -177,12 +235,17 @@ export interface GuestRecord {
+   full_name: string;
+   mobile: string;
+   email?: string | null;
++  dob?: string | null;
+   age?: number | string | null;
+   gender?: string | null;
+   nationality?: string | null;
+   id_type?: string | null;
+   id_number_encrypted?: string | null;
+   id_number_masked?: string | null;
++  id_photo_cropped_url?: string | null;
++  id_photo_original_url?: string | null;
++  is_under_18?: boolean;
++  linked_adult_guest_name?: string | null;
+   visits_count: number;
+   created_at: string;
+ }
+@@ -197,23 +260,17 @@ export interface GroupBookingRecord {
+ 
+ export interface StayRecord {
+   id: string;
+-  group_booking_id: string;
+   room_id: string;
+   room_number: string;
+-  rent_per_night_paise: number;
+-  discount_value: number;
+-  discount_type: string;
+-  gst_inclusive: boolean;
+-  gst_percent: number;
++  rate_paise: number;
++  discount_type?: "none" | "flat" | "percent" | "manager_courtesy" | null;
++  discount_value?: number;
++  status: "active" | "checked_out";
+   check_in_date: string;
+   check_out_date: string;
+-  bed_charge_paise: number;
+-  bed_charge_mode: string;
+-  other_charge_paise: number;
+-  other_charge_mode: string;
+-  remarks?: string | null;
+-  status: "active" | "checked_out";
++  notes?: string | null;
+   created_at: string;
++  updated_at: string;
+ }
+ 
+ export interface StayOccupantRecord {
+@@ -221,6 +278,9 @@ export interface StayOccupantRecord {
+   stay_id: string;
+   guest_id: string;
+   role: string;
++  dob?: string | null;
++  is_under_18?: boolean;
++  linked_adult_guest_name?: string | null;
+ }
+ 
+ export interface ComplianceTaskRecord {
+@@ -237,20 +297,26 @@ export interface ComplianceTaskRecord {
+ export interface ReservationRecord {
+   id: string;
+   guest_id: string;
+-  status: "held" | "confirmed" | "checked_in" | "checked_out" | "cancelled" | "pending_confirmation";
++  status: "held" | "confirmed" | "checked_in" | "checked_out" | "cancelled" | "pending" | "pending_confirmation" | "rejected" | "expired" | "no_show";
+   booked_by?: string | null;
+-  source?: "reception" | "website" | "direct";
++  source?: "reception" | "website" | "direct" | "phone" | "corporate";
+   external_reference?: string | null;
+   booking_reference?: string | null;
+   special_requests?: string | null;
+   idempotency_key?: string | null;
++  cancel_reason?: string | null;
++  cancellation_fee_paise?: number;
++  refund_status?: "pending_approval" | "approved" | "rejected" | "none";
++  is_test?: boolean;
++  room_change_log?: any[];
+   created_at: string;
+   updated_at: string;
+ }
+ 
+ export interface ExternalPaymentRecord {
+   id: string;
+-  reservation_id: string;
++  reservation_id?: string | null;
++  booking_reference?: string | null;
+   gateway_reference: string;
+   amount_paise: number;
+   payment_mode: string;
+@@ -294,33 +360,57 @@ export interface OrderItemRecord {
+   order_id: string;
+   menu_item_id: string;
+   item_name: string;
+-  unit_price_paise: number;
+-  tax_percent: number;
+   quantity: number;
++  unit_price_paise: number;
+   total_paise: number;
++  tax_percent?: number;
++  modifiers?: any[];
++  notes?: string;
++  is_cancelled?: boolean;
++  cancelled_reason?: string | null;
++  created_at: string;
+ }
+ 
+ export interface OrderRecord {
+   id: string;
+   order_number: string;
+-  source: "waiter" | "reception" | "guest_portal";
+-  target_type: "room" | "takeaway";
+-  room_id?: string | null;
+   stay_id?: string | null;
++  room_id?: string | null;
+   room_number?: string | null;
+-  guest_name?: string | null;
+-  status: "pending_approval" | "placed" | "preparing" | "ready" | "delivered" | "cancelled";
+-  approval_status?: "pending" | "approved" | "declined" | null;
++  table_number?: string | null;
++  target_type: "room" | "takeaway" | "table";
++  status: "pending_approval" | "placed" | "preparing" | "ready" | "delivered" | "cancelled" | "approved" | "in_kitchen" | "settled";
++  payment_status: "pending" | "paid" | "charged_to_room" | "waived" | "paid_cash" | "paid_upi";
++  payment_mode?: string | null;
++  special_instructions?: string | null;
++  total_paise: number;
++  subtotal_paise?: number;
++  tax_paise?: number;
++  source?: "waiter" | "reception" | "guest_portal" | string;
++  guest_name?: string;
++  approval_status?: "pending" | "approved" | "declined";
+   approved_by?: string | null;
+   approved_at?: string | null;
+-  subtotal_paise: number;
+-  tax_paise: number;
+-  total_paise: number;
+-  payment_status: "charged_to_room" | "paid_cash" | "paid_upi" | "pending";
+-  razorpay_order_id?: string | null;
+-  razorpay_payment_id?: string | null;
++  ready_at?: string | null;
++  delivered_at?: string | null;
+   notes?: string | null;
+-  created_by?: string | null;
++  verification_status?: string | null;
++  guest_session_id?: string | null;
++  tracking_id?: string | null;
++  payment_choice?: any;
++  high_value_flag?: boolean;
++  fraud_flags?: string[];
++  rejection_reason?: string | null;
++  is_unoccupied_room_request?: boolean;
++  typed_name?: string | null;
++  expires_at?: string | null;
++  destination_type?: string;
++  placed_by?: string | null;
++  placed_by_role?: string | null;
++  placed_by_name?: string | null;
++  call_confirmed_by?: string | null;
++  call_confirmed_at?: string | null;
++  created_by?: string;
+   created_at: string;
+   updated_at: string;
+ }
+@@ -329,12 +419,15 @@ export interface OrderRecord {
+ export interface GuestPortalTokenRecord {
+   id: string;
+   stay_id: string;
+-  room_number: string;
+   token: string;
+-  guest_name: string;
+-  mobile: string;
++  token_hash?: string;
++  status?: string;
++  verification_status?: string;
++  id_verified_at?: string;
++  revoked_at?: string;
+   expires_at: string;
+   created_at: string;
++  last_accessed_at?: string | null;
+ }
+ 
+ export interface PortalServiceRequestRecord {
+@@ -365,10 +458,17 @@ export interface AlarmRecord {
+   id: string;
+   title: string;
+   description: string;
+-  category: "order" | "housekeeping" | "front_desk" | "emergency";
++  category: AlarmCategory;
+   urgency: "low" | "medium" | "high" | "critical";
+   target_roles: string[];
+   room_number?: string | null;
++  table_number?: string | null;
++  target_type?: string | null;
++  placed_by?: string | null;
++  order_id?: string | null;
++  kot_id?: string | null;
++  items_summary?: string | null;
++  alarm_type?: string | null;
+   status: "active" | "claimed" | "resolved" | "cancelled";
+   claimed_by?: string | null;
+   claimed_by_name?: string | null;
+@@ -389,6 +489,252 @@ export interface AlarmEventRecord {
+   created_at: string;
+ }
+ 
++// Online Bookings Records
++export interface OnlineBookingRequestRecord {
++  id: string;
++  reference: string;
++  external_reference?: string | null;
++  source: OnlineBookingSource;
++  status: OnlineBookingStatus;
++  guest_name: string;
++  guest_mobile: string;
++  guest_email?: string | null;
++  check_in_date: string;
++  check_out_date: string;
++  requested_room_type_id: string;
++  room_type_id?: string;
++  assigned_room_id?: string | null;
++  suggested_room_id?: string | null;
++  assigned_reservation_id?: string | null;
++  adults: number;
++  children: number;
++  special_requests?: string | null;
++  quoted_base_rate_paise: number;
++  quoted_gst_percent: number;
++  quoted_total_paise: number;
++  advance_paid_paise: number;
++  payment_status: OnlineBookingPaymentStatus;
++  payment_reference?: string | null;
++  cancellation_policy_snapshot?: string | null;
++  rejection_reason?: string | null;
++  handled_by_user_id?: string | null;
++  handled_by?: string | null;
++  is_test?: boolean;
++  expires_at: string;
++  created_at: string;
++  updated_at: string;
++}
++
++export interface BookingStatusHistoryRecord {
++  id: string;
++  booking_request_id: string;
++  from_status: OnlineBookingStatus;
++  to_status: OnlineBookingStatus;
++  changed_by: string;
++  reason?: string | null;
++  created_at: string;
++}
++
++export interface BookingGuestRecord {
++  id: string;
++  booking_request_id: string;
++  role: BookingGuestRole;
++  name: string;
++  date_of_birth?: string | null;
++  age?: number | null;
++  gender?: string | null;
++  nationality: string;
++  passport_number?: string | null;
++  visa_number?: string | null;
++  visa_expiry_date?: string | null;
++  id_status: BookingGuestIdStatus;
++  created_at: string;
++}
++
++export interface BookingIdDocumentRecord {
++  id: string;
++  booking_guest_id: string;
++  id_type: string;
++  id_number_masked: string;
++  id_number_encrypted: string;
++  vault_original_key: string;
++  vault_cropped_key: string;
++  ocr_confidence?: number | null;
++  ocr_raw_data?: Record<string, any> | null;
++  verified_by?: string | null;
++  verified_at?: string | null;
++  rejection_reason?: string | null;
++  created_at: string;
++}
++
++export interface PreArrivalLinkRecord {
++  id: string;
++  booking_request_id: string;
++  token_hash: string;
++  raw_token?: string;
++  consent_obtained: boolean;
++  consent_timestamp?: string | null;
++  expires_at: string;
++  used_at?: string | null;
++  created_at: string;
++}
++
++export interface BookingMessageRecord {
++  id: string;
++  booking_request_id: string;
++  channel: "email" | "whatsapp" | "sms";
++  template_name: string;
++  recipient: string;
++  payload: Record<string, any>;
++  status: "pending" | "sent" | "failed";
++  sent_at?: string | null;
++  error_message?: string | null;
++  created_at: string;
++}
++
++
++export type GuestPortalSessionRecord = GuestPortalTokenRecord;
++
++export interface SettingHistoryRecord {
++  id: string;
++  key: string;
++  old_value: string;
++  new_value: string;
++  category: string;
++  changed_by: string;
++  changed_by_name: string;
++  reason?: string | null;
++  is_revertible: boolean;
++  created_at: string;
++}
++
++export interface ServiceExtraItemRecord {
++  id: string;
++  name: string;
++  category: string;
++  price_paise: number;
++  tax_category_id: string;
++  is_active: boolean;
++  sac_code?: string;
++  created_at: string;
++  updated_at: string;
++}
++
++export interface RoomItemCatalogueRecord {
++  id: string;
++  name: string;
++  name_hi?: string;
++  photo_url?: string;
++  limit_per_request?: number;
++  is_free: boolean;
++  rate_paise: number;
++  tax_category_id?: string;
++  sac_code?: string;
++  gst_percent?: number;
++  active: boolean;
++  sort_order?: number;
++  created_at: string;
++  updated_at: string;
++}
++
++export interface RoomBlockRecord {
++  id: string;
++  room_id: string;
++  check_in_date: string;
++  check_out_date: string;
++  reason: RoomBlockReason;
++  note?: string | null;
++  created_by: string;
++  created_by_name?: string | null;
++  created_at: string;
++}
++
++export interface CalendarAlertRecord {
++  id: string;
++  alert_type: CalendarAlertType;
++  severity: CalendarAlertSeverity;
++  start_date: string;
++  end_date: string;
++  room_id?: string | null;
++  room_number?: string | null;
++  booking_reference?: string | null;
++  reservation_id?: string | null;
++  online_booking_id?: string | null;
++  title: string;
++  message: string;
++  action_label?: string | null;
++  action_url?: string | null;
++  status: CalendarAlertStatus;
++  snoozed_until?: string | null;
++  acknowledged_by?: string | null;
++  resolved_by?: string | null;
++  resolved_at?: string | null;
++  created_at: string;
++  updated_at: string;
++}
++
++export interface RestaurantTableRecord {
++  id: string;
++  table_number: string;
++  capacity: number;
++  status: "free" | "busy" | "bill_requested";
++  current_order_id?: string | null;
++  current_guest_name?: string | null;
++  occupied_at?: string | null;
++  updated_at: string;
++}
++
++export interface StaffShiftRecord {
++  id: string;
++  staff_id: string;
++  staff_name: string;
++  role: string;
++  on_duty: boolean;
++  shift_start?: string | null;
++  shift_end?: string | null;
++  updated_at: string;
++}
++
++export interface HousekeepingTaskRecord {
++  id: string;
++  room_id: string;
++  room_number: string;
++  type: "daily_clean" | "checkout_clean" | "deep_clean" | "maintenance_prep";
++  priority: "low" | "medium" | "high" | "urgent" | "priority";
++  status: "pending" | "in_progress" | "completed" | "delayed" | "to_do" | "done";
++  assigned_staff_id?: string | null;
++  assigned_staff_name?: string | null;
++  inspection_status: "pending" | "approved" | "reclean_needed";
++  inspection_notes?: string | null;
++  inspected_by_id?: string | null;
++  inspected_by_name?: string | null;
++  inspected_at?: string | null;
++  checklist: Array<{ task: string; completed: boolean }>;
++  created_at: string;
++  updated_at: string;
++  accepted_by?: string | null;
++  accepted_by_name?: string | null;
++  inspected_by?: string | null;
++  finished_at?: string | null;
++}
++
++export interface EmailLogRecord {
++  id: string;
++  related_id?: string | null;
++  type: string;
++  recipient_email?: string;
++  recipient_name?: string;
++  subject?: string;
++  status: "queued" | "sent" | "delivered" | "failed" | "skipped";
++  attempts?: number;
++  sent_at?: string;
++  error?: string | null;
++  error_summary?: string;
++  provider_message_id?: string | null;
++  created_at: string;
++  updated_at?: string;
++}
++
+ export interface DatabaseState {
+   roles: RoleRecord[];
+   permissions: PermissionRecord[];
+@@ -426,6 +772,24 @@ export interface DatabaseState {
+   // Stage 8
+   externalPayments: ExternalPaymentRecord[];
+   idempotencyRecords: Record<string, any>;
++  devices: DeviceRecord[];
++  // Online Bookings
++  onlineBookingRequests: OnlineBookingRequestRecord[];
++  bookingStatusHistory: BookingStatusHistoryRecord[];
++  bookingGuests: BookingGuestRecord[];
++  bookingIdDocuments: BookingIdDocumentRecord[];
++  preArrivalLinks: PreArrivalLinkRecord[];  bookingMessages: BookingMessageRecord[];
++  restaurantTables: RestaurantTableRecord[];
++  housekeepingTasks: HousekeepingTaskRecord[];
++  staffShifts: StaffShiftRecord[];
++  settingHistory: SettingHistoryRecord[];
++  taxCategories: GstTaxCategory[];
++  accommodationSlabs: AccommodationSlabRule[];
++  servicesCatalogue: ServiceExtraItemRecord[];
++  roomItemCatalogue: RoomItemCatalogueRecord[];
++  roomBlocks: RoomBlockRecord[];
++  calendarAlerts: CalendarAlertRecord[];
++  emailLogs: EmailLogRecord[];
+ }
+ 
+ export class MemoryDbClient {
+@@ -460,7 +824,24 @@ export class MemoryDbClient {
+     portalServiceRequests: [],
+     invoices: [],
+     externalPayments: [],
+-    idempotencyRecords: {}
++    idempotencyRecords: {},
++    devices: [],
++    onlineBookingRequests: [],
++    bookingStatusHistory: [],
++    bookingGuests: [],
++    bookingIdDocuments: [],
++    preArrivalLinks: [],  bookingMessages: [],
++    restaurantTables: [],
++    housekeepingTasks: [],
++    staffShifts: [],
++    settingHistory: [],
++    taxCategories: [],
++    accommodationSlabs: [],
++    servicesCatalogue: [],
++    roomItemCatalogue: [],
++    roomBlocks: [],
++    calendarAlerts: [],
++    emailLogs: []
+   };
+ 
+   public filePath: string | null = null;
+@@ -538,9 +919,17 @@ export class MemoryDbClient {
+   // Users & Sessions
+   getUsers(): UserRecord[] { return [...this.data.users]; }
+   findUserByEmail(email: string): UserRecord | undefined { return this.data.users.find(u => u.email.toLowerCase() === email.toLowerCase()); }
++  findUserByUsernameOrEmail(identifier: string): UserRecord | undefined {
++    const clean = identifier.trim().toLowerCase();
++    return this.data.users.find(u =>
++      (u.username && u.username.toLowerCase() === clean) ||
++      (u.email && u.email.toLowerCase() === clean) ||
++      (u.mobile && u.mobile === clean)
++    );
++  }
+   findUserById(id: string): UserRecord | undefined { return this.data.users.find(u => u.id === id); }
+   insertUser(user: UserRecord) {
+-    if (!this.data.users.some(u => u.id === user.id || u.email === user.email)) {
++    if (!this.data.users.some(u => u.id === user.id || u.email === user.email || (user.username && u.username === user.username))) {
+       this.data.users.push(user);
+       this.save();
+     }
+@@ -576,6 +965,31 @@ export class MemoryDbClient {
+     this.save();
+   }
+ 
++  // Devices for Shared PIN Login
++  getDevices(): DeviceRecord[] {
++    return (this.data as any).devices || [];
++  }
++  findDeviceById(id: string): DeviceRecord | undefined {
++    return this.getDevices().find(d => d.id === id && !d.is_revoked);
++  }
++  findDeviceByTokenHash(tokenHash: string): DeviceRecord | undefined {
++    return this.getDevices().find(d => d.device_token_hash === tokenHash && !d.is_revoked);
++  }
++  insertDevice(device: DeviceRecord) {
++    if (!(this.data as any).devices) {
++      (this.data as any).devices = [];
++    }
++    (this.data as any).devices.push(device);
++    this.save();
++  }
++  revokeDevice(deviceId: string) {
++    const dev = this.getDevices().find(d => d.id === deviceId);
++    if (dev) {
++      dev.is_revoked = true;
++      this.save();
++    }
++  }
++
+   insertLoginAttempt(attempt: LoginAttemptRecord) {
+     this.data.loginAttempts.push(attempt);
+     this.save();
+@@ -692,6 +1106,11 @@ export class MemoryDbClient {
+   getGuests(): GuestRecord[] { return [...this.data.guests]; }
+   findGuestById(id: string): GuestRecord | undefined { return this.data.guests.find(g => g.id === id); }
+   findGuestByMobile(mobile: string): GuestRecord | undefined { return this.data.guests.find(g => g.mobile === mobile); }
++  findGuestByMobileAndName(mobile: string, name: string): GuestRecord | undefined {
++    const cleanMobile = mobile.trim();
++    const cleanName = name.trim().toLowerCase();
++    return this.data.guests.find(g => g.mobile === cleanMobile && g.full_name.trim().toLowerCase() === cleanName);
++  }
+   insertGuest(guest: GuestRecord) {
+     if (!this.data.guests.some(g => g.id === guest.id)) {
+       this.data.guests.push(guest);
+@@ -701,33 +1120,83 @@ export class MemoryDbClient {
+ 
+   getReservationRooms(): ReservationRoomRecord[] { return [...this.data.reservationRooms]; }
+ 
+-  isRoomAvailableForStay(roomId: string, checkInDate: string, checkOutDate: string): boolean {
+-    const inTime = new Date(checkInDate).getTime();
+-    const outTime = new Date(checkOutDate).getTime();
++  isRoomAvailableForStay(
++    roomId: string,
++    checkInDate: string,
++    checkOutDate: string,
++    excludeReservationId?: string | null,
++    excludeBlockId?: string | null
++  ): boolean {
++    const checkIn = new Date(checkInDate).getTime();
++    const checkOut = new Date(checkOutDate).getTime();
++    if (isNaN(checkIn) || isNaN(checkOut) || checkOut <= checkIn) {
++      return false;
++    }
+ 
+-    // 1. Check reservation rooms
+-    const activeRes = this.data.reservationRooms.filter(rr =>
+-      rr.room_id === roomId &&
+-      ["held", "confirmed", "checked_in"].includes(rr.status)
+-    );
+-    for (const stay of activeRes) {
+-      const stayIn = new Date(stay.check_in_date).getTime();
+-      const stayOut = new Date(stay.check_out_date).getTime();
+-      if (inTime < stayOut && outTime > stayIn) {
++    const room = this.findRoomById(roomId);
++    if (!room || room.status === "maintenance" || (room.status as string) === "out_of_order") {
++      return false;
++    }
++
++    // 1. Check Manager Blocks & Maintenance Blocks
++    const blocks = (this.data.roomBlocks || []).filter(b => b.room_id === roomId && b.id !== excludeBlockId);
++    for (const b of blocks) {
++      const bIn = new Date(b.check_in_date).getTime();
++      const bOut = new Date(b.check_out_date).getTime();
++      // Touching on changeover day (checkIn === bOut or checkOut === bIn) is allowed
++      if (checkIn < bOut && checkOut > bIn) {
+         return false;
+       }
+     }
+ 
+-    // 2. Check in-house active stays
+-    const inHouse = this.data.stays.filter(s => s.room_id === roomId && s.status === "active");
+-    for (const s of inHouse) {
++    // 2. Check Active Stays
++    const activeStays = (this.data.stays || []).filter(s => s.room_number === room.room_number && s.status === "active");
++    for (const s of activeStays) {
+       const sIn = new Date(s.check_in_date).getTime();
+       const sOut = new Date(s.check_out_date).getTime();
+-      if (inTime < sOut && outTime > sIn) {
++      if (checkIn < sOut && checkOut > sIn) {
++        return false;
++      }
++    }
++
++    // 3. Check Reservation Rooms (confirmed or held)
++    const resRooms = (this.data.reservationRooms || []).filter(
++      rr => rr.room_id === roomId &&
++        (rr.status === "confirmed" || rr.status === "held" || rr.status === "checked_in") &&
++        rr.reservation_id !== excludeReservationId
++    );
++    for (const rr of resRooms) {
++      const rIn = new Date(rr.check_in_date).getTime();
++      const rOut = new Date(rr.check_out_date).getTime();
++      if (checkIn < rOut && checkOut > rIn) {
+         return false;
+       }
+     }
+ 
++    // 4. Check Setting "Hold dates for pending requests"
++    const holdSetting = this.getSetting("hold_pending_requests");
++    const holdEnabled = holdSetting && (holdSetting.value === "true" || holdSetting.value === "1");
++    if (holdEnabled) {
++      const holdHoursSetting = this.getSetting("hold_pending_hours");
++      const holdHours = holdHoursSetting ? parseInt(holdHoursSetting.value, 10) || 2 : 2;
++      const now = Date.now();
++      const pendingOnline = (this.data.onlineBookingRequests || []).filter(
++        obr => (obr.status === "new" || (obr.status as string) === "pending") &&
++          obr.assigned_room_id === roomId &&
++          obr.id !== excludeReservationId
++      );
++      for (const obr of pendingOnline) {
++        const createdAt = new Date(obr.created_at).getTime();
++        if (now - createdAt < holdHours * 3600 * 1000) {
++          const oIn = new Date(obr.check_in_date).getTime();
++          const oOut = new Date(obr.check_out_date).getTime();
++          if (checkIn < oOut && checkOut > oIn) {
++            return false;
++          }
++        }
++      }
++    }
++
+     return true;
+   }
+ 
+@@ -794,45 +1263,138 @@ export class MemoryDbClient {
+     allocations: CheckinRoomAllocation[],
+     advancePaidPaise: number,
+     paymentMode: string,
+-    staffUserId?: string
++    staffUserId?: string,
++    options?: {
++      saveMode?: "save_later" | "bill_now";
++      minorOverrideReason?: string;
++      minorGuardianContact?: string;
++    }
+   ): { groupBookingId: string; stayIds: string[]; totalPaise: number } {
++    // 1. Batch Deduplication Check
++    const roomIds = allocations.map(a => a.roomId);
++    if (new Set(roomIds).size !== roomIds.length) {
++      throw new Error("Duplicate room in check-in request: each room can only be allocated once.");
++    }
++
++    let totalGuestsInBooking = 0;
++    let totalMinorsInBooking = 0;
++    const minorOverride = options?.minorOverrideReason?.trim();
++    const guardianContact = options?.minorGuardianContact?.trim();
++
+     for (const alloc of allocations) {
+       const room = this.findRoomById(alloc.roomId);
+       if (!room) throw new Error(`Room ID ${alloc.roomId} does not exist.`);
+-      if (room.status === "occupied") throw new Error(`Room ${room.room_number} is already occupied.`);
++      if (room.status !== "available") {
++        throw new Error(`Room ${room.room_number} is not available for check-in (current status: ${room.status}). Only clean, available rooms can be checked in.`);
++      }
++      if (!this.isRoomAvailableForStay(room.id, alloc.checkInDate, alloc.checkOutDate)) {
++        throw new Error(`Room ${room.room_number} is already occupied or reserved for overlapping dates (${alloc.checkInDate} to ${alloc.checkOutDate}).`);
++      }
+       if (!alloc.guests || alloc.guests.length === 0) throw new Error(`Room ${room.room_number} requires at least one guest.`);
++
++      let roomAdultWithIdCount = 0;
++
++      for (let gIdx = 0; gIdx < alloc.guests.length; gIdx++) {
++        const g = alloc.guests[gIdx];
++        totalGuestsInBooking++;
++
++        const computedAge = g.dob
++          ? calculateAgeFromDob(g.dob, alloc.checkInDate)
++          : (g.age !== undefined && g.age !== "" ? Number(g.age) : undefined);
++
++        const isMinor = computedAge !== undefined && computedAge < 18;
++        if (isMinor) {
++          totalMinorsInBooking++;
++        }
++
++        // Rule: A minor can never be the lead guest
++        if ((g.role === "Lead" || gIdx === 0) && isMinor) {
++          throw new Error(`Guest '${g.name || "Lead"}' is under 18 (age ${computedAge}). A minor can never be the lead guest.`);
++        }
++
++        if (!isMinor) {
++          if (g.idNumber || g.idPhotoUrl || (g as any).idPhotoCroppedUrl) {
++            roomAdultWithIdCount++;
++          }
++        }
++      }
++
++      // Rule: Every room with a minor must contain at least one adult with a scanned ID (unless overridden)
++      // TODO: CONFIRM WITH LAWYER / local police rules
++      const hasMinorInRoom = alloc.guests.some(g => {
++        const age = g.dob
++          ? calculateAgeFromDob(g.dob, alloc.checkInDate)
++          : (g.age !== undefined && g.age !== "" ? Number(g.age) : undefined);
++        return age !== undefined && age < 18;
++      });
++
++      if (hasMinorInRoom && roomAdultWithIdCount === 0 && !minorOverride) {
++        throw new Error(`Room ${room.room_number} contains a minor and must have at least one adult with a scanned ID.`);
++      }
++
+       const leadGuest = alloc.guests.find(g => g.role === "Lead") || alloc.guests[0];
+       if (!leadGuest.name || !leadGuest.mobile) throw new Error(`Room ${room.room_number} requires guest name and mobile.`);
+     }
+ 
++    // Rule: A booking where ALL guests are under 18 is strictly blocked without manager override
++    // TODO: CONFIRM WITH LAWYER / local police rules
++    if (totalGuestsInBooking > 0 && totalMinorsInBooking === totalGuestsInBooking) {
++      if (!minorOverride || !guardianContact) {
++        throw new Error("All guests in this booking are under 18. An unaccompanied minor booking is blocked without manager override and verified guardian contact.");
++      }
++    }
++
+     const now = new Date().toISOString();
+     const todayStr = now.split("T")[0].replace(/-/g, "");
+     const groupBookingId = `GRP-${todayStr}-${Math.floor(1000 + Math.random() * 9000)}`;
+ 
+     const firstAlloc = allocations[0];
+     const firstLead = firstAlloc.guests.find(g => g.role === "Lead") || firstAlloc.guests[0];
++    const firstLeadAge = firstLead.dob
++      ? calculateAgeFromDob(firstLead.dob, firstAlloc.checkInDate)
++      : (firstLead.age ? Number(firstLead.age) : null);
+ 
+-    let primaryGuest = this.findGuestByMobile(firstLead.mobile);
++    let primaryGuest = this.findGuestByMobileAndName(firstLead.mobile, firstLead.name);
+     if (!primaryGuest) {
+       primaryGuest = {
+         id: "gst_" + crypto.randomUUID(),
+         full_name: firstLead.name,
+         mobile: firstLead.mobile,
+-        age: firstLead.age ? Number(firstLead.age) : null,
++        dob: firstLead.dob || null,
++        age: firstLeadAge,
+         gender: firstLead.sex,
+         nationality: firstLead.nationality,
+         id_type: firstLead.idType || "ID Document",
+         id_number_encrypted: firstLead.idNumber ? `enc_${firstLead.idNumber}` : null,
+         id_number_masked: firstLead.idNumber ? firstLead.idNumber.slice(-4).padStart(firstLead.idNumber.length, "•") : null,
++        id_photo_cropped_url: (firstLead as any).idPhotoCroppedUrl || firstLead.idPhotoUrl || null,
++        id_photo_original_url: (firstLead as any).idPhotoOriginalUrl || null,
++        is_under_18: firstLeadAge !== null ? firstLeadAge < 18 : false,
++        linked_adult_guest_name: firstLead.linkedAdultGuestName || null,
+         visits_count: 1,
+         created_at: now
+       };
+       this.insertGuest(primaryGuest);
+     } else {
+       primaryGuest.visits_count += 1;
++      if (firstLead.dob) primaryGuest.dob = firstLead.dob;
++      if (firstLeadAge !== null) primaryGuest.age = firstLeadAge;
+       this.save();
+     }
+ 
++    // Audit log if manager minor override was applied
++    if (totalMinorsInBooking === totalGuestsInBooking && minorOverride) {
++      this.insertAuditLog({
++        id: "aud_" + crypto.randomUUID(),
++        user_id: staffUserId || null,
++        action: "checkin:minor_unaccompanied_override",
++        entity_type: "group_booking",
++        entity_id: groupBookingId,
++        reason: `Guardian: ${guardianContact}. Reason: ${minorOverride}`,
++        created_at: now
++      });
++    }
++
+     this.data.groupBookings.push({
+       id: groupBookingId,
+       lead_guest_id: primaryGuest.id,
+@@ -881,7 +1443,7 @@ export class MemoryDbClient {
+         check_out_date: alloc.checkOutDate,
+         bed_charge_paise: alloc.bedChargePaise,
+         bed_charge_mode: alloc.bedChargeMode,
+-        other_charge_paise: alloc.otherChargePaise,
++        other_charge_paise: alloc.otherChargeMode === "daily" ? alloc.otherChargePaise : alloc.otherChargePaise,
+         other_charge_mode: alloc.otherChargeMode,
+         remarks: alloc.remarks || null,
+         status: "active",
+@@ -889,18 +1451,28 @@ export class MemoryDbClient {
+       });
+ 
+       for (const occupant of alloc.guests) {
+-        let occGuest = this.findGuestByMobile(occupant.mobile);
++        const occAge = occupant.dob
++          ? calculateAgeFromDob(occupant.dob, alloc.checkInDate)
++          : (occupant.age ? Number(occupant.age) : null);
++        const isMinor = occAge !== null ? occAge < 18 : false;
++
++        let occGuest = this.findGuestByMobileAndName(occupant.mobile, occupant.name);
+         if (!occGuest) {
+           occGuest = {
+             id: "gst_" + crypto.randomUUID(),
+             full_name: occupant.name,
+             mobile: occupant.mobile,
+-            age: occupant.age ? Number(occupant.age) : null,
++            dob: occupant.dob || null,
++            age: occAge,
+             gender: occupant.sex,
+             nationality: occupant.nationality,
+             id_type: occupant.idType || "ID Document",
+             id_number_encrypted: occupant.idNumber ? `enc_${occupant.idNumber}` : null,
+             id_number_masked: occupant.idNumber ? occupant.idNumber.slice(-4).padStart(occupant.idNumber.length, "•") : null,
++            id_photo_cropped_url: (occupant as any).idPhotoCroppedUrl || occupant.idPhotoUrl || null,
++            id_photo_original_url: (occupant as any).idPhotoOriginalUrl || null,
++            is_under_18: isMinor,
++            linked_adult_guest_name: occupant.linkedAdultGuestName || null,
+             visits_count: 1,
+             created_at: now
+           };
+@@ -911,7 +1483,10 @@ export class MemoryDbClient {
+           id: "occ_" + crypto.randomUUID(),
+           stay_id: stayId,
+           guest_id: occGuest.id,
+-          role: occupant.role
++          role: occupant.role,
++          dob: occupant.dob || null,
++          is_under_18: isMinor,
++          linked_adult_guest_name: occupant.linkedAdultGuestName || null
+         });
+ 
+         if (occupant.nationality === "Foreign") {
+@@ -1411,7 +1986,25 @@ export class MemoryDbClient {
+       portalServiceRequests: [],
+       invoices: [],
+       externalPayments: [],
+-      idempotencyRecords: {}
++      idempotencyRecords: {},
++      devices: [],
++      onlineBookingRequests: [],
++      bookingStatusHistory: [],
++      bookingGuests: [],
++      bookingIdDocuments: [],
++      preArrivalLinks: [],
++      bookingMessages: [],
++      restaurantTables: [],
++      housekeepingTasks: [],
++      staffShifts: [],
++      settingHistory: [],
++      taxCategories: [],
++      accommodationSlabs: [],
++      servicesCatalogue: [],
++      roomItemCatalogue: [],
++      roomBlocks: [],
++      calendarAlerts: [],
++      emailLogs: []
+     };
+     this.orderSequence = 0;
+     this.invoiceSequence = 0;
+@@ -1616,9 +2209,9 @@ export class MemoryDbClient {
+       items.push({
+         description: `Restaurant Dining (Order #${fo.order_number})`,
+         subtext: `${orderItems.length} items billed to Room ${stay.room_number}`,
+-        ratePaise: fo.subtotal_paise,
++        ratePaise: fo.subtotal_paise || fo.total_paise || 0,
+         quantity: 1,
+-        amountPaise: fo.subtotal_paise
++        amountPaise: fo.subtotal_paise || fo.total_paise || 0
+       });
+     }
+ 
+@@ -1660,9 +2253,30 @@ export class MemoryDbClient {
+     const hotelGstin = getVal("gstin", "19BDJPD6308M1Z9");
+     const checkoutTime = getVal("checkout_time", "9:30 A.M.");
+ 
++    // Under-18 guests are never the bill customer
++    const matchingMinor = occupants.find(o => {
++      const g = this.findGuestById(o.guest_id);
++      return g && (g.is_under_18 || (g.age !== null && Number(g.age) < 18)) && g.full_name.toLowerCase() === (payload.customerName || "").trim().toLowerCase();
++    });
++    if (matchingMinor) {
++      throw new Error("Under-18 guests are never the bill customer. Billing must be in the name of the lead adult guest.");
++    }
++
+     const customerName = payload.customerName || leadGuest?.full_name || "Valued Guest";
+     const customerMobile = payload.customerMobile || leadGuest?.mobile || "";
+     const customerGstin = payload.customerGstin || (leadGuest as any)?.gstin || "";
++
++    if (payload.customerGstin || (payload.customerName && payload.customerName !== leadGuest?.full_name)) {
++      this.insertAuditLog({
++        id: "aud_" + crypto.randomUUID(),
++        user_id: staffUserId || null,
++        action: "invoice:bill_to_updated",
++        entity_type: "invoice",
++        entity_id: invoiceNumber,
++        reason: `Bill-to set to '${customerName}' (GSTIN: ${customerGstin || "N/A"})`,
++        created_at: today.toISOString()
++      });
++    }
+     const paxCount = Math.max(1, occupants.length);
+     const noOfPax = (payload as any).noOfPax || `${paxCount} ${paxCount > 1 ? "Persons" : "Person"}`;
+     const totalRooms = `01 Room (${roomTypeName})`;
+@@ -2392,6 +3006,2339 @@ export class MemoryDbClient {
+       topSellingItems
+     };
+   }
++
++  // ==========================================
++  // ONLINE BOOKINGS MODULE METHODS
++  // ==========================================
++
++  getOnlineBookingRequests(): OnlineBookingRequestDTO[] {
++    const roomTypes = this.getRoomTypes();
++    const rooms = this.getRooms();
++    const users = this.getUsers();
++
++    return (this.data.onlineBookingRequests || []).map(req => {
++      const rt = roomTypes.find(r => r.id === req.requested_room_type_id);
++      const room = req.assigned_room_id ? rooms.find(r => r.id === req.assigned_room_id) : undefined;
++      const handler = req.handled_by_user_id ? users.find(u => u.id === req.handled_by_user_id) : undefined;
++      const guests = (this.data.bookingGuests || []).filter(g => g.booking_request_id === req.id);
++      const history = (this.data.bookingStatusHistory || []).filter(h => h.booking_request_id === req.id);
++      const link = (this.data.preArrivalLinks || []).find(l => l.booking_request_id === req.id);
++
++      const inTime = new Date(req.check_in_date).getTime();
++      const outTime = new Date(req.check_out_date).getTime();
++      const nights = Math.max(1, Math.round((outTime - inTime) / 86400000));
++      const balanceDuePaise = Math.max(0, req.quoted_total_paise - req.advance_paid_paise);
++
++      return {
++        id: req.id,
++        reference: req.reference,
++        externalReference: req.external_reference,
++        source: req.source,
++        status: req.status,
++        guestName: req.guest_name,
++        guestMobile: req.guest_mobile,
++        guestEmail: req.guest_email,
++        checkInDate: req.check_in_date,
++        checkOutDate: req.check_out_date,
++        nights,
++        requestedRoomTypeId: req.requested_room_type_id,
++        requestedRoomTypeName: rt?.name || "Room",
++        assignedRoomId: req.assigned_room_id,
++        assignedRoomNumber: room?.room_number,
++        assignedReservationId: req.assigned_reservation_id,
++        adults: req.adults,
++        children: req.children,
++        specialRequests: req.special_requests,
++        quotedBaseRatePaise: req.quoted_base_rate_paise,
++        quotedGstPercent: req.quoted_gst_percent,
++        quotedTotalPaise: req.quoted_total_paise,
++        advancePaidPaise: req.advance_paid_paise,
++        balanceDuePaise,
++        paymentStatus: req.payment_status,
++        paymentReference: req.payment_reference,
++        cancellationPolicySnapshot: req.cancellation_policy_snapshot,
++        rejectionReason: req.rejection_reason,
++        handledByUserId: req.handled_by_user_id,
++        handledByUserName: handler?.full_name,
++        expiresAt: req.expires_at,
++        createdAt: req.created_at,
++        updatedAt: req.updated_at,
++        preArrivalToken: link?.raw_token,
++        guests: guests.map(g => {
++          const doc = (this.data.bookingIdDocuments || []).find(d => d.booking_guest_id === g.id);
++          return {
++            id: g.id,
++            bookingRequestId: g.booking_request_id,
++            role: g.role,
++            name: g.name,
++            dateOfBirth: g.date_of_birth,
++            age: g.age,
++            gender: g.gender,
++            nationality: g.nationality,
++            passportNumber: g.passport_number,
++            visaNumber: g.visa_number,
++            visaExpiryDate: g.visa_expiry_date,
++            idStatus: g.id_status,
++            idDocument: doc ? {
++              id: doc.id,
++              bookingGuestId: doc.booking_guest_id,
++              idType: doc.id_type,
++              idNumberMasked: doc.id_number_masked,
++              vaultOriginalKey: doc.vault_original_key,
++              vaultCroppedKey: doc.vault_cropped_key,
++              ocrConfidence: doc.ocr_confidence,
++              ocrRawData: doc.ocr_raw_data,
++              verifiedBy: doc.verified_by,
++              verifiedAt: doc.verified_at,
++              rejectionReason: doc.rejection_reason,
++              previewUrl: `/api/v1/online-bookings/documents/${doc.id}/preview`
++            } : null
++          };
++        }),
++        statusHistory: history.map(h => {
++          const u = users.find(usr => usr.id === h.changed_by);
++          return {
++            id: h.id,
++            fromStatus: h.from_status,
++            toStatus: h.to_status,
++            changedBy: h.changed_by,
++            changedByName: u?.full_name || (h.changed_by === "system" ? "System Engine" : h.changed_by),
++            reason: h.reason,
++            createdAt: h.created_at
++          };
++        })
++      };
++    });
++  }
++
++  findOnlineBookingRequestById(idOrRef: string): OnlineBookingRequestDTO | undefined {
++    const all = this.getOnlineBookingRequests();
++    return all.find(r => r.id === idOrRef || r.reference === idOrRef || r.externalReference === idOrRef);
++  }
++
++  createOnlineBookingRequest(payload: {
++    externalReference?: string;
++    source?: OnlineBookingSource;
++    roomTypeId: string;
++    checkInDate: string;
++    checkOutDate: string;
++    guestName: string;
++    guestPhone: string;
++    guestEmail?: string;
++    adults?: number;
++    children?: number;
++    roomsCount?: number;
++    specialRequests?: string;
++    payment?: {
++      gatewayReference: string;
++      amountPaise: number;
++      paymentMode: string;
++      verified: boolean;
++    } | null;
++  }, idempotencyKey?: string) {
++    if (idempotencyKey && this.data.idempotencyRecords && this.data.idempotencyRecords[idempotencyKey]) {
++      return {
++        ...this.data.idempotencyRecords[idempotencyKey],
++        isIdempotentReplay: true
++      };
++    }
++
++    const now = new Date().toISOString();
++    const todayStr = now.split("T")[0].replace(/-/g, "");
++
++    const roomTypes = this.getRoomTypes();
++    const rt = roomTypes.find(r => r.id === payload.roomTypeId || r.name.toLowerCase().includes(payload.roomTypeId.toLowerCase()));
++    const targetRoomTypeId = rt ? rt.id : payload.roomTypeId;
++
++    const inTime = new Date(payload.checkInDate).getTime();
++    const outTime = new Date(payload.checkOutDate).getTime();
++    const diffDays = Math.round((outTime - inTime) / 86400000);
++    const nights = Math.max(1, isNaN(diffDays) ? 1 : diffDays);
++
++    const baseRatePaise = rt?.base_rate_paise || 250000;
++    const gstRate = this.getEffectiveTaxRate("room_accommodation", baseRatePaise);
++    const totalRentPaise = baseRatePaise * nights * (payload.roomsCount || 1);
++    const gstPaise = Math.round(totalRentPaise * (gstRate / 100));
++    const grandTotalPaise = totalRentPaise + gstPaise;
++
++    let advancePaidPaise = 0;
++    let paymentStatus: OnlineBookingPaymentStatus = "pay_at_hotel";
++    let paymentRef: string | null = null;
++
++    if (payload.payment && payload.payment.verified) {
++      advancePaidPaise = payload.payment.amountPaise;
++      paymentStatus = advancePaidPaise >= grandTotalPaise ? "fully_paid" : "advance_paid";
++      paymentRef = payload.payment.gatewayReference;
++    }
++
++    const hexSuffix = crypto.randomBytes(2).toString("hex").toUpperCase();
++    const reference = `BK-${todayStr}-${hexSuffix}`;
++    const reqId = "req_" + crypto.randomUUID();
++    const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
++    const cancellationPolicy = "Free cancellation up to 48 hours before arrival. Within 48 hours, 1 night room charge applies.";
++
++    const bookingRequest: OnlineBookingRequestRecord = {
++      id: reqId,
++      reference,
++      external_reference: payload.externalReference || null,
++      source: payload.source || "website",
++      status: "new",
++      guest_name: payload.guestName,
++      guest_mobile: payload.guestPhone,
++      guest_email: payload.guestEmail || null,
++      check_in_date: payload.checkInDate,
++      check_out_date: payload.checkOutDate,
++      requested_room_type_id: targetRoomTypeId,
++      assigned_room_id: null,
++      assigned_reservation_id: null,
++      adults: Math.max(1, payload.adults || 1),
++      children: Math.max(0, payload.children || 0),
++      special_requests: payload.specialRequests || null,
++      quoted_base_rate_paise: baseRatePaise,
++      quoted_gst_percent: gstRate,
++      quoted_total_paise: grandTotalPaise,
++      advance_paid_paise: advancePaidPaise,
++      payment_status: paymentStatus,
++      payment_reference: paymentRef,
++      cancellation_policy_snapshot: cancellationPolicy,
++      rejection_reason: null,
++      handled_by_user_id: null,
++      expires_at: expiresAt,
++      created_at: now,
++      updated_at: now
++    };
++
++    if (!this.data.onlineBookingRequests) this.data.onlineBookingRequests = [];
++    if (!this.data.bookingGuests) this.data.bookingGuests = [];
++    if (!this.data.bookingStatusHistory) this.data.bookingStatusHistory = [];
++
++    this.data.onlineBookingRequests.push(bookingRequest);
++
++    // Lead guest
++    this.data.bookingGuests.push({
++      id: "bg_" + crypto.randomUUID(),
++      booking_request_id: reqId,
++      role: "Lead",
++      name: payload.guestName,
++      nationality: "Indian",
++      id_status: "missing",
++      created_at: now
++    });
++
++    // Additional adults
++    const totalAdults = Math.max(1, payload.adults || 1);
++    for (let i = 2; i <= totalAdults; i++) {
++      this.data.bookingGuests.push({
++        id: "bg_" + crypto.randomUUID(),
++        booking_request_id: reqId,
++        role: "Adult",
++        name: `Guest ${i} (Adult)`,
++        nationality: "Indian",
++        id_status: "missing",
++        created_at: now
++      });
++    }
++
++    // Children
++    const totalChildren = Math.max(0, payload.children || 0);
++    for (let j = 1; j <= totalChildren; j++) {
++      this.data.bookingGuests.push({
++        id: "bg_" + crypto.randomUUID(),
++        booking_request_id: reqId,
++        role: "Child",
++        name: `Child ${j}`,
++        nationality: "Indian",
++        id_status: "missing",
++        created_at: now
++      });
++    }
++
++    this.data.bookingStatusHistory.push({
++      id: "bsh_" + crypto.randomUUID(),
++      booking_request_id: reqId,
++      from_status: "new",
++      to_status: "new",
++      changed_by: "system",
++      reason: `Booking request received via ${payload.source || "website"}`,
++      created_at: now
++    });
++
++    if (payload.payment && payload.payment.verified) {
++      if (!this.data.externalPayments) this.data.externalPayments = [];
++      this.data.externalPayments.push({
++        id: "exp_" + crypto.randomUUID(),
++        booking_reference: reference,
++        gateway_reference: payload.payment.gatewayReference,
++        amount_paise: payload.payment.amountPaise,
++        payment_mode: payload.payment.paymentMode,
++        verified: true,
++        created_at: now
++      });
++    }
++
++    // Emit notification for Reception
++    this.createAlarm({
++      title: `New Online Booking: ${payload.guestName} (${reference})`,
++      description: `New online booking request for ${rt?.name || 'Room'}. Dates: ${payload.checkInDate} to ${payload.checkOutDate}. Pax: ${bookingRequest.adults} Adults, ${bookingRequest.children} Children. Quoted: ₹${Math.floor(grandTotalPaise / 100)}.`,
++      category: "front_desk",
++      urgency: "low",
++      targetRoles: ["reception", "manager", "owner"],
++      roomNumber: undefined
++    });
++
++    const response = {
++      success: true,
++      bookingReference: reference,
++      externalReference: payload.externalReference,
++      status: "new",
++      source: payload.source || "website",
++      roomTypeName: rt?.name || "Room",
++      checkInDate: payload.checkInDate,
++      checkOutDate: payload.checkOutDate,
++      nights,
++      grandTotalPaise,
++      grandTotalRupees: Math.floor(grandTotalPaise / 100),
++      advancePaidPaise,
++      advancePaidRupees: Math.floor(advancePaidPaise / 100),
++      balanceDuePaise: Math.max(0, grandTotalPaise - advancePaidPaise),
++      balanceDueRupees: Math.floor(Math.max(0, grandTotalPaise - advancePaidPaise) / 100),
++      expiresAt
++    };
++
++    if (idempotencyKey) {
++      if (!this.data.idempotencyRecords) this.data.idempotencyRecords = {};
++    if (!this.data.roomBlocks) this.data.roomBlocks = [];
++    if (!this.data.calendarAlerts) this.data.calendarAlerts = [];
++    if (!this.data.restaurantTables) this.data.restaurantTables = [];
++    if (!this.data.staffShifts) this.data.staffShifts = [];
++    if (!this.data.housekeepingTasks) this.data.housekeepingTasks = [];
++    if (!this.data.servicesCatalogue) this.data.servicesCatalogue = [];
++    if (!this.data.roomItemCatalogue) this.data.roomItemCatalogue = [];
++    if (!this.data.settingHistory) this.data.settingHistory = [];
++    if (!this.data.emailLogs) this.data.emailLogs = [];
++    if (!this.data.taxCategories) this.data.taxCategories = [];
++    if (!this.data.accommodationSlabs) this.data.accommodationSlabs = [];
++      this.data.idempotencyRecords[idempotencyKey] = response;
++    }
++
++    this.save();
++    return response;
++  }
++
++  acceptOnlineBookingRequest(id: string, assignedRoomId: string, staffUserId: string, upgradeDowngradeReason?: string) {
++    const req = (this.data.onlineBookingRequests || []).find(r => r.id === id || r.reference === id);
++    if (!req) {
++      throw new Error("Online booking request not found.");
++    }
++
++    // Concurrency guard: If already handled, throw informative message
++    if (req.status !== "new" && req.status !== "under_review") {
++      const handler = this.getUsers().find(u => u.id === req.handled_by_user_id);
++      throw new Error(`Already handled by ${handler?.full_name || "another staff member"} (${req.status})`);
++    }
++
++    const room = this.findRoomById(assignedRoomId);
++    if (!room) {
++      throw new Error("Assigned room does not exist.");
++    }
++    if (room.status === "blocked" || room.status === "maintenance") {
++      throw new Error(`Room ${room.room_number} is currently ${room.status} and cannot be assigned.`);
++    }
++
++    // Exclusion check: atomic collision guard
++    if (!this.isRoomAvailableForStay(assignedRoomId, req.check_in_date, req.check_out_date)) {
++      throw new Error(`Room ${room.room_number} is already booked or occupied for the requested dates (${req.check_in_date} to ${req.check_out_date}).`);
++    }
++
++    if (room.room_type_id !== req.requested_room_type_id && !upgradeDowngradeReason) {
++      throw new Error("Changing room type requires a documented reason and manager approval.");
++    }
++
++    const now = new Date().toISOString();
++
++    let guest = this.findGuestByMobile(req.guest_mobile);
++    if (!guest) {
++      guest = {
++        id: "gst_" + crypto.randomUUID(),
++        full_name: req.guest_name,
++        mobile: req.guest_mobile,
++        email: req.guest_email || null,
++        visits_count: 1,
++        created_at: now
++      };
++      this.data.guests.push(guest);
++    } else {
++      guest.visits_count += 1;
++      if (req.guest_email) guest.email = req.guest_email;
++    }
++
++    const resId = "res_" + crypto.randomUUID();
++    const reservation: ReservationRecord = {
++      id: resId,
++      guest_id: guest.id,
++      status: "confirmed",
++      booked_by: "Reception Staff",
++      source: "website",
++      external_reference: req.external_reference,
++      booking_reference: req.reference,
++      special_requests: req.special_requests,
++      created_at: now,
++      updated_at: now
++    };
++
++    const rrId = "rr_" + crypto.randomUUID();
++    const reservationRoom: ReservationRoomRecord = {
++      id: rrId,
++      reservation_id: resId,
++      room_id: assignedRoomId,
++      check_in_date: req.check_in_date,
++      check_out_date: req.check_out_date,
++      rate_per_night_paise: req.quoted_base_rate_paise,
++      gst_rate_percent: req.quoted_gst_percent,
++      status: "confirmed",
++      created_at: now
++    };
++
++    this.data.reservations.push(reservation);
++    this.data.reservationRooms.push(reservationRoom);
++
++    req.assigned_room_id = assignedRoomId;
++    req.assigned_reservation_id = resId;
++    req.handled_by_user_id = staffUserId;
++    req.updated_at = now;
++
++    const guests = (this.data.bookingGuests || []).filter(g => g.booking_request_id === req.id);
++    const allVerified = guests.length > 0 && guests.every(g => g.id_status === "verified" || g.role === "Child");
++    const nextStatus: OnlineBookingStatus = allVerified ? "ready_for_arrival" : "id_pending";
++
++    const oldStatus = req.status;
++    req.status = nextStatus;
++
++    this.data.bookingStatusHistory.push({
++      id: "bsh_" + crypto.randomUUID(),
++      booking_request_id: req.id,
++      from_status: oldStatus,
++      to_status: "accepted",
++      changed_by: staffUserId,
++      reason: upgradeDowngradeReason || `Accepted and assigned Room ${room.room_number}`,
++      created_at: now
++    });
++
++    this.data.bookingStatusHistory.push({
++      id: "bsh_" + crypto.randomUUID(),
++      booking_request_id: req.id,
++      from_status: "accepted",
++      to_status: nextStatus,
++      changed_by: staffUserId,
++      reason: allVerified ? "All guest IDs verified" : "Awaiting guest ID upload",
++      created_at: now
++    });
++
++    const rawToken = crypto.randomBytes(32).toString("hex");
++    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
++    const linkExpiresAt = new Date(new Date(req.check_out_date).getTime() + 86400000).toISOString();
++
++    if (!this.data.preArrivalLinks) this.data.preArrivalLinks = [];
++    this.data.preArrivalLinks.push({
++      id: "pal_" + crypto.randomUUID(),
++      booking_request_id: req.id,
++      token_hash: tokenHash,
++      raw_token: rawToken,
++      consent_obtained: false,
++      expires_at: linkExpiresAt,
++      created_at: now
++    });
++
++    if (!this.data.bookingMessages) this.data.bookingMessages = [];
++    this.data.bookingMessages.push({
++      id: "msg_" + crypto.randomUUID(),
++      booking_request_id: req.id,
++      channel: "email",
++      template_name: "booking_confirmation_voucher",
++      recipient: req.guest_email || req.guest_mobile,
++      payload: {
++        reference: req.reference,
++        roomNumber: room.room_number,
++        preArrivalUrl: `/pre-arrival/${rawToken}`
++      },
++      status: "sent",
++      sent_at: now,
++      created_at: now
++    });
++
++    this.data.bookingMessages.push({
++      id: "msg_" + crypto.randomUUID(),
++      booking_request_id: req.id,
++      channel: "whatsapp",
++      template_name: "booking_confirmation_voucher",
++      recipient: req.guest_mobile,
++      payload: {
++        reference: req.reference,
++        roomNumber: room.room_number,
++        preArrivalUrl: `/pre-arrival/${rawToken}`
++      },
++      status: "sent",
++      sent_at: now,
++      created_at: now
++    });
++
++    this.save();
++    return {
++      success: true,
++      booking: this.findOnlineBookingRequestById(req.id),
++      preArrivalToken: rawToken,
++      preArrivalUrl: `/pre-arrival/${rawToken}`
++    };
++  }
++
++  rejectOnlineBookingRequest(id: string, staffUserId: string, reason: string) {
++    if (!reason || !reason.trim()) {
++      throw new Error("A rejection reason is mandatory.");
++    }
++
++    const req = (this.data.onlineBookingRequests || []).find(r => r.id === id || r.reference === id);
++    if (!req) {
++      throw new Error("Online booking request not found.");
++    }
++
++    if (req.status !== "new" && req.status !== "under_review") {
++      const handler = this.getUsers().find(u => u.id === req.handled_by_user_id);
++      throw new Error(`Already handled by ${handler?.full_name || "another staff member"} (${req.status})`);
++    }
++
++    const now = new Date().toISOString();
++    const oldStatus = req.status;
++    req.status = "rejected";
++    req.rejection_reason = reason.trim();
++    req.handled_by_user_id = staffUserId;
++    req.updated_at = now;
++
++    if (req.advance_paid_paise > 0) {
++      req.payment_status = "refund_pending";
++    }
++
++    this.data.bookingStatusHistory.push({
++      id: "bsh_" + crypto.randomUUID(),
++      booking_request_id: req.id,
++      from_status: oldStatus,
++      to_status: "rejected",
++      changed_by: staffUserId,
++      reason: reason.trim(),
++      created_at: now
++    });
++
++    if (!this.data.bookingMessages) this.data.bookingMessages = [];
++    this.data.bookingMessages.push({
++      id: "msg_" + crypto.randomUUID(),
++      booking_request_id: req.id,
++      channel: "email",
++      template_name: "booking_rejected",
++      recipient: req.guest_email || req.guest_mobile,
++      payload: {
++        reference: req.reference,
++        reason: reason.trim(),
++        refundStatus: req.payment_status === "refund_pending" ? "Advance payment flagged for manager refund approval" : "No payment collected"
++      },
++      status: "sent",
++      sent_at: now,
++      created_at: now
++    });
++
++    this.save();
++    return { success: true, booking: this.findOnlineBookingRequestById(req.id) };
++  }
++
++  expireStaleOnlineBookingRequests(currentTime = new Date()): OnlineBookingRequestRecord[] {
++    const nowIso = currentTime.toISOString();
++    const expiredList: OnlineBookingRequestRecord[] = [];
++
++    for (const req of (this.data.onlineBookingRequests || [])) {
++      if ((req.status === "new" || req.status === "under_review") && new Date(req.expires_at) <= currentTime) {
++        const oldStatus = req.status;
++        req.status = "expired";
++        req.rejection_reason = "Request expired due to lack of staff confirmation within 24 hours";
++        req.updated_at = nowIso;
++
++        this.data.bookingStatusHistory.push({
++          id: "bsh_" + crypto.randomUUID(),
++          booking_request_id: req.id,
++          from_status: oldStatus,
++          to_status: "expired",
++          changed_by: "system",
++          reason: "Expired automatically on SLA schedule",
++          created_at: nowIso
++        });
++
++        if (!this.data.bookingMessages) this.data.bookingMessages = [];
++        this.data.bookingMessages.push({
++          id: "msg_" + crypto.randomUUID(),
++          booking_request_id: req.id,
++          channel: "email",
++          template_name: "booking_expired",
++          recipient: req.guest_email || req.guest_mobile,
++          payload: { reference: req.reference, reason: "Expired automatically after 24 hours without confirmation." },
++          status: "sent",
++          sent_at: nowIso,
++          created_at: nowIso
++        });
++
++        expiredList.push(req);
++      }
++    }
++
++    if (expiredList.length > 0) {
++      this.save();
++    }
++    return expiredList;
++  }
++
++  findPreArrivalLink(token: string) {
++    if (!token) return null;
++    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
++    const link = (this.data.preArrivalLinks || []).find(l => l.token_hash === tokenHash || l.raw_token === token);
++    if (!link) return null;
++
++    if (new Date() > new Date(link.expires_at)) {
++      return null;
++    }
++
++    const booking = (this.data.onlineBookingRequests || []).find(r => r.id === link.booking_request_id);
++    if (!booking) return null;
++
++    if (["checked_in", "rejected", "expired", "cancelled", "no_show"].includes(booking.status)) {
++      return null;
++    }
++
++    const bookingDTO = this.findOnlineBookingRequestById(booking.id);
++    return { link, booking: bookingDTO };
++  }
++
++  submitPreArrivalGuestData(rawToken: string, payload: PreArrivalSubmitPayload) {
++    const found = this.findPreArrivalLink(rawToken);
++    if (!found) {
++      throw new Error("Invalid or expired pre-arrival link.");
++    }
++
++    if (!payload.consentObtained) {
++      throw new Error("You must review and consent to the identity verification and data privacy notice.");
++    }
++
++    const { link, booking } = found;
++    const now = new Date().toISOString();
++    link.consent_obtained = true;
++    link.consent_timestamp = now;
++
++    if (!this.data.bookingIdDocuments) this.data.bookingIdDocuments = [];
++
++    for (const gInput of payload.guests) {
++      let guestRecord: BookingGuestRecord | undefined = this.data.bookingGuests.find(g =>
++        g.booking_request_id === booking!.id &&
++        (g.id === gInput.guestId || (g.role === gInput.role && g.name === gInput.name))
++      );
++
++      if (!guestRecord) {
++        guestRecord = {
++          id: "bg_" + crypto.randomUUID(),
++          booking_request_id: booking!.id,
++          role: gInput.role,
++          name: gInput.name,
++          date_of_birth: gInput.dateOfBirth || null,
++          gender: gInput.gender || null,
++          nationality: gInput.nationality || "Indian",
++          passport_number: gInput.passportNumber ? `enc_${gInput.passportNumber}` : null,
++          visa_number: gInput.visaNumber ? `enc_${gInput.visaNumber}` : null,
++          visa_expiry_date: gInput.visaExpiryDate || null,
++          id_status: "missing",
++          created_at: now
++        };
++        this.data.bookingGuests.push(guestRecord);
++      } else {
++        guestRecord.name = gInput.name;
++        if (gInput.dateOfBirth) guestRecord.date_of_birth = gInput.dateOfBirth;
++        if (gInput.gender) guestRecord.gender = gInput.gender;
++        if (gInput.nationality) guestRecord.nationality = gInput.nationality;
++        if (gInput.passportNumber) guestRecord.passport_number = `enc_${gInput.passportNumber}`;
++        if (gInput.visaNumber) guestRecord.visa_number = `enc_${gInput.visaNumber}`;
++        if (gInput.visaExpiryDate) guestRecord.visa_expiry_date = gInput.visaExpiryDate;
++      }
++
++      if (guestRecord.date_of_birth) {
++        const arrivalDate = new Date(booking!.checkInDate);
++        const dob = new Date(guestRecord.date_of_birth);
++        let age = arrivalDate.getFullYear() - dob.getFullYear();
++        const m = arrivalDate.getMonth() - dob.getMonth();
++        if (m < 0 || (m === 0 && arrivalDate.getDate() < dob.getDate())) {
++          age--;
++        }
++        guestRecord.age = Math.max(0, age);
++      }
++
++      if (guestRecord.nationality && guestRecord.nationality !== "Indian") {
++        if (!this.data.complianceTasks) this.data.complianceTasks = [];
++        this.data.complianceTasks.push({
++          id: "task_form_c_" + crypto.randomUUID(),
++          stay_id: booking!.assignedReservationId || "online_booking",
++          guest_id: guestRecord.id,
++          type: "form_c",
++          guest_name: guestRecord.name,
++          status: "pending",
++          notes: `Passport: ${gInput.passportNumber || "N/A"}, Visa: ${gInput.visaNumber || "N/A"}, Country: ${guestRecord.nationality}`,
++          created_at: now
++        });
++      }
++
++      if (gInput.imageBase64 || gInput.idNumber) {
++        const idType = gInput.idType || "Voter ID";
++        const rawId = gInput.idNumber || "WB" + Math.floor(100000 + Math.random() * 900000);
++        const masked = rawId.slice(-4).padStart(rawId.length, "•");
++        const docId = "doc_" + crypto.randomUUID();
++
++        const vaultOriginal = `vault/${booking!.reference}/${guestRecord.id}_original.jpg`;
++        const vaultCropped = `vault/${booking!.reference}/${guestRecord.id}_cropped.jpg`;
++
++        const existingDoc = this.data.bookingIdDocuments.find(d => d.booking_guest_id === guestRecord!.id);
++        if (existingDoc) {
++          existingDoc.id_type = idType;
++          existingDoc.id_number_masked = masked;
++          existingDoc.id_number_encrypted = `enc_${rawId}`;
++          existingDoc.vault_original_key = vaultOriginal;
++          existingDoc.vault_cropped_key = vaultCropped;
++          existingDoc.ocr_confidence = 0.95;
++          existingDoc.ocr_raw_data = { name: guestRecord.name, dob: guestRecord.date_of_birth, idType, idNumber: rawId };
++        } else {
++          this.data.bookingIdDocuments.push({
++            id: docId,
++            booking_guest_id: guestRecord.id,
++            id_type: idType,
++            id_number_masked: masked,
++            id_number_encrypted: `enc_${rawId}`,
++            vault_original_key: vaultOriginal,
++            vault_cropped_key: vaultCropped,
++            ocr_confidence: 0.95,
++            ocr_raw_data: { name: guestRecord.name, dob: guestRecord.date_of_birth, idType, idNumber: rawId },
++            created_at: now
++          });
++        }
++
++        guestRecord.id_status = "uploaded";
++      }
++    }
++
++    this.save();
++    return { success: true, booking: this.findOnlineBookingRequestById(booking!.id) };
++  }
++
++  verifyBookingGuestId(guestId: string, staffUserId: string) {
++    const guest = (this.data.bookingGuests || []).find(g => g.id === guestId);
++    if (!guest) throw new Error("Booking guest not found.");
++
++    const doc = (this.data.bookingIdDocuments || []).find(d => d.booking_guest_id === guest.id);
++    const now = new Date().toISOString();
++
++    if (doc) {
++      doc.verified_by = staffUserId;
++      doc.verified_at = now;
++      doc.rejection_reason = null;
++    }
++
++    guest.id_status = "verified";
++
++    const booking = (this.data.onlineBookingRequests || []).find(r => r.id === guest.booking_request_id);
++    if (booking) {
++      const allGuests = (this.data.bookingGuests || []).filter(g => g.booking_request_id === booking.id);
++      const allRequiredVerified = allGuests.every(g => g.id_status === "verified" || g.role === "Child");
++
++      if (allRequiredVerified && booking.assigned_room_id && booking.status === "id_pending") {
++        const oldStatus = booking.status;
++        booking.status = "ready_for_arrival";
++        booking.updated_at = now;
++
++        this.data.bookingStatusHistory.push({
++          id: "bsh_" + crypto.randomUUID(),
++          booking_request_id: booking.id,
++          from_status: oldStatus,
++          to_status: "ready_for_arrival",
++          changed_by: staffUserId,
++          reason: "All required guest IDs verified by staff",
++          created_at: now
++        });
++      }
++    }
++
++    this.save();
++    return { success: true, guest, booking: booking ? this.findOnlineBookingRequestById(booking.id) : undefined };
++  }
++
++  requestBookingGuestIdReupload(guestId: string, staffUserId: string, reason: string) {
++    if (!reason || !reason.trim()) {
++      throw new Error("Re-upload request reason is mandatory.");
++    }
++    const guest = (this.data.bookingGuests || []).find(g => g.id === guestId);
++    if (!guest) throw new Error("Booking guest not found.");
++
++    const doc = (this.data.bookingIdDocuments || []).find(d => d.booking_guest_id === guest.id);
++    const now = new Date().toISOString();
++
++    guest.id_status = "rejected";
++    if (doc) {
++      doc.rejection_reason = reason.trim();
++    }
++
++    const booking = (this.data.onlineBookingRequests || []).find(r => r.id === guest.booking_request_id);
++    if (booking) {
++      const link = (this.data.preArrivalLinks || []).find(l => l.booking_request_id === booking.id);
++      if (!this.data.bookingMessages) this.data.bookingMessages = [];
++      this.data.bookingMessages.push({
++        id: "msg_" + crypto.randomUUID(),
++        booking_request_id: booking.id,
++        channel: "email",
++        template_name: "id_reupload_requested",
++        recipient: booking.guest_email || booking.guest_mobile,
++        payload: {
++          reference: booking.reference,
++          guestName: guest.name,
++          reason: reason.trim(),
++          preArrivalUrl: link ? `/pre-arrival/${link.raw_token}` : ""
++        },
++        status: "sent",
++        sent_at: now,
++        created_at: now
++      });
++    }
++
++    this.save();
++    return { success: true, guest };
++  }
++
++  checkInOnlineBooking(bookingId: string, payload: { allocations: CheckinRoomAllocation[]; advancePaidPaise?: number; paymentMode?: string }, staffUserId: string) {
++    const booking = (this.data.onlineBookingRequests || []).find(r => r.id === bookingId || r.reference === bookingId);
++    if (!booking) {
++      throw new Error("Online booking request not found.");
++    }
++
++    const checkinResult = this.completeCheckin(
++      payload.allocations,
++      payload.advancePaidPaise || booking.advance_paid_paise || 0,
++      payload.paymentMode || "Cash",
++      staffUserId
++    );
++
++    const now = new Date().toISOString();
++    const oldStatus = booking.status;
++    booking.status = "checked_in";
++    booking.updated_at = now;
++
++    const link = (this.data.preArrivalLinks || []).find(l => l.booking_request_id === booking.id);
++    if (link) {
++      link.used_at = now;
++    }
++
++    this.data.bookingStatusHistory.push({
++      id: "bsh_" + crypto.randomUUID(),
++      booking_request_id: booking.id,
++      from_status: oldStatus,
++      to_status: "checked_in",
++      changed_by: staffUserId,
++      reason: `Checked-in via Front Desk Check-in Service (Group Booking ${checkinResult.groupBookingId})`,
++      created_at: now
++    });
++
++    this.save();
++    return {
++      success: true,
++      checkinResult,
++      booking: this.findOnlineBookingRequestById(booking.id)
++    };
++  }
++
++  // ==========================================
++  // GST ENGINE & TAX SETTINGS
++  // ==========================================
++  getSettingValue<T>(key: string, fallback: T): T {
++    const rec = this.getSetting(key);
++    if (!rec) return fallback;
++    try {
++      return JSON.parse(rec.value) as T;
++    } catch {
++      return (rec.value as unknown) as T;
++    }
++  }
++
++  // GST & Tax Engine Settings Helpers
++  getGstEngineConfig(): GstEngineConfig {
++    return {
++      registrationType: this.getSettingValue<GstRegistrationType>("gst_registration_type", "regular"),
++      propertyGstin: this.getSettingValue<string>("gstin", "19BDJPD6308M1Z9"),
++      restaurantGstin: this.getSettingValue<string>("gstin_restaurant", "19BDJPD6308M1Z9"),
++      stateCode: this.getSettingValue<string>("property_state_code", "19"),
++      igstEnabled: this.getSettingValue<boolean>("gst_igst_enabled", false),
++      defaultPricingMode: this.getSettingValue<PricingMode>("gst_pricing_mode", "exclusive"),
++      roundingPolicy: this.getSettingValue<RoundingPolicy>("gst_rounding_policy", "invoice"),
++      invoicePrefix: this.getSettingValue<string>("invoice_prefix", "CV/"),
++      compositionDisclaimer: this.getSettingValue<string>("gst_composition_disclaimer", "Composition taxable person, not eligible to collect tax on supplies.")
++    };
++  }
++
++  getTaxCategories(): GstTaxCategory[] {
++    if (!this.data.taxCategories) this.data.taxCategories = [];
++    return [...this.data.taxCategories];
++  }
++
++  insertTaxCategory(cat: GstTaxCategory) {
++    if (!this.data.taxCategories) this.data.taxCategories = [];
++    const idx = this.data.taxCategories.findIndex(c => c.id === cat.id);
++    if (idx >= 0) {
++      this.data.taxCategories[idx] = cat;
++    } else {
++      this.data.taxCategories.push(cat);
++    }
++    this.save();
++  }
++
++  updateTaxCategory(id: string, updates: Partial<GstTaxCategory>) {
++    if (!this.data.taxCategories) this.data.taxCategories = [];
++    const cat = this.data.taxCategories.find(c => c.id === id);
++    if (cat) {
++      Object.assign(cat, updates);
++      this.save();
++    }
++    return cat;
++  }
++
++  getAccommodationSlabs(): AccommodationSlabRule[] {
++    if (!this.data.accommodationSlabs) this.data.accommodationSlabs = [];
++    return [...this.data.accommodationSlabs];
++  }
++
++  insertAccommodationSlab(slab: AccommodationSlabRule) {
++    if (!this.data.accommodationSlabs) this.data.accommodationSlabs = [];
++    const idx = this.data.accommodationSlabs.findIndex(s => s.id === slab.id);
++    if (idx >= 0) {
++      this.data.accommodationSlabs[idx] = slab;
++    } else {
++      this.data.accommodationSlabs.push(slab);
++    }
++    this.save();
++  }
++
++  updateAccommodationSlab(id: string, updates: Partial<AccommodationSlabRule>) {
++    if (!this.data.accommodationSlabs) this.data.accommodationSlabs = [];
++    const slab = this.data.accommodationSlabs.find(s => s.id === id);
++    if (slab) {
++      Object.assign(slab, updates);
++      this.save();
++    }
++    return slab;
++  }
++
++  getSettingHistory(category?: string): SettingHistoryRecord[] {
++    if (!this.data.settingHistory) this.data.settingHistory = [];
++    const list = category
++      ? this.data.settingHistory.filter(h => h.category === category)
++      : this.data.settingHistory;
++    return [...list].reverse();
++  }
++
++  insertSettingHistory(record: SettingHistoryRecord) {
++    if (!this.data.settingHistory) this.data.settingHistory = [];
++    this.data.settingHistory.push(record);
++    this.save();
++  }
++
++  revertSetting(historyId: string, revertedBy: string, revertedByName: string): { success: boolean; revertedKey: string; revertedValue: string } {
++    if (!this.data.settingHistory) this.data.settingHistory = [];
++    const item = this.data.settingHistory.find(h => h.id === historyId);
++    if (!item) {
++      throw new Error(`Setting history record ${historyId} not found`);
++    }
++    if (!item.is_revertible) {
++      throw new Error("Financial and tax settings cannot be automatically reverted. Please update manually with 2FA authorization.");
++    }
++
++    const currentSetting = this.getSetting(item.key);
++    const currentValue = currentSetting ? currentSetting.value : "";
++
++    this.insertSetting({
++      key: item.key,
++      value: item.old_value,
++      category: item.category,
++      updated_by: revertedBy,
++      updated_by_name: revertedByName,
++      updated_at: new Date().toISOString()
++    });
++
++    this.insertSettingHistory({
++      id: "sh_" + crypto.randomUUID(),
++      key: item.key,
++      old_value: currentValue,
++      new_value: item.old_value,
++      category: item.category,
++      changed_by: revertedBy,
++      changed_by_name: revertedByName,
++      reason: `Reverted to previous state from history record ${historyId}`,
++      is_revertible: true,
++      created_at: new Date().toISOString()
++    });
++
++    return { success: true, revertedKey: item.key, revertedValue: item.old_value };
++  }
++
++  getServicesCatalogue(): ServiceExtraItemRecord[] {
++    if (!this.data.servicesCatalogue) this.data.servicesCatalogue = [];
++    return [...this.data.servicesCatalogue];
++  }
++
++  insertServiceExtraItem(item: ServiceExtraItemRecord) {
++    if (!this.data.servicesCatalogue) this.data.servicesCatalogue = [];
++    const idx = this.data.servicesCatalogue.findIndex(s => s.id === item.id);
++    if (idx >= 0) {
++      this.data.servicesCatalogue[idx] = item;
++    } else {
++      this.data.servicesCatalogue.push(item);
++    }
++    this.save();
++  }
++
++  updateServiceExtraItem(id: string, updates: Partial<ServiceExtraItemRecord>) {
++    if (!this.data.servicesCatalogue) this.data.servicesCatalogue = [];
++    const item = this.data.servicesCatalogue.find(s => s.id === id);
++    if (item) {
++      Object.assign(item, updates, { updated_at: new Date().toISOString() });
++      this.save();
++    }
++    return item;
++  }
++
++  // ==========================================
++  // RESERVATION MANAGEMENT
++  // ==========================================
++  findReservationById(id: string): ReservationRecord | undefined {
++    return this.data.reservations.find(r => r.id === id);
++  }
++
++  updateReservation(id: string, updates: Partial<ReservationRecord>): ReservationRecord | null {
++    const res = this.data.reservations.find(r => r.id === id);
++    if (!res) return null;
++    Object.assign(res, updates, { updated_at: new Date().toISOString() });
++    this.save();
++    return res;
++  }
++
++  findReservationRoomByReservationId(resId: string): ReservationRoomRecord | undefined {
++    return this.data.reservationRooms.find(rr => rr.reservation_id === resId);
++  }
++
++  updateReservationRoom(id: string, updates: Partial<ReservationRoomRecord>): ReservationRoomRecord | null {
++    const rr = this.data.reservationRooms.find(r => r.id === id);
++    if (!rr) return null;
++    Object.assign(rr, updates);
++    this.save();
++    return rr;
++  }
++
++  cancelReservation(resId: string, reason: string): { success: boolean; cancellationFeePaise: number } {
++    const res = this.data.reservations.find(r => r.id === resId);
++    if (!res) throw new Error("Reservation not found");
++    if (res.status === "cancelled") throw new Error("Reservation is already cancelled");
++    if (res.status === "checked_in") throw new Error("Checked-in reservation cannot be cancelled directly; please check out instead");
++
++    const now = new Date();
++    const rr = this.data.reservationRooms.find(r => r.reservation_id === resId);
++    let feePaise = 0;
++    if (rr) {
++      const policy = this.getSettingValue<string>("cancellation_policy", "24h_full_refund");
++      const checkInDate = new Date(rr.check_in_date);
++      const hoursUntilCheckIn = (checkInDate.getTime() - now.getTime()) / (1000 * 60 * 60);
++
++      if (policy === "non_refundable" || policy === "first_night_fee") {
++        feePaise = rr.rate_per_night_paise;
++      } else {
++        if (hoursUntilCheckIn < 24) {
++          feePaise = rr.rate_per_night_paise;
++        }
++      }
++      rr.status = "cancelled";
++    }
++    res.status = "cancelled";
++    (res as any).cancel_reason = reason;
++    (res as any).cancellation_fee_paise = feePaise;
++    res.updated_at = now.toISOString();
++    this.save();
++    return { success: true, cancellationFeePaise: feePaise };
++  }
++
++  extendReservation(resId: string, newCheckOutDate: string): { success: boolean; newCheckOutDate: string; additionalNights: number; additionalPaise: number } {
++    const res = this.data.reservations.find(r => r.id === resId);
++    if (!res) throw new Error("Reservation not found");
++    const rr = this.data.reservationRooms.find(r => r.reservation_id === resId);
++    if (!rr) throw new Error("Reservation room not found");
++
++    const oldOut = new Date(rr.check_out_date);
++    const newOut = new Date(newCheckOutDate);
++    if (newOut.getTime() <= oldOut.getTime()) {
++      throw new Error("New check-out date must be after current check-out date.");
++    }
++
++    if (!this.isRoomAvailableForStay(rr.room_id, rr.check_out_date, newCheckOutDate, resId)) {
++      throw new Error("Cannot extend: Room is booked or occupied by another guest for the requested extension period.");
++    }
++
++    const additionalNights = Math.max(1, Math.round((newOut.getTime() - oldOut.getTime()) / (1000 * 60 * 60 * 24)));
++    const additionalPaise = additionalNights * rr.rate_per_night_paise;
++
++    rr.check_out_date = newCheckOutDate;
++    res.updated_at = new Date().toISOString();
++    this.save();
++    return { success: true, newCheckOutDate, additionalNights, additionalPaise };
++  }
++
++  changeReservationRoom(resId: string, newRoomId: string, reason?: string): { success: boolean; newRoomNumber: string } {
++    const res = this.data.reservations.find(r => r.id === resId);
++    if (!res) throw new Error("Reservation not found");
++    const rr = this.data.reservationRooms.find(r => r.reservation_id === resId);
++    if (!rr) throw new Error("Reservation room not found");
++
++    const targetRoom = this.findRoomById(newRoomId);
++    if (!targetRoom) throw new Error("Target room not found");
++
++    if (!this.isRoomAvailableForStay(newRoomId, rr.check_in_date, rr.check_out_date, resId)) {
++      throw new Error(`Room ${targetRoom.room_number} is not available for ${rr.check_in_date} to ${rr.check_out_date}.`);
++    }
++
++    const oldRoom = this.findRoomById(rr.room_id);
++    rr.room_id = newRoomId;
++    (res as any).room_change_log = (res as any).room_change_log || [];
++    (res as any).room_change_log.push({
++      fromRoomNumber: oldRoom?.room_number || "Unknown",
++      toRoomNumber: targetRoom.room_number,
++      reason: reason || "Room change requested by guest/staff",
++      timestamp: new Date().toISOString()
++    });
++    res.updated_at = new Date().toISOString();
++    this.save();
++    return { success: true, newRoomNumber: targetRoom.room_number };
++  }
++
++  getReservationCalendar(startDate: string, endDate: string) {
++    const rooms = this.getRooms();
++    const reservationRooms = this.getReservationRooms();
++    const reservations = this.getReservations();
++    const guests = this.getGuests();
++    const stays = this.getStays();
++
++    const start = new Date(startDate);
++    const end = new Date(endDate);
++    const dates: string[] = [];
++    const cur = new Date(start);
++    while (cur <= end) {
++      dates.push(cur.toISOString().split("T")[0]);
++      cur.setDate(cur.getDate() + 1);
++    }
++
++    const roomRows = rooms.map(room => {
++      const dayStatuses: Record<string, { status: "available" | "occupied" | "reserved" | "blocked"; guestName?: string; reservationId?: string; stayId?: string }> = {};
++
++      for (const d of dates) {
++        if (room.status === "blocked" || room.status === "maintenance") {
++          dayStatuses[d] = { status: "blocked" };
++          continue;
++        }
++
++        // Check active stays
++        const activeStay = stays.find(s => {
++          if (s.room_id !== room.id || s.status !== "active") return false;
++          return d >= s.check_in_date && d < s.check_out_date;
++        });
++
++        if (activeStay) {
++          const leadGuest = guests.find(g => g.id === activeStay.group_booking_id);
++          dayStatuses[d] = {
++            status: "occupied",
++            stayId: activeStay.id,
++            guestName: leadGuest?.full_name || "Occupied"
++          };
++          continue;
++        }
++
++        // Check active reservations
++        const activeResRoom = reservationRooms.find(rr => {
++          if (rr.room_id !== room.id || !["confirmed", "held"].includes(rr.status)) return false;
++          return d >= rr.check_in_date && d < rr.check_out_date;
++        });
++
++        if (activeResRoom) {
++          const resObj = reservations.find(r => r.id === activeResRoom.reservation_id);
++          const guest = resObj ? guests.find(g => g.id === resObj.guest_id) : undefined;
++          dayStatuses[d] = {
++            status: "reserved",
++            reservationId: activeResRoom.reservation_id,
++            guestName: guest?.full_name || "Reserved"
++          };
++          continue;
++        }
++
++        dayStatuses[d] = { status: "available" };
++      }
++
++      return {
++        id: room.id,
++        roomNumber: room.room_number,
++        floor: room.floor,
++        roomTypeId: room.room_type_id,
++        status: room.status,
++        dayStatuses
++      };
++    });
++
++    return { dates, rooms: roomRows };
++  }
++
++  // ==========================================
++  // INVOICE & ORDER HELPERS
++  // ==========================================
++  findInvoiceById(id: string): InvoiceRecord | undefined {
++    return (this.data.invoices || []).find(i => i.id === id);
++  }
++
++  updateInvoice(id: string, updates: Partial<InvoiceRecord>): InvoiceRecord | null {
++    const inv = this.findInvoiceById(id);
++    if (!inv) return null;
++    Object.assign(inv, updates);
++    this.save();
++    return inv;
++  }
++
++  confirmOrderByPhone(orderId: string, staffUserId: string, staffName: string): { success: boolean; order?: OrderRecord; error?: string } {
++    const order = this.data.orders.find(o => o.id === orderId);
++    if (!order) return { success: false, error: "Order not found" };
++    const now = new Date().toISOString();
++    order.call_confirmed_by = staffUserId;
++    order.call_confirmed_at = now;
++    order.updated_at = now;
++    this.save();
++    return { success: true, order };
++  }
++
++  resendInvoiceEmail(invoiceId: string, recipient?: string, staffUserId?: string) {
++    const inv = this.data.invoices.find(i => i.id === invoiceId || i.invoice_number === invoiceId);
++    if (!inv) throw new Error("Invoice not found");
++    return { success: true, message: "Invoice sent to " + (recipient || inv.customer_email || inv.customer_mobile) };
++  }
++
++  insertRoomItemCatalogue(item: RoomItemCatalogueRecord) {
++    if (!this.data.roomItemCatalogue) this.data.roomItemCatalogue = [];
++    this.data.roomItemCatalogue.push(item);
++    this.save();
++  }
++
++  getRoomItemCatalogue(): RoomItemCatalogueRecord[] {
++    return [...(this.data.roomItemCatalogue || [])];
++  }
++
++  // ==========================================
++  // TABLES & SHIFTS
++  // ==========================================
++  ensureTables() {
++    if (!this.data.restaurantTables || this.data.restaurantTables.length === 0) {
++      const now = new Date().toISOString();
++      this.data.restaurantTables = Array.from({ length: 12 }, (_, i) => ({
++        id: "tbl_" + (i + 1),
++        table_number: "T-" + (i + 1),
++        capacity: i < 4 ? 2 : i < 10 ? 4 : 6,
++        status: "free",
++        updated_at: now
++      }));
++      this.save();
++    }
++  }
++
++  getRestaurantTables(): RestaurantTableRecord[] {
++    this.ensureTables();
++    return [...(this.data.restaurantTables || [])];
++  }
++
++  updateTableStatus(tableNumber: string, status: "free" | "busy" | "bill_requested", currentOrderId?: string | null): RestaurantTableRecord | null {
++    this.ensureTables();
++    const table = this.data.restaurantTables.find(t => t.table_number === tableNumber);
++    if (!table) return null;
++    table.status = status;
++    if (status === "free") {
++      table.current_order_id = null;
++      table.current_guest_name = null;
++      table.occupied_at = null;
++    } else if (currentOrderId) {
++      table.current_order_id = currentOrderId;
++      if (!table.occupied_at) table.occupied_at = new Date().toISOString();
++    }
++    table.updated_at = new Date().toISOString();
++    this.save();
++    return table;
++  }
++
++  getStaffShift(staffId: string): StaffShiftRecord | undefined {
++    return (this.data.staffShifts || []).find(s => s.staff_id === staffId);
++  }
++
++  toggleStaffShift(staffId: string, onDuty?: boolean): StaffShiftRecord {
++    if (!this.data.staffShifts) this.data.staffShifts = [];
++    let shift = this.data.staffShifts.find(s => s.staff_id === staffId);
++    const now = new Date().toISOString();
++    const user = this.data.users.find(u => u.id === staffId);
++    const staffName = user ? user.full_name : "Staff";
++    const role = user ? (this.data.roles.find(r => r.id === user.role_id)?.name || "staff") : "staff";
++
++    if (!shift) {
++      shift = {
++        id: "shf_" + crypto.randomUUID(),
++        staff_id: staffId,
++        staff_name: staffName,
++        role,
++        on_duty: onDuty !== undefined ? onDuty : true,
++        shift_start: now,
++        updated_at: now
++      };
++      this.data.staffShifts.push(shift);
++    } else {
++      shift.on_duty = onDuty !== undefined ? onDuty : !shift.on_duty;
++      if (shift.on_duty) {
++        shift.shift_start = now;
++        shift.shift_end = null;
++      } else {
++        shift.shift_end = now;
++      }
++      shift.updated_at = now;
++    }
++    this.save();
++    return shift;
++  }
++
++  // ==========================================
++  // ROOM BLOCKS & CALENDAR
++  // ==========================================
++  createRoomBlock(payload: CreateRoomBlockPayload, staffUserId: string): RoomBlockDTO {
++    const isFree = this.isRoomAvailableForStay(payload.roomId, payload.checkInDate, payload.checkOutDate);
++    if (!isFree) {
++      throw new Error("Room is not available for blocking between " + payload.checkInDate + " and " + payload.checkOutDate);
++    }
++
++    const room = this.findRoomById(payload.roomId);
++    if (!room) throw new Error("Room not found");
++    const user = this.findUserById(staffUserId);
++
++    const block: RoomBlockRecord = {
++      id: "blk_" + crypto.randomUUID(),
++      room_id: payload.roomId,
++      check_in_date: payload.checkInDate,
++      check_out_date: payload.checkOutDate,
++      reason: payload.reason,
++      note: payload.note || null,
++      created_by: staffUserId,
++      created_by_name: user ? user.full_name : staffUserId,
++      created_at: new Date().toISOString()
++    };
++
++    if (!this.data.roomBlocks) this.data.roomBlocks = [];
++    this.data.roomBlocks.push(block);
++
++    this.insertAuditLog({
++      id: "aud_" + crypto.randomUUID(),
++      user_id: staffUserId,
++      action: "room_block:create",
++      entity_type: "room_block",
++      entity_id: block.id,
++      after_state: JSON.stringify(block),
++      reason: "Room " + room.room_number + " blocked for " + payload.reason,
++      created_at: new Date().toISOString()
++    });
++
++    this.save();
++    this.evaluateDateAlerts(payload.checkInDate, payload.checkOutDate);
++
++    return {
++      id: block.id,
++      roomId: block.room_id,
++      roomNumber: room.room_number,
++      checkInDate: block.check_in_date,
++      checkOutDate: block.check_out_date,
++      reason: block.reason,
++      note: block.note || undefined,
++      createdBy: block.created_by,
++      createdByName: block.created_by_name || undefined,
++      createdAt: block.created_at
++    };
++  }
++
++  deleteRoomBlock(blockId: string, staffUserId: string): boolean {
++    if (!this.data.roomBlocks) return false;
++    const idx = this.data.roomBlocks.findIndex(b => b.id === blockId);
++    if (idx === -1) return false;
++    const [deleted] = this.data.roomBlocks.splice(idx, 1);
++
++    this.insertAuditLog({
++      id: "aud_" + crypto.randomUUID(),
++      user_id: staffUserId,
++      action: "room_block:delete",
++      entity_type: "room_block",
++      entity_id: blockId,
++      before_state: JSON.stringify(deleted),
++      reason: "Room block deleted",
++      created_at: new Date().toISOString()
++    });
++
++    this.save();
++    this.evaluateDateAlerts(deleted.check_in_date, deleted.check_out_date);
++    return true;
++  }
++
++  getRoomBlocks(startDate?: string, endDate?: string): RoomBlockDTO[] {
++    const list = this.data.roomBlocks || [];
++    return list
++      .filter(b => {
++        if (!startDate && !endDate) return true;
++        if (startDate && b.check_out_date <= startDate) return false;
++        if (endDate && b.check_in_date >= endDate) return false;
++        return true;
++      })
++      .map(b => {
++        const room = this.findRoomById(b.room_id);
++        return {
++          id: b.id,
++          roomId: b.room_id,
++          roomNumber: room?.room_number || "Unknown",
++          checkInDate: b.check_in_date,
++          checkOutDate: b.check_out_date,
++          reason: b.reason,
++          note: b.note || undefined,
++          createdBy: b.created_by,
++          createdByName: b.created_by_name || undefined,
++          createdAt: b.created_at
++        };
++      });
++  }
++
++  // ==========================================
++  // DATE ALERTS ENGINE
++  // ==========================================
++  getCalendarAlerts(status?: CalendarAlertStatus): CalendarAlertDTO[] {
++    const alerts = this.data.calendarAlerts || [];
++    return alerts
++      .filter(a => !status || a.status === status)
++      .map(a => ({
++        id: a.id,
++        alertType: a.alert_type,
++        severity: a.severity,
++        startDate: a.start_date,
++        endDate: a.end_date,
++        roomId: a.room_id || undefined,
++        roomNumber: a.room_number || undefined,
++        bookingReference: a.booking_reference || undefined,
++        reservationId: a.reservation_id || undefined,
++        onlineBookingId: a.online_booking_id || undefined,
++        title: a.title,
++        message: a.message,
++        actionLabel: a.action_label || undefined,
++        actionUrl: a.action_url || undefined,
++        status: a.status,
++        snoozedUntil: a.snoozed_until || undefined,
++        acknowledgedBy: a.acknowledged_by || undefined,
++        resolvedBy: a.resolved_by || undefined,
++        resolvedAt: a.resolved_at || undefined,
++        createdAt: a.created_at,
++        updatedAt: a.updated_at
++      }));
++  }
++
++  acknowledgeCalendarAlert(alertId: string, staffUserId: string): boolean {
++    const alert = (this.data.calendarAlerts || []).find(a => a.id === alertId);
++    if (!alert) return false;
++    alert.status = "acknowledged";
++    alert.acknowledged_by = staffUserId;
++    alert.updated_at = new Date().toISOString();
++    this.save();
++    return true;
++  }
++
++  snoozeCalendarAlert(alertId: string, durationMinutes: number = 60): boolean {
++    const alert = (this.data.calendarAlerts || []).find(a => a.id === alertId);
++    if (!alert) return false;
++    alert.status = "snoozed";
++    alert.snoozed_until = new Date(Date.now() + durationMinutes * 60 * 1000).toISOString();
++    alert.updated_at = new Date().toISOString();
++    this.save();
++    return true;
++  }
++
++  resolveCalendarAlert(alertId: string, staffUserId: string): boolean {
++    const alert = (this.data.calendarAlerts || []).find(a => a.id === alertId);
++    if (!alert) return false;
++    alert.status = "resolved";
++    alert.resolved_by = staffUserId;
++    alert.resolved_at = new Date().toISOString();
++    alert.updated_at = new Date().toISOString();
++    this.save();
++    return true;
++  }
++
++  evaluateDateAlerts(checkStart?: string, checkEnd?: string): CalendarAlertDTO[] {
++    if (!this.data.calendarAlerts) this.data.calendarAlerts = [];
++    const now = new Date();
++    const todayStr = now.toISOString().slice(0, 10);
++    const newAlerts: CalendarAlertRecord[] = [];
++
++    // Helper to add or keep alert
++    const addAlert = (item: Omit<CalendarAlertRecord, "id" | "status" | "created_at" | "updated_at">) => {
++      const existing = this.data.calendarAlerts.find(
++        a => a.alert_type === item.alert_type &&
++          a.start_date === item.start_date &&
++          a.room_id === item.room_id &&
++          a.booking_reference === item.booking_reference &&
++          a.status !== "resolved"
++      );
++      if (!existing) {
++        const full: CalendarAlertRecord = {
++          ...item,
++          id: "alt_" + crypto.randomUUID(),
++          status: "open",
++          created_at: new Date().toISOString(),
++          updated_at: new Date().toISOString()
++        };
++        this.data.calendarAlerts.push(full);
++        newAlerts.push(full);
++      }
++    };
++
++    // 1. High Occupancy / Fully Booked (>= 80% or 100%)
++    const thresholdSetting = this.getSetting("occupancy_alert_threshold");
++    const thresholdPercent = thresholdSetting ? parseInt(thresholdSetting.value, 10) || 80 : 80;
++    const totalRoomsCount = this.data.rooms.length || 16;
++
++    for (let d = 0; d < 30; d++) {
++      const targetDate = new Date(now.getTime() + d * 86400000).toISOString().slice(0, 10);
++      const nextDate = new Date(now.getTime() + (d + 1) * 86400000).toISOString().slice(0, 10);
++
++      const occupiedRooms = new Set<string>();
++      (this.data.stays || []).forEach(s => {
++        if (s.status === "active" && s.check_in_date <= targetDate && s.check_out_date >= nextDate) {
++          occupiedRooms.add(s.room_id);
++        }
++      });
++      (this.data.reservationRooms || []).forEach(rr => {
++        if ((rr.status === "confirmed" || rr.status === "checked_in") && rr.check_in_date <= targetDate && rr.check_out_date >= nextDate) {
++          occupiedRooms.add(rr.room_id);
++        }
++      });
++      (this.data.roomBlocks || []).forEach(b => {
++        if (b.check_in_date <= targetDate && b.check_out_date >= nextDate) {
++          occupiedRooms.add(b.room_id);
++        }
++      });
++
++      const occCount = occupiedRooms.size;
++      const occPercent = Math.round((occCount / totalRoomsCount) * 100);
++
++      if (occCount >= totalRoomsCount) {
++        addAlert({
++          alert_type: "fully_booked",
++          severity: "critical",
++          start_date: targetDate,
++          end_date: targetDate,
++          title: "Hotel Fully Booked (" + targetDate + ")",
++          message: "All " + totalRoomsCount + " rooms are occupied or blocked on " + targetDate + ".",
++          action_label: "View Calendar",
++          action_url: "/calendar?date=" + targetDate
++        });
++      } else if (occPercent >= thresholdPercent) {
++        addAlert({
++          alert_type: "occupancy_high",
++          severity: "warning",
++          start_date: targetDate,
++          end_date: targetDate,
++          title: "High Occupancy (" + occPercent + "% on " + targetDate + ")",
++          message: occCount + "/" + totalRoomsCount + " rooms booked for " + targetDate + ".",
++          action_label: "View Calendar",
++          action_url: "/calendar?date=" + targetDate
++        });
++      }
++    }
++
++    // 2. Pending Requests SLA & Competing Requests
++    const pendingRequests = (this.data.onlineBookingRequests || []).filter(
++      r => (r.status === "new" || (r.status as string) === "pending") && !r.is_test
++    );
++
++    const roomPendingMap = new Map<string, OnlineBookingRequestRecord[]>();
++    for (const pr of pendingRequests) {
++      const waitMinutes = (now.getTime() - new Date(pr.created_at).getTime()) / (60 * 1000);
++      if (waitMinutes > 15) {
++        addAlert({
++          alert_type: "pending_waiting_too_long",
++          severity: waitMinutes > 60 ? "critical" : "warning",
++          start_date: pr.check_in_date,
++          end_date: pr.check_out_date,
++          online_booking_id: pr.id,
++          booking_reference: pr.reference,
++          title: "Pending Booking Waiting (" + pr.reference + ")",
++          message: "Website booking " + pr.reference + " for " + pr.guest_name + " has been waiting for " + Math.round(waitMinutes) + " minutes without decision.",
++          action_label: "Decide Booking",
++          action_url: "/online-bookings"
++        });
++      }
++
++      if (pr.assigned_room_id || pr.suggested_room_id) {
++        const rid = (pr.assigned_room_id || pr.suggested_room_id)!;
++        if (!roomPendingMap.has(rid)) roomPendingMap.set(rid, []);
++        roomPendingMap.get(rid)!.push(pr);
++      }
++    }
++
++    // Competing pending requests for the same room & dates
++    for (const [rid, reqs] of roomPendingMap.entries()) {
++      if (reqs.length > 1) {
++        const room = this.findRoomById(rid);
++        addAlert({
++          alert_type: "pending_competing",
++          severity: "critical",
++          start_date: reqs[0].check_in_date,
++          end_date: reqs[0].check_out_date,
++          room_id: rid,
++          room_number: room?.room_number,
++          title: "Competing Pending Requests (Room " + (room?.room_number || rid) + ")",
++          message: reqs.length + " pending bookings (" + reqs.map(x => x.reference).join(", ") + ") are competing for Room " + (room?.room_number || "") + ".",
++          action_label: "Resolve Competing",
++          action_url: "/online-bookings"
++        });
++      }
++    }
++
++    // 3. Duplicate Stays / Potential Test Data
++    const guestResMap = new Map<string, ReservationRecord[]>();
++    (this.data.reservations || []).forEach(res => {
++      if (res.status === "confirmed" || res.status === "checked_in") {
++        if (!guestResMap.has(res.guest_id)) guestResMap.set(res.guest_id, []);
++        guestResMap.get(res.guest_id)!.push(res);
++      }
++    });
++    for (const [gid, rlist] of guestResMap.entries()) {
++      if (rlist.length > 1) {
++        const guest = this.findGuestById(gid);
++        addAlert({
++          alert_type: "duplicate_guest_bookings",
++          severity: "info",
++          start_date: todayStr,
++          end_date: todayStr,
++          title: "Multiple Bookings for " + (guest?.name || gid),
++          message: (guest?.name || "Guest") + " has " + rlist.length + " active or upcoming reservations.",
++          action_label: "View Guest",
++          action_url: "/reservations"
++        });
++      }
++    }
++
++    // 4. Unusual Dates (>12 months ahead, >14 nights stay, past dates)
++    (this.data.reservationRooms || []).forEach(rr => {
++      const res = this.data.reservations.find(r => r.id === rr.reservation_id);
++      if (!res || res.status === "cancelled") return;
++      const checkIn = new Date(rr.check_in_date).getTime();
++      const checkOut = new Date(rr.check_out_date).getTime();
++      const nights = Math.round((checkOut - checkIn) / 86400000);
++      const monthsAhead = (checkIn - now.getTime()) / (30 * 86400000);
++
++      if (monthsAhead > 12) {
++        addAlert({
++          alert_type: "unusual_dates",
++          severity: "warning",
++          start_date: rr.check_in_date,
++          end_date: rr.check_out_date,
++          reservation_id: res.id,
++          booking_reference: res.booking_reference,
++          room_id: rr.room_id,
++          title: "Far Future Booking (" + res.booking_reference + ")",
++          message: "Booking " + res.booking_reference + " is booked for " + rr.check_in_date + " (>12 months in advance). Please review.",
++          action_label: "Review Booking",
++          action_url: "/reservations"
++        });
++      }
++      if (nights > 14) {
++        addAlert({
++          alert_type: "unusual_dates",
++          severity: "info",
++          start_date: rr.check_in_date,
++          end_date: rr.check_out_date,
++          reservation_id: res.id,
++          booking_reference: res.booking_reference,
++          room_id: rr.room_id,
++          title: "Extended Stay (" + nights + " nights - " + res.booking_reference + ")",
++          message: "Booking " + res.booking_reference + " spans " + nights + " nights. Verify long stay policy.",
++          action_label: "Review Booking",
++          action_url: "/reservations"
++        });
++      }
++    });
++
++    // 5. Arrival Today with Room Dirty / Unready
++    (this.data.reservationRooms || []).forEach(rr => {
++      if (rr.check_in_date === todayStr && (rr.status === "confirmed" || rr.status === "held")) {
++        const room = this.findRoomById(rr.room_id);
++        if (room && room.status !== "available_clean" && room.status !== "available") {
++          addAlert({
++            alert_type: "arrival_today_room_unready",
++            severity: "critical",
++            start_date: todayStr,
++            end_date: todayStr,
++            room_id: room.id,
++            room_number: room.room_number,
++            title: "Arrival Today: Room " + room.room_number + " Not Ready",
++            message: "Guest arriving today for Room " + room.room_number + ", but room status is '" + room.status + "'. Priority housekeeping needed.",
++            action_label: "View Room",
++            action_url: "/housekeeping"
++          });
++        }
++      }
++    });
++
++    this.save();
++    return this.getCalendarAlerts();
++  }
++
++  // ==========================================
++  // AVAILABILITY CALENDAR DATA
++  // ==========================================
++  getAvailabilityCalendarData(
++    startDate: string,
++    endDate: string,
++    filters?: {
++      showPending?: boolean;
++      roomType?: string;
++      floor?: number;
++      status?: string;
++      hideTestData?: boolean;
++    }
++  ): CalendarDataResponseDTO {
++    this.evaluateDateAlerts(startDate, endDate);
++
++    const hideTest = filters?.hideTestData !== false; // Default true
++    const showPending = filters?.showPending ?? false;
++    const reqRoomType = filters?.roomType;
++    const reqFloor = filters?.floor;
++
++    let rooms = [...this.data.rooms];
++    if (reqFloor !== undefined) {
++      rooms = rooms.filter(r => r.floor === reqFloor);
++    }
++    if (reqRoomType) {
++      rooms = rooms.filter(r => r.room_type_id === reqRoomType);
++    }
++    rooms.sort((a, b) => a.room_number.localeCompare(b.room_number));
++
++    const tapeChartRooms: TapeChartRoomDTO[] = [];
++    const now = new Date();
++    const todayStr = now.toISOString().slice(0, 10);
++
++    for (const room of rooms) {
++      const roomType = this.findRoomTypeById(room.room_type_id);
++      const bars: TapeChartBookingBarDTO[] = [];
++
++      // 1. Confirmed / Checked In Reservations
++      const resRooms = (this.data.reservationRooms || []).filter(
++        rr => rr.room_id === room.id &&
++          rr.check_out_date > startDate &&
++          rr.check_in_date < endDate
++      );
++
++      for (const rr of resRooms) {
++        const res = this.data.reservations.find(r => r.id === rr.reservation_id);
++        if (!res || res.status === "cancelled" || res.status === "rejected") continue;
++        if (hideTest && res.is_test) continue;
++
++        const guest = this.findGuestById(res.guest_id);
++        let barStatus: CalendarBarStatus = "confirmed";
++        if (res.status === "checked_in" || rr.status === "checked_in") {
++          barStatus = "checked_in";
++        } else if (res.status === "pending" || res.status === "pending_confirmation") {
++          if (!showPending) continue;
++          barStatus = "pending";
++        }
++
++        bars.push({
++          id: "bar_res_" + rr.id,
++          reservationId: res.id,
++          guestName: guest?.name || "Guest",
++          guestMobile: guest?.mobile || "",
++          source: (res.source as any) || "direct",
++          bookingReference: res.booking_reference || res.id,
++          checkInDate: rr.check_in_date,
++          checkOutDate: rr.check_out_date,
++          nights: Math.round((new Date(rr.check_out_date).getTime() - new Date(rr.check_in_date).getTime()) / 86400000),
++          status: barStatus,
++          isConflict: false,
++          roomId: room.id,
++          roomNumber: room.room_number,
++          totalPricePaise: rr.rate_paise
++        });
++      }
++
++      // 2. Room Blocks (Maintenance, Manager, Owner)
++      const blocks = (this.data.roomBlocks || []).filter(
++        b => b.room_id === room.id &&
++          b.check_out_date > startDate &&
++          b.check_in_date < endDate
++      );
++
++      for (const b of blocks) {
++        bars.push({
++          id: "bar_blk_" + b.id,
++          blockId: b.id,
++          guestName: b.reason.toUpperCase().replace("_", " ") + (b.note ? " (" + b.note + ")" : ""),
++          guestMobile: "",
++          source: "direct",
++          bookingReference: b.id,
++          checkInDate: b.check_in_date,
++          checkOutDate: b.check_out_date,
++          nights: Math.round((new Date(b.check_out_date).getTime() - new Date(b.check_in_date).getTime()) / 86400000),
++          status: b.reason === "maintenance" ? "maintenance" : "blocked",
++          isConflict: false,
++          roomId: room.id,
++          roomNumber: room.room_number,
++          totalPricePaise: 0
++        });
++      }
++
++      // 3. Pending Online Booking Requests (if showPending enabled)
++      if (showPending) {
++        const pendingOnline = (this.data.onlineBookingRequests || []).filter(
++          obr => (obr.status === "new" || (obr.status as string) === "pending") &&
++            (obr.assigned_room_id === room.id || (!obr.assigned_room_id && obr.suggested_room_id === room.id)) &&
++            obr.check_out_date > startDate &&
++            obr.check_in_date < endDate
++        );
++
++        for (const obr of pendingOnline) {
++          if (hideTest && obr.is_test) continue;
++          bars.push({
++            id: "bar_obr_" + obr.id,
++            onlineBookingId: obr.id,
++            guestName: obr.guest_name + " (Pending)",
++            guestMobile: obr.guest_mobile,
++            source: (obr.source as any) || "website",
++            bookingReference: obr.reference,
++            checkInDate: obr.check_in_date,
++            checkOutDate: obr.check_out_date,
++            nights: Math.round((new Date(obr.check_out_date).getTime() - new Date(obr.check_in_date).getTime()) / 86400000),
++            status: "pending",
++            isConflict: false,
++            roomId: room.id,
++            roomNumber: room.room_number,
++            totalPricePaise: obr.quoted_total_paise
++          });
++        }
++      }
++
++      // Check for overlap conflicts between bars
++      bars.sort((a, b) => a.checkInDate.localeCompare(b.checkInDate));
++      for (let i = 0; i < bars.length; i++) {
++        for (let j = i + 1; j < bars.length; j++) {
++          if (bars[i].checkOutDate > bars[j].checkInDate && bars[i].checkInDate < bars[j].checkOutDate) {
++            bars[i].isConflict = true;
++            bars[j].isConflict = true;
++            bars[i].conflictDetails = "Overlaps with " + bars[j].bookingReference;
++            bars[j].conflictDetails = "Overlaps with " + bars[i].bookingReference;
++          }
++        }
++      }
++
++      tapeChartRooms.push({
++        roomId: room.id,
++        roomNumber: room.room_number,
++        floor: room.floor,
++        roomTypeId: room.room_type_id,
++        roomTypeName: roomType?.name || "Standard",
++        currentStatus: room.status,
++        basePricePaise: roomType?.base_price_paise || 250000,
++        bars
++      });
++    }
++
++    // Month Day Summaries
++    const monthSummaries: MonthDaySummaryDTO[] = [];
++    const startMs = new Date(startDate).getTime();
++    const endMs = new Date(endDate).getTime();
++    const dayMs = 86400000;
++    const totalRooms = rooms.length;
++
++    for (let cur = startMs; cur < endMs; cur += dayMs) {
++      const dayDate = new Date(cur).toISOString().slice(0, 10);
++      const nextDayDate = new Date(cur + dayMs).toISOString().slice(0, 10);
++
++      let arrivals = 0;
++      let departures = 0;
++      let occupiedCount = 0;
++      let blockedCount = 0;
++      let maintenanceCount = 0;
++
++      for (const tr of tapeChartRooms) {
++        for (const bar of tr.bars) {
++          if (bar.checkInDate === dayDate) arrivals++;
++          if (bar.checkOutDate === dayDate) departures++;
++          if (bar.checkInDate <= dayDate && bar.checkOutDate >= nextDayDate) {
++            if (bar.status === "confirmed" || bar.status === "checked_in") occupiedCount++;
++            else if (bar.status === "blocked") blockedCount++;
++            else if (bar.status === "maintenance") maintenanceCount++;
++          }
++        }
++      }
++
++      const availableCount = Math.max(0, totalRooms - (occupiedCount + blockedCount + maintenanceCount));
++      const alertsCount = (this.data.calendarAlerts || []).filter(
++        a => a.status === "open" && a.start_date <= dayDate && a.end_date >= dayDate
++      ).length;
++
++      monthSummaries.push({
++        date: dayDate,
++        totalRooms,
++        occupiedRooms: occupiedCount,
++        availableRooms: availableCount,
++        blockedRooms: blockedCount,
++        maintenanceRooms: maintenanceCount,
++        arrivalsCount: arrivals,
++        departuresCount: departures,
++        occupancyPercent: totalRooms > 0 ? Math.round((occupiedCount / totalRooms) * 100) : 0,
++        hasAlert: alertsCount > 0,
++        alertsCount
++      });
++    }
++
++    const openAlerts = this.getCalendarAlerts("open");
++
++    return {
++      startDate,
++      endDate,
++      totalRooms: rooms.length,
++      rooms: tapeChartRooms,
++      monthSummaries,
++      alerts: openAlerts
++    };
++  }
++
++  // ==========================================
++  // CONFIRM & CANCEL WEBSITE BOOKING
++  // ==========================================
++  confirmWebsiteBooking(bookingId: string, payload: ConfirmWebsiteBookingPayload, staffUserId: string) {
++    const obr = (this.data.onlineBookingRequests || []).find(r => r.id === bookingId || r.reference === bookingId);
++    if (!obr) throw new Error("Booking request not found.");
++
++    if (obr.status === "confirmed" || obr.status === "accepted") {
++      const handledName = obr.handled_by || "another staff member";
++      throw new Error("Already handled by " + handledName + ".");
++    }
++
++    const roomId = payload.roomId;
++    const isFree = this.isRoomAvailableForStay(roomId, obr.check_in_date, obr.check_out_date);
++    if (!isFree) {
++      throw new Error("Room is not available for stay dates " + obr.check_in_date + " to " + obr.check_out_date + ". Please select another room.");
++    }
++
++    const room = this.findRoomById(roomId);
++    if (!room) throw new Error("Selected room not found.");
++
++    const staffUser = this.findUserById(staffUserId);
++    const staffName = staffUser ? staffUser.full_name : "Staff";
++    const now = new Date().toISOString();
++
++    // Find or create guest
++    let guest = this.data.guests.find(g => g.mobile === obr.guest_mobile);
++    if (!guest) {
++      guest = {
++        id: "gst_" + crypto.randomUUID(),
++        name: obr.guest_name,
++        mobile: obr.guest_mobile,
++        email: obr.guest_email || null,
++        created_at: now,
++        updated_at: now
++      };
++      this.data.guests.push(guest);
++    }
++
++    // Create reservation in atomic manner
++    const resId = "res_" + crypto.randomUUID();
++    const resRecord: ReservationRecord = {
++      id: resId,
++      guest_id: guest.id,
++      status: "confirmed",
++      booked_by: staffUserId,
++      source: "website",
++      external_reference: obr.reference,
++      booking_reference: obr.reference,
++      special_requests: obr.special_requests || null,
++      is_test: obr.is_test,
++      created_at: now,
++      updated_at: now
++    };
++    this.data.reservations.push(resRecord);
++
++    const resRoomRecord: ReservationRoomRecord = {
++      id: "rr_" + crypto.randomUUID(),
++      reservation_id: resId,
++      room_id: room.id,
++      check_in_date: obr.check_in_date,
++      check_out_date: obr.check_out_date,
++      rate_paise: payload.finalPricePaise || obr.quoted_total_paise,
++      status: "confirmed",
++      created_at: now
++    };
++    this.data.reservationRooms.push(resRoomRecord);
++
++    obr.status = "confirmed";
++    obr.assigned_room_id = room.id;
++    obr.assigned_reservation_id = resId;
++    obr.handled_by_user_id = staffUserId;
++    obr.handled_by = staffName;
++    obr.updated_at = now;
++
++    this.data.bookingStatusHistory.push({
++      id: "bsh_" + crypto.randomUUID(),
++      booking_id: obr.id,
++      from_status: "new",
++      to_status: "confirmed",
++      changed_by_user_id: staffUserId,
++      changed_by_name: staffName,
++      reason: payload.roomChangeReason || "Website booking confirmed by " + staffName,
++      created_at: now
++    });
++
++    this.insertAuditLog({
++      id: "aud_" + crypto.randomUUID(),
++      user_id: staffUserId,
++      action: "website_booking:confirm",
++      entity_type: "online_booking_request",
++      entity_id: obr.id,
++      after_state: JSON.stringify({ reservationId: resId, roomId: room.id, roomNumber: room.room_number }),
++      reason: "Confirmed room " + room.room_number + " for " + obr.reference,
++      created_at: now
++    });
++
++    // Notify guest (Email & WhatsApp mock queue)
++    if (!this.data.emailLogs) this.data.emailLogs = [];
++    this.data.emailLogs.push({
++      id: "eml_" + crypto.randomUUID(),
++      related_id: resId,
++      type: "booking_confirmation_voucher",
++      recipient_email: obr.guest_email || undefined,
++      recipient_name: obr.guest_name,
++      subject: "Your Booking Confirmation & Voucher - " + obr.reference,
++      status: "sent",
++      created_at: now
++    });
++
++    // Create Housekeeping & Reception arrival notification
++    if (!this.data.alarms) this.data.alarms = [];
++    this.data.alarms.push({
++      id: "alm_" + crypto.randomUUID(),
++      title: "Arrival Scheduled: Room " + room.room_number,
++      description: "Guest " + obr.guest_name + " arriving on " + obr.check_in_date + " for Room " + room.room_number + ".",
++      category: "front_desk",
++      urgency: "medium",
++      target_roles: ["reception", "housekeeping"],
++      room_number: room.room_number,
++      status: "active",
++      escalation_level: 1,
++      created_at: now,
++      updated_at: now
++    });
++
++    this.save();
++    this.evaluateDateAlerts(obr.check_in_date, obr.check_out_date);
++
++    return {
++      success: true,
++      reservationId: resId,
++      roomNumber: room.room_number,
++      summary: "Room " + room.room_number + " confirmed for " + obr.guest_name + " (" + obr.check_in_date + " to " + obr.check_out_date + ")"
++    };
++  }
++
++  cancelWebsiteBooking(bookingId: string, payload: CancelWebsiteBookingPayload, staffUserId: string) {
++    const obr = (this.data.onlineBookingRequests || []).find(r => r.id === bookingId || r.reference === bookingId);
++    if (!obr) throw new Error("Booking request not found.");
++
++    if (!payload.reason || !payload.reason.trim()) {
++      throw new Error("Cancellation reason is required.");
++    }
++
++    const staffUser = this.findUserById(staffUserId);
++    const staffName = staffUser ? staffUser.full_name : "Staff";
++    const now = new Date().toISOString();
++    const oldStatus = obr.status;
++
++    obr.status = "cancelled";
++    obr.rejection_reason = payload.reason + (payload.note ? " - " + payload.note : "");
++    obr.handled_by_user_id = staffUserId;
++    obr.handled_by = staffName;
++    obr.updated_at = now;
++
++    if (obr.assigned_reservation_id) {
++      const res = this.data.reservations.find(r => r.id === obr.assigned_reservation_id);
++      if (res) {
++        res.status = "cancelled";
++        res.cancel_reason = payload.reason;
++        if (payload.flagForRefund) res.refund_status = "pending_approval";
++        res.updated_at = now;
++      }
++      const resRooms = (this.data.reservationRooms || []).filter(rr => rr.reservation_id === obr.assigned_reservation_id);
++      for (const rr of resRooms) {
++        rr.status = "cancelled";
++      }
++    }
++
++    this.data.bookingStatusHistory.push({
++      id: "bsh_" + crypto.randomUUID(),
++      booking_id: obr.id,
++      from_status: oldStatus,
++      to_status: "cancelled",
++      changed_by_user_id: staffUserId,
++      changed_by_name: staffName,
++      reason: payload.reason + (payload.note ? ": " + payload.note : ""),
++      created_at: now
++    });
++
++    this.insertAuditLog({
++      id: "aud_" + crypto.randomUUID(),
++      user_id: staffUserId,
++      action: "website_booking:cancel",
++      entity_type: "online_booking_request",
++      entity_id: obr.id,
++      after_state: JSON.stringify({ reason: payload.reason, refundFlagged: !!payload.flagForRefund }),
++      reason: "Cancelled booking " + obr.reference + ": " + payload.reason,
++      created_at: now
++    });
++
++    // Notify guest
++    if (!this.data.emailLogs) this.data.emailLogs = [];
++    this.data.emailLogs.push({
++      id: "eml_" + crypto.randomUUID(),
++      related_id: obr.id,
++      type: "booking_cancellation",
++      recipient_email: obr.guest_email || undefined,
++      recipient_name: obr.guest_name,
++      subject: "Booking Cancellation Notice - " + obr.reference,
++      status: "sent",
++      created_at: now
++    });
++
++    this.save();
++    this.evaluateDateAlerts(obr.check_in_date, obr.check_out_date);
++
++    return {
++      success: true,
++      summary: "Booking " + obr.reference + " cancelled. Dates freed."
++    };
++  }
++
++  // ==========================================
++  // MOVE, EXTEND, SHORTEN
++  // ==========================================
++  moveBooking(reservationId: string, payload: MoveBookingPayload, staffUserId: string) {
++    const res = this.data.reservations.find(r => r.id === reservationId);
++    if (!res) throw new Error("Reservation not found.");
++
++    const rr = this.data.reservationRooms.find(r => r.reservation_id === reservationId);
++    if (!rr) throw new Error("Reservation room not found.");
++
++    const targetRoomId = payload.targetRoomId || rr.room_id;
++    const targetCheckIn = payload.targetCheckInDate || rr.check_in_date;
++    const targetCheckOut = payload.targetCheckOutDate || rr.check_out_date;
++
++    const isFree = this.isRoomAvailableForStay(targetRoomId, targetCheckIn, targetCheckOut, res.id);
++    if (!isFree) {
++      throw new Error("Target room is not available for " + targetCheckIn + " to " + targetCheckOut);
++    }
++
++    const oldRoom = this.findRoomById(rr.room_id);
++    const newRoom = this.findRoomById(targetRoomId);
++
++    const oldRoomNumber = oldRoom?.room_number || "Unknown";
++    const newRoomNumber = newRoom?.room_number || oldRoomNumber;
++
++    rr.room_id = targetRoomId;
++    rr.check_in_date = targetCheckIn;
++    rr.check_out_date = targetCheckOut;
++    if (payload.newPricePaise !== undefined) {
++      rr.rate_paise = payload.newPricePaise;
++    }
++    res.updated_at = new Date().toISOString();
++
++    if (!res.room_change_log) res.room_change_log = [];
++    res.room_change_log.push({
++      from_room: oldRoomNumber,
++      to_room: newRoomNumber,
++      from_check_in: rr.check_in_date,
++      to_check_in: targetCheckIn,
++      reason: payload.reason || "Moved by staff",
++      changed_by: staffUserId,
++      changed_at: new Date().toISOString()
++    });
++
++    this.insertAuditLog({
++      id: "aud_" + crypto.randomUUID(),
++      user_id: staffUserId,
++      action: "calendar:booking_moved",
++      entity_type: "reservation",
++      entity_id: res.id,
++      after_state: JSON.stringify({ oldRoomNumber, newRoomNumber, targetCheckIn, targetCheckOut }),
++      reason: payload.reason || "Room/date move",
++      created_at: new Date().toISOString()
++    });
++
++    this.save();
++    this.evaluateDateAlerts(targetCheckIn, targetCheckOut);
++
++    return {
++      success: true,
++      summary: "Moved booking to Room " + newRoomNumber + " (" + targetCheckIn + " to " + targetCheckOut + ")"
++    };
++  }
++
++  extendBooking(reservationId: string, newCheckOutDate: string, staffUserId: string) {
++    const res = this.data.reservations.find(r => r.id === reservationId);
++    if (!res) throw new Error("Reservation not found.");
++    const rr = this.data.reservationRooms.find(r => r.reservation_id === reservationId);
++    if (!rr) throw new Error("Reservation room not found.");
++
++    if (newCheckOutDate <= rr.check_out_date) {
++      throw new Error("New check-out date must be after current check-out date.");
++    }
++
++    const isFree = this.isRoomAvailableForStay(rr.room_id, rr.check_out_date, newCheckOutDate, res.id);
++    if (!isFree) {
++      throw new Error("Room is not available for extension until " + newCheckOutDate + ".");
++    }
++
++    rr.check_out_date = newCheckOutDate;
++    res.updated_at = new Date().toISOString();
++
++    this.insertAuditLog({
++      id: "aud_" + crypto.randomUUID(),
++      user_id: staffUserId,
++      action: "calendar:booking_extended",
++      entity_type: "reservation",
++      entity_id: res.id,
++      after_state: JSON.stringify({ check_out_date: newCheckOutDate }),
++      reason: "Stay extended to " + newCheckOutDate,
++      created_at: new Date().toISOString()
++    });
++
++    this.save();
++    this.evaluateDateAlerts(rr.check_in_date, newCheckOutDate);
++
++    return { success: true, summary: "Stay extended until " + newCheckOutDate };
++  }
++
++  shortenBooking(reservationId: string, newCheckOutDate: string, staffUserId: string) {
++    const res = this.data.reservations.find(r => r.id === reservationId);
++    if (!res) throw new Error("Reservation not found.");
++    const rr = this.data.reservationRooms.find(r => r.reservation_id === reservationId);
++    if (!rr) throw new Error("Reservation room not found.");
++
++    if (newCheckOutDate >= rr.check_out_date || newCheckOutDate <= rr.check_in_date) {
++      throw new Error("New check-out date must be before current check-out date and after check-in date.");
++    }
++
++    rr.check_out_date = newCheckOutDate;
++    res.updated_at = new Date().toISOString();
++
++    this.insertAuditLog({
++      id: "aud_" + crypto.randomUUID(),
++      user_id: staffUserId,
++      action: "calendar:booking_shortened",
++      entity_type: "reservation",
++      entity_id: res.id,
++      after_state: JSON.stringify({ check_out_date: newCheckOutDate }),
++      reason: "Stay shortened to " + newCheckOutDate,
++      created_at: new Date().toISOString()
++    });
++
++    this.save();
++    this.evaluateDateAlerts();
++
++    return { success: true, summary: "Stay shortened to " + newCheckOutDate };
++  }
++
++
++
++  insertRoomItemCatalogue(item: any): any {
++    if (!this.data.roomItemCatalogue) this.data.roomItemCatalogue = [];
++    this.data.roomItemCatalogue.push(item);
++    this.persist();
++    return item;
++  }
++
++  touchGuestPortalSession(tokenHash: string): void {
++    const session = this.data.guestPortalTokens.find(t => t.token_hash === tokenHash || (t as any).tokenHash === tokenHash);
++    if (session) {
++      session.updated_at = new Date().toISOString();
++      this.persist();
++    }
++  }
++
++  getRecentVerificationAttempts(minutes: number = 15): any[] {
++    return [];
++  }
++
++  confirmGuestOrder(orderId: string, confirmedBy: string): OrderRecord | null {
++    const order = this.data.orders.find(o => o.id === orderId);
++    if (!order) return null;
++    (order as any).status = "approved";
++    order.updated_at = new Date().toISOString();
++    this.persist();
++    return order;
++  }
++
++  holdGuestOrder(orderId: string, heldBy: string, reason?: string): OrderRecord | null {
++    const order = this.data.orders.find(o => o.id === orderId);
++    if (!order) return null;
++    (order as any).status = "on_hold";
++    order.updated_at = new Date().toISOString();
++    this.persist();
++    return order;
++  }
++
++  cancelGuestOrder(orderId: string, cancelledBy: string, reason?: string): OrderRecord | null {
++    const order = this.data.orders.find(o => o.id === orderId);
++    if (!order) return null;
++    (order as any).status = "cancelled";
++    (order as any).cancellation_reason = reason;
++    order.updated_at = new Date().toISOString();
++    this.persist();
++    return order;
++  }
++
++  waiterAcceptOrder(orderId: string, waiterId: string, waiterName: string): OrderRecord | null {
++    const order = this.data.orders.find(o => o.id === orderId);
++    if (!order) return null;
++    (order as any).status = "in_kitchen";
++    order.updated_at = new Date().toISOString();
++    this.persist();
++    return order;
++  }
++
++  markOrderPickup(orderId: string, waiterId: string): OrderRecord | null {
++    const order = this.data.orders.find(o => o.id === orderId);
++    if (!order) return null;
++    (order as any).status = "ready";
++    order.updated_at = new Date().toISOString();
++    this.persist();
++    return order;
++  }
++
++  markOrderDeliveredAndPostFolio(orderId: string, deliveredBy: string): { order: OrderRecord; folioChargeId?: string } | null {
++    const order = this.data.orders.find(o => o.id === orderId);
++    if (!order) return null;
++    (order as any).status = "delivered";
++    order.delivered_at = new Date().toISOString();
++    order.updated_at = new Date().toISOString();
++    this.persist();
++    return { order };
++  }
++
+ }
+ 
+-export const db = new MemoryDbClient(config.NODE_ENV === "test" ? ":memory:" : "./coastal_view.json");
++export const db = new MemoryDbClient();

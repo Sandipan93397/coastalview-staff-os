@@ -1,0 +1,121 @@
+type,code,category_code,name,name_hi,diet,price_paise,note,tax_category,station,options,by_weight,needs_confirm,confirm_reason,sort_order
+category,breakfast,,Breakfast,,,,,restaurant_food,kitchen,,,,,1
+category,vegetable-dal,,Vegetable / Dal,,,,,restaurant_food,kitchen,,,,,2
+category,rice-roti-chowmin,,Rice / Roti / Chowmin,,,,,restaurant_food,kitchen,,,,,3
+category,non-veg,,Non Veg,,,,,restaurant_food,kitchen,,,,,4
+category,snacks,,Snacks (Veg. / Non Veg.),,,,,restaurant_food,kitchen,,,,,5
+category,mocktail,,Mocktail,,,,,beverages,kitchen,,,,,6
+category,salad-raita-papad,,Salad & Raita / Papad,,,,,restaurant_food,kitchen,,,,,7
+category,thali,,Thali,,,,,restaurant_food,kitchen,,,,,8
+item,tea,breakfast,Tea,,V,3000,,restaurant_food,kitchen,,false,false,,1
+item,black-tea,breakfast,Black Tea,,V,2500,,restaurant_food,kitchen,,false,false,,2
+item,coffee,breakfast,Coffee,,V,7000,,restaurant_food,kitchen,,false,false,,3
+item,black-coffee,breakfast,Black Coffee,,V,5000,,restaurant_food,kitchen,,false,false,,4
+item,green-tea,breakfast,Green Tea,,V,6000,,restaurant_food,kitchen,,false,false,,5
+item,puri-sabji-4-pc,breakfast,Puri Sabji (4 pc.),,V,7000,,restaurant_food,kitchen,,false,false,,6
+item,extra-puri,breakfast,Extra Puri,,V,2000,,restaurant_food,kitchen,,false,false,,7
+item,jam-butter-toast-4-pc,breakfast,Jam/Butter Toast (4 pc.),,V,6000,,restaurant_food,kitchen,,false,false,,8
+item,aloo-paratha-2-pc,breakfast,Aloo Paratha (2 pc.),,V,15000,with dahi & aachar,restaurant_food,kitchen,,false,false,,9
+item,sandwich,breakfast,Sandwich,,V,,,restaurant_food,kitchen,,false,false,,10
+variant,sandwich-veg,sandwich,Veg,,V,8000,,,,,,,,1
+variant,sandwich-egg,sandwich,Egg,,E,10000,,,,,,,,2
+variant,sandwich-chicken,sandwich,Chicken,,N,12000,,,,,,,,3
+item,egg-boiled-2-pc,breakfast,Egg Boiled (2 pc.),,E,5000,,restaurant_food,kitchen,,false,false,,11
+item,omlet-2-pc,breakfast,Omlet (2 pc.),,E,6000,,restaurant_food,kitchen,,false,false,,12
+item,egg-poach-2-pc,breakfast,Egg Poach (2 pc.),,E,5000,,restaurant_food,kitchen,,false,false,,13
+item,egg-bhuja-2-pc,breakfast,Egg Bhuja (2 pc.),,E,8000,,restaurant_food,kitchen,,false,false,,14
+item,maggie,breakfast,Maggie,,V,,,restaurant_food,kitchen,,false,false,,15
+variant,maggie-veg,maggie,Veg,,V,7000,,,,,,,,1
+variant,maggie-egg,maggie,Egg,,E,9000,,,,,,,,2
+variant,maggie-chicken,maggie,Chicken,,N,11000,,,,,,,,3
+item,aloo-bhaja,vegetable-dal,Aloo Bhaja,,V,6000,,restaurant_food,kitchen,,false,false,,1
+item,plain-dal,vegetable-dal,Plain Dal,,V,6000,,restaurant_food,kitchen,,false,false,,2
+item,dal-fry,vegetable-dal,Dal Fry,,V,12000,,restaurant_food,kitchen,,false,false,,3
+item,begun-fry-2-pc,vegetable-dal,Begun Fry (2 pc.),,V,4000,,restaurant_food,kitchen,,false,false,,4
+item,aloo-posto,vegetable-dal,Aloo Posto,,V,16000,,restaurant_food,kitchen,,false,false,,5
+item,aloo-dom,vegetable-dal,Aloo Dom,,V,12000,,restaurant_food,kitchen,,false,false,,6
+item,aloo-matar-paneer,vegetable-dal,Aloo Matar Paneer,,V,18000,,restaurant_food,kitchen,,false,false,,7
+item,mix-veg,vegetable-dal,Mix Veg.,,V,19000,,restaurant_food,kitchen,,false,false,,8
+item,aloo-choka,vegetable-dal,Aloo Choka,,V,4000,,restaurant_food,kitchen,,false,false,,9
+item,aloo-gobi,vegetable-dal,Aloo Gobi,,V,15000,,restaurant_food,kitchen,,false,false,,10
+item,vindi-masala,vegetable-dal,Vindi Masala,,V,15000,,restaurant_food,kitchen,,false,false,,11
+item,paneer,vegetable-dal,Paneer,,V,25000,,restaurant_food,kitchen,"Butter Masala, Dopiyaja, Chilli",false,false,,12
+item,chana-masala,vegetable-dal,Chana Masala,,V,12000,,restaurant_food,kitchen,,false,false,,13
+item,rice-plain,rice-roti-chowmin,Rice (Plain),,V,7000,,restaurant_food,kitchen,,false,false,,1
+item,jeera-rice,rice-roti-chowmin,Jeera Rice,,V,10000,,restaurant_food,kitchen,,false,false,,2
+item,veg-fried-rice,rice-roti-chowmin,Veg. Fried Rice,,V,12000,,restaurant_food,kitchen,,false,false,,3
+item,egg-fried-rice,rice-roti-chowmin,Egg Fried Rice,,E,14000,,restaurant_food,kitchen,,false,false,,4
+item,chicken-fried-rice,rice-roti-chowmin,Chicken Fried Rice,,N,15000,,restaurant_food,kitchen,,false,false,,5
+item,mix-fried-rice,rice-roti-chowmin,Mix Fried Rice,,N,20000,,restaurant_food,kitchen,,false,false,,6
+item,roti-tawa,rice-roti-chowmin,Roti (Tawa),,V,1000,,restaurant_food,kitchen,,false,false,,7
+item,butter-roti,rice-roti-chowmin,Butter Roti,,V,2000,,restaurant_food,kitchen,,false,false,,8
+item,chowmin,rice-roti-chowmin,Chowmin,,V,,,restaurant_food,kitchen,,false,false,,9
+variant,chowmin-veg,chowmin,Veg,,V,10000,,,,,,,,1
+variant,chowmin-egg,chowmin,Egg,,E,12000,,,,,,,,2
+variant,chowmin-chicken,chowmin,Chicken,,N,15000,,,,,,,,3
+item,mix-chowmin,rice-roti-chowmin,Mix Chowmin,,N,20000,,restaurant_food,kitchen,,false,false,,10
+item,chicken-biriyani,rice-roti-chowmin,Chicken Biriyani,,N,25000,"2 pc. Chicken, Aloo, Egg, Raita",restaurant_food,kitchen,,false,false,,11
+item,pomfret-1-pc,non-veg,Pomfret (1 pc.),,N,25000,,restaurant_food,kitchen,"Sorsa, Curry, Masala",false,false,,1
+item,parshe-1-pc,non-veg,Parshe (1 pc.),,N,25000,,restaurant_food,kitchen,"Sorsa, Curry, Masala",false,false,,2
+item,hilsa-1-pc,non-veg,Hilsa (1 pc.),,N,32000,,restaurant_food,kitchen,"Sorsa, Vapa",false,false,,3
+item,prawn-2-pc,non-veg,Prawn (2 pc.),,N,25000,,restaurant_food,kitchen,"Curry, Masala, Sorsa Vapa",false,false,,4
+item,crab-masala-2-pc,non-veg,Crab Masala (2 pc.),,N,40000,,restaurant_food,kitchen,,false,false,,5
+item,katla-curry-2-pc,non-veg,Katla Curry (2 pc.),,N,25000,,restaurant_food,kitchen,,false,false,,6
+item,dahi-katla-2-pc,non-veg,Dahi Katla (2 pc.),,N,30000,,restaurant_food,kitchen,,false,false,,7
+item,dub-chingri,non-veg,Dub Chingri,,N,42000,,restaurant_food,kitchen,,false,false,,8
+item,bhetki,non-veg,Bhetki,,N,25000,,restaurant_food,kitchen,"Curry, Sorsa",false,false,,9
+item,chicken-4-pc,non-veg,Chicken (4 pc.),,N,,,restaurant_food,kitchen,,false,false,,10
+variant,chicken-4-pc-curry,chicken-4-pc,Curry,,N,25000,,,,,,,,1
+variant,chicken-4-pc-masala,chicken-4-pc,Masala,,N,28000,,,,,,,,2
+variant,chicken-4-pc-kadai-dopiyaji,chicken-4-pc,Kadai Dopiyaji,,N,30000,,,,,,,,3
+item,mutton-curry-kasa-4-pc,non-veg,Mutton Curry Kasa (4 pc.),,N,42000,,restaurant_food,kitchen,,false,false,,11
+item,chicken-chilly-manchurian-garlic,non-veg,Chicken Chilly/Manchurian/Garlic,,N,20000,,restaurant_food,kitchen,"Chilly, Manchurian, Garlic",false,false,,12
+item,chicken-bharta,non-veg,Chicken Bharta,,N,22000,,restaurant_food,kitchen,,false,false,,13
+item,veg-pakora-8-pc,snacks,Veg. Pakora (8 pc.),,V,15000,,restaurant_food,kitchen,,false,false,,1
+item,onion-pakora-8-pc,snacks,Onion Pakora (8 pc.),,V,16000,,restaurant_food,kitchen,,false,false,,2
+item,french-fry,snacks,French Fry,,V,15000,,restaurant_food,kitchen,,false,false,,3
+item,paneer-pakora-8-pc,snacks,Paneer Pakora (8 pc.),,V,20000,,restaurant_food,kitchen,,false,false,,4
+item,chilly-manchurian-8-pc,snacks,Chilly Manchurian (8 pc.),,V,25000,,restaurant_food,kitchen,,false,true,Confirm diet tag (printed under Snacks (Veg./Non Veg.)),5
+item,peanut-salad,snacks,Peanut Salad,,V,12000,,restaurant_food,kitchen,,false,false,,6
+item,egg-pakora-8-pc,snacks,Egg Pakora (8 pc.),,E,14000,,restaurant_food,kitchen,,false,false,,7
+item,chicken-pakora-6-pc,snacks,Chicken Pakora (6 pc.),,N,21000,,restaurant_food,kitchen,,false,false,,8
+item,dry-chilly-chicken-6-pc,snacks,Dry Chilly Chicken (6 pc.),,N,23000,,restaurant_food,kitchen,,false,false,,9
+item,crispy-chicken,snacks,Crispy Chicken,,N,28000,,restaurant_food,kitchen,,false,false,,10
+item,amudi-fish-fry,snacks,Amudi Fish Fry,,N,18000,,restaurant_food,kitchen,,false,false,,11
+item,vola-fish-fry-2-pc,snacks,Vola Fish Fry (2 pc.),,N,,,restaurant_food,kitchen,,false,true,Printed as 250 / 300; confirm whether two sizes or two types of Vola,12
+variant,vola-fish-fry-2-pc-price-a,vola-fish-fry-2-pc,Price A,,N,25000,,,,,,,,1
+variant,vola-fish-fry-2-pc-price-b,vola-fish-fry-2-pc,Price B,,N,30000,,,,,,,,2
+item,pomfret-masala-2-pc,snacks,Pomfret Masala (2 pc.),,N,55000,,restaurant_food,kitchen,,false,false,,13
+item,salted-kaju,snacks,Salted Kaju,,V,25000,,restaurant_food,kitchen,,false,false,,14
+item,chicken-tandoori-full,snacks,Chicken Tandoori (Full),,N,80000,,restaurant_food,kitchen,,false,false,,15
+item,chicken-tikka-8-pc,snacks,Chicken Tikka (8 pc.),,N,30000,,restaurant_food,kitchen,,false,false,,16
+item,chicken-oil-fry-16-pc,snacks,Chicken Oil Fry (16 pc.),,N,30000,,restaurant_food,kitchen,,false,false,,17
+item,fish-finger-8-pc,snacks,Fish Finger (8 pc.),,N,30000,,restaurant_food,kitchen,,false,false,,18
+item,baby-corn-chilly,snacks,Baby Corn Chilly,,V,22000,,restaurant_food,kitchen,,false,true,Menu prints Baby Corn / Mashroom Chilly 220 / 280; imported as separate item,19
+item,mashroom-chilly,snacks,Mashroom Chilly,,V,28000,,restaurant_food,kitchen,,false,true,Menu prints Baby Corn / Mashroom Chilly 220 / 280; imported as separate item,20
+item,fresh-lime-soda,mocktail,Fresh Lime Soda,,V,6000,,beverages,kitchen,,false,false,,1
+item,masala-cold-drinks,mocktail,Masala Cold Drinks,,V,8000,,beverages,kitchen,,false,false,,2
+item,blue-lagoon,mocktail,Blue Lagoon,,V,15000,,beverages,kitchen,,false,false,,3
+item,green-apple-freshness,mocktail,Green Apple Freshness,,V,15000,,beverages,kitchen,,false,false,,4
+item,orange-pool,mocktail,Orange Pool,,V,13000,,beverages,kitchen,,false,false,,5
+item,mengo-masti,mocktail,Mengo Masti,,V,12000,,beverages,kitchen,,false,false,,6
+item,pineapple-swag,mocktail,Pineapple Swag,,V,13000,,beverages,kitchen,,false,false,,7
+item,green-salad,salad-raita-papad,Green Salad,,V,8000,,restaurant_food,kitchen,,false,false,,1
+item,mixed-salad,salad-raita-papad,Mixed Salad,,V,9000,,restaurant_food,kitchen,,false,false,,2
+item,plain-raita,salad-raita-papad,Plain Raita,,V,8000,,restaurant_food,kitchen,,false,false,,3
+item,papad-fry-2-pc,salad-raita-papad,Papad Fry (2 pc.),,V,2500,,restaurant_food,kitchen,,false,false,,4
+item,roasted-papad-2-pc,salad-raita-papad,Roasted Papad (2 pc.),,V,4000,,restaurant_food,kitchen,,false,false,,5
+item,masala-papad,salad-raita-papad,Masala Papad,,V,4000,,restaurant_food,kitchen,,false,false,,6
+item,chutney,salad-raita-papad,Chutney,,V,6000,,restaurant_food,kitchen,,false,false,,7
+item,sweet-2-pc,salad-raita-papad,Sweet (2 pc.),,V,5000,,restaurant_food,kitchen,,false,false,,8
+item,veg-thali,thali,Veg. Thali,,V,18000,Rice / Dal / Aloo Bhaja / 2 types of Sabji / Papad / Salad / Chutney,restaurant_food,kitchen,,false,false,,1
+item,ruhi-thali,thali,Ruhi Thali,,N,22000,"Rice / Dal / Aloo Bhaja / Sabji, chutney, papad, 1 pc. Ruhi fish",restaurant_food,kitchen,,false,false,,2
+item,katla-thali,thali,Katla Thali,,N,25000,,restaurant_food,kitchen,,false,false,,3
+item,chicken-thali-3-pc,thali,Chicken Thali (3 pc.),,N,35000,,restaurant_food,kitchen,,false,false,,4
+item,prawn-pomfret-vola-thali,thali,Prawn / Pomfret / Vola Thali,,N,40000,,restaurant_food,kitchen,"Prawn, Pomfret, Vola",false,false,,5
+item,parshey-vetki-thali,thali,Parshey / Vetki Thali,,N,45000,,restaurant_food,kitchen,"Parshey, Vetki",false,false,,6
+item,elish-mutton-thali,thali,Elish / Mutton Thali,,N,55000,,restaurant_food,kitchen,"Elish, Mutton",false,false,,7
+notice,notice-contact,,Contact,,,,,restaurant_food,kitchen,,false,false,,1
+notice,notice-weight,,Pricing by Weight,,,,,restaurant_food,kitchen,,false,false,,2
+notice,notice-outside-food,,Outside Food,,,,,restaurant_food,kitchen,,false,false,,3
+notice,notice-hookah,,Drinks & Hookah,,,,,restaurant_food,kitchen,,false,false,,4

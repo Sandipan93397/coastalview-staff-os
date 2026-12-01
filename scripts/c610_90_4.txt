@@ -1,0 +1,8 @@
+    // F&B orders charged to room (only approved/active orders, never unverified/pending)
+    const foodOrders = this.data.orders.filter(
+      o => (o.stay_id === stay.id || o.room_number === roomNumber) &&
+        !o.is_unoccupied_room_request &&
+        o.payment_status === "charged_to_room" &&
+        o.status !== "cancelled" &&
+        o.status !== "pending_approval"
+    );

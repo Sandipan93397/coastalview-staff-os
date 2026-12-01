@@ -1,0 +1,4 @@
+      guestPortalSessions: [],
+      verificationAttempts: [],
+      roomUnverifiedLocks: [],
+      portalServiceRequests: [],

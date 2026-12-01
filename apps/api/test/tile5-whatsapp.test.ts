@@ -1,0 +1,204 @@
+import { describe, it, expect, beforeAll } from "vitest";
+import request from "supertest";
+import { app } from "../src/app.js";
+import { db } from "../src/db/client.js";
+import { seedDatabase } from "../src/db/seed.js";
+
+describe("Tile 5: WhatsApp Templates, Message Log, Consent & Manual Send Tests", () => {
+  let managerCookie: string[];
+  let receptionCookie: string[];
+  let housekeeperCookie: string[];
+
+  beforeAll(async () => {
+    db.reset();
+    await seedDatabase(db, { forceSeedUsers: true });
+
+    const mRes = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: "manager@coastalview.local", password: "Manager@123456" });
+    expect(mRes.status).toBe(200);
+    managerCookie = mRes.headers["set-cookie"];
+
+    const rRes = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: "reception@coastalview.local", password: "Staff@123456" });
+    expect(rRes.status).toBe(200);
+    receptionCookie = rRes.headers["set-cookie"];
+
+    const hRes = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: "housekeeping@coastalview.local", password: "Staff@123456" });
+    expect(hRes.status).toBe(200);
+    housekeeperCookie = hRes.headers["set-cookie"];
+  });
+
+  describe("1. RBAC & Authentication Guards", () => {
+    it("blocks unauthenticated requests with 401", async () => {
+      const res = await request(app).get("/api/v1/whatsapp/templates");
+      expect(res.status).toBe(401);
+    });
+
+    it("blocks housekeeping role from WhatsApp endpoints with 403", async () => {
+      const res = await request(app)
+        .get("/api/v1/whatsapp/logs")
+        .set("Cookie", housekeeperCookie);
+      expect(res.status).toBe(403);
+    });
+
+    it("blocks reception from editing templates (manager/owner only) with 403", async () => {
+      const res = await request(app)
+        .patch("/api/v1/whatsapp/templates/welcome")
+        .set("Cookie", receptionCookie)
+        .send({ body_en: "Tampered body" });
+      expect(res.status).toBe(403);
+    });
+  });
+
+  describe("2. Templates Management", () => {
+    it("lists the 4 core templates (welcome, booking_confirmation, invoice, checkout_thanks)", async () => {
+      const res = await request(app)
+        .get("/api/v1/whatsapp/templates")
+        .set("Cookie", receptionCookie);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.provider.mode).toBe("mock");
+
+      const keys = res.body.templates.map((t: any) => t.key);
+      expect(keys).toContain("welcome");
+      expect(keys).toContain("booking_confirmation");
+      expect(keys).toContain("invoice");
+      expect(keys).toContain("checkout_thanks");
+    });
+
+    it("allows manager to edit a template and writes an audit log", async () => {
+      const res = await request(app)
+        .patch("/api/v1/whatsapp/templates/welcome")
+        .set("Cookie", managerCookie)
+        .send({
+          body_en: "Namaste {{guest_name}}, warm welcome to {{hotel_name}}! Room {{room_number}} is ready."
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.template.body_en).toContain("warm welcome");
+
+      const audits = db.getAuditLogs().filter(a => a.action === "whatsapp:template_updated");
+      expect(audits.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  describe("3. Manual Send & Template Rendering", () => {
+    it("sends a welcome template in English and logs it with clickToChatUrl", async () => {
+      const res = await request(app)
+        .post("/api/v1/whatsapp/send")
+        .set("Cookie", receptionCookie)
+        .send({
+          recipientMobile: "9876543210",
+          recipientName: "Aarav Sharma",
+          templateKey: "welcome",
+          language: "en",
+          placeholders: {
+            room_number: "104"
+          }
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.log.status).toBe("sent");
+      expect(res.body.log.message_text).toContain("Aarav Sharma");
+      expect(res.body.log.message_text).toContain("104");
+      expect(res.body.clickToChatUrl).toContain("https://wa.me/919876543210");
+    });
+
+    it("sends an invoice template in Hindi", async () => {
+      const res = await request(app)
+        .post("/api/v1/whatsapp/send")
+        .set("Cookie", managerCookie)
+        .send({
+          recipientMobile: "9876500001",
+          recipientName: "Priya Verma",
+          templateKey: "invoice",
+          language: "hi",
+          placeholders: {
+            invoice_number: "INV-2026-009",
+            amount: "13860",
+            invoice_link: "https://coastalview.local/inv/9"
+          }
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.log.language).toBe("hi");
+      expect(res.body.log.message_text).toContain("INV-2026-009");
+      expect(res.body.log.message_text).toContain("13860");
+    });
+  });
+
+  describe("4. Consent Enforcement & Message Log Filtering", () => {
+    it("blocks sending when guest has opted out and logs blocked_no_consent", async () => {
+      const optOutRes = await request(app)
+        .patch("/api/v1/whatsapp/consents")
+        .set("Cookie", receptionCookie)
+        .send({
+          mobile: "9876543210",
+          guestName: "Aarav Sharma",
+          optedIn: false,
+          source: "opt_out_reply"
+        });
+
+      expect(optOutRes.status).toBe(200);
+      expect(optOutRes.body.consent.opted_in).toBe(false);
+
+      const sendRes = await request(app)
+        .post("/api/v1/whatsapp/send")
+        .set("Cookie", receptionCookie)
+        .send({
+          recipientMobile: "9876543210",
+          recipientName: "Aarav Sharma",
+          templateKey: "checkout_thanks",
+          language: "en",
+          placeholders: { room_number: "104" }
+        });
+
+      expect(sendRes.status).toBe(403);
+      expect(sendRes.body.log.status).toBe("blocked_no_consent");
+    });
+
+    it("allows sending again after guest opts back in", async () => {
+      await request(app)
+        .patch("/api/v1/whatsapp/consents")
+        .set("Cookie", receptionCookie)
+        .send({
+          mobile: "9876543210",
+          guestName: "Aarav Sharma",
+          optedIn: true,
+          source: "manual"
+        });
+
+      const sendRes = await request(app)
+        .post("/api/v1/whatsapp/send")
+        .set("Cookie", receptionCookie)
+        .send({
+          recipientMobile: "9876543210",
+          recipientName: "Aarav Sharma",
+          templateKey: "checkout_thanks",
+          language: "en",
+          placeholders: { room_number: "104" }
+        });
+
+      expect(sendRes.status).toBe(200);
+      expect(sendRes.body.log.status).toBe("sent");
+    });
+
+    it("lists message logs with status filter and accurate summary stats", async () => {
+      const res = await request(app)
+        .get("/api/v1/whatsapp/logs?status=blocked_no_consent")
+        .set("Cookie", managerCookie);
+
+      expect(res.status).toBe(200);
+      expect(res.body.logs.length).toBeGreaterThanOrEqual(1);
+      expect(res.body.logs.every((l: any) => l.status === "blocked_no_consent")).toBe(true);
+      expect(res.body.stats.totalSent).toBeGreaterThanOrEqual(3);
+      expect(res.body.stats.blockedCount).toBeGreaterThanOrEqual(1);
+    });
+  });
+});

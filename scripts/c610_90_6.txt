@@ -1,0 +1,2 @@
+    // Revoke all guest portal sessions for this stay immediately on check-out
+    this.revokeGuestPortalSessionsForStay(stay.id);

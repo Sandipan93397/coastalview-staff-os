@@ -2,6 +2,7 @@
   "name": "coastal-view-os",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -12,10 +13,14 @@
     "lint": "npm run lint --workspaces",
     "dev:api": "npm --prefix apps/api start",
     "dev:web": "npm --prefix apps/web run dev",
+    "setup:owner": "node scripts/setup-owner.js",
+    "setup:team": "node scripts/setup-team.js",
     "db:backup": "node scripts/backup.js",
     "db:restore": "node scripts/restore.js"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "playwright": "^1.65.1",
     "typescript": "^5.7.3"
   }
 }

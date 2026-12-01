@@ -1,0 +1,50 @@
+  getSettingValue<T>(key: string, fallback: T): T {
+    const rec = this.getSetting(key);
+    if (!rec) return fallback;
+    try {
+      return JSON.parse(rec.value) as T;
+    } catch {
+      return (rec.value as unknown) as T;
+    }
+  }
+
+  getStayGuestsOrdered(stayId: string): { leadGuest: GuestRecord | null; allGuests: GuestRecord[] } {
+    const stay = this.data.stays.find(s => s.id === stayId);
+    if (!stay) return { leadGuest: null, allGuests: [] };
+
+    const groupBooking = this.data.groupBookings.find(g => g.id === stay.group_booking_id);
+    const occupants = this.data.stayOccupants.filter(o => o.stay_id === stay.id);
+
+    const seen = new Set<string>();
+    const ordered: GuestRecord[] = [];
+
+    const pushGuest = (g?: GuestRecord | null) => {
+      if (g && !seen.has(g.id)) {
+        seen.add(g.id);
+        ordered.push(g);
+      }
+    };
+
+    // Lead occupant in stayOccupants first
+    for (const occ of occupants) {
+      if (occ.role === "Lead") {
+        pushGuest(this.findGuestById(occ.guest_id));
+      }
+    }
+    // Fallback / group booking lead guest
+    if (groupBooking?.lead_guest_id) {
+      pushGuest(this.findGuestById(groupBooking.lead_guest_id));
+    }
+    // All other stay occupants
+    for (const occ of occupants) {
+      pushGuest(this.findGuestById(occ.guest_id));
+    }
+
+    return {
+      leadGuest: ordered[0] || null,
+      allGuests: ordered
+    };
+  }
+
+  // Rooms
+  getRoomTypes(): RoomTypeRecord[] { return [...this.data.roomTypes]; }

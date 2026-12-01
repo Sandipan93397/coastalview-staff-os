@@ -1,0 +1,5 @@
+{
+  "Path": "c:/Hotelstaffmanagment/apps/api/src/db/client.ts",
+  "Replacement": "  servicesCatalogue: ServiceExtraItemRecord[];\n  emailLogs: any[];\n}",
+  "Target": "  servicesCatalogue: ServiceExtraItemRecord[];\n}"
+}

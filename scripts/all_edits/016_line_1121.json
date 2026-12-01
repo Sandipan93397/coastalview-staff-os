@@ -1,0 +1,5 @@
+{
+  "lineIdx": 1121,
+  "target": "  source: \"checkout\" | \"staff\" | \"housekeeper\";\n  created_at: string;\n  updated_at: string;\n}",
+  "replacement": "  source: \"checkout\" | \"staff\" | \"housekeeper\";\n  inspected_by?: string | null;\n  inspected_by_name?: string | null;\n  inspection_status?: \"approved\" | \"reclean_needed\" | null;\n  inspected_at?: string | null;\n  inspection_notes?: string | null;\n  created_at: string;\n  updated_at: string;\n}"
+}

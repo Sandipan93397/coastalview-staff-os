@@ -1,0 +1,850 @@
+    return {
+      startDate: sDate,
+      endDate: eDate,
+      totalOrdersCount: orders.length,
+      totalRevenuePaise: roomServiceRevenuePaise + directDineInRevenuePaise,
+      roomServiceCount,
+      roomServiceRevenuePaise,
+      directDineInCount,
+      directDineInRevenuePaise,
+      topSellingItems
+    };
+  }
+
+  // ==========================================
+  // ONLINE BOOKINGS MODULE METHODS
+  // ==========================================
+
+  getOnlineBookingRequests(): OnlineBookingRequestDTO[] {
+    const roomTypes = this.getRoomTypes();
+    const rooms = this.getRooms();
+    const users = this.getUsers();
+
+    return (this.data.onlineBookingRequests || []).map(req => {
+      const rt = roomTypes.find(r => r.id === req.requested_room_type_id);
+      const room = req.assigned_room_id ? rooms.find(r => r.id === req.assigned_room_id) : undefined;
+      const handler = req.handled_by_user_id ? users.find(u => u.id === req.handled_by_user_id) : undefined;
+      const guests = (this.data.bookingGuests || []).filter(g => g.booking_request_id === req.id);
+      const history = (this.data.bookingStatusHistory || []).filter(h => h.booking_request_id === req.id);
+      const link = (this.data.preArrivalLinks || []).find(l => l.booking_request_id === req.id);
+
+      const inTime = new Date(req.check_in_date).getTime();
+      const outTime = new Date(req.check_out_date).getTime();
+      const nights = Math.max(1, Math.round((outTime - inTime) / 86400000));
+      const balanceDuePaise = Math.max(0, req.quoted_total_paise - req.advance_paid_paise);
+
+      return {
+        id: req.id,
+        reference: req.reference,
+        externalReference: req.external_reference,
+        source: req.source,
+        status: req.status,
+        guestName: req.guest_name,
+        guestMobile: req.guest_mobile,
+        guestEmail: req.guest_email,
+        checkInDate: req.check_in_date,
+        checkOutDate: req.check_out_date,
+        nights,
+        requestedRoomTypeId: req.requested_room_type_id,
+        requestedRoomTypeName: rt?.name || "Room",
+        assignedRoomId: req.assigned_room_id,
+        assignedRoomNumber: room?.room_number,
+        assignedReservationId: req.assigned_reservation_id,
+        adults: req.adults,
+        children: req.children,
+        specialRequests: req.special_requests,
+        quotedBaseRatePaise: req.quoted_base_rate_paise,
+        quotedGstPercent: req.quoted_gst_percent,
+        quotedTotalPaise: req.quoted_total_paise,
+        advancePaidPaise: req.advance_paid_paise,
+        balanceDuePaise,
+        paymentStatus: req.payment_status,
+        paymentReference: req.payment_reference,
+        cancellationPolicySnapshot: req.cancellation_policy_snapshot,
+        rejectionReason: req.rejection_reason,
+        handledByUserId: req.handled_by_user_id,
+        handledByUserName: handler?.full_name,
+        expiresAt: req.expires_at,
+        createdAt: req.created_at,
+        updatedAt: req.updated_at,
+        preArrivalToken: link?.raw_token,
+        guests: guests.map(g => {
+          const doc = (this.data.bookingIdDocuments || []).find(d => d.booking_guest_id === g.id);
+          return {
+            id: g.id,
+            bookingRequestId: g.booking_request_id,
+            role: g.role,
+            name: g.name,
+            dateOfBirth: g.date_of_birth,
+            age: g.age,
+            gender: g.gender,
+            nationality: g.nationality,
+            passportNumber: g.passport_number,
+            visaNumber: g.visa_number,
+            visaExpiryDate: g.visa_expiry_date,
+            idStatus: g.id_status,
+            idDocument: doc ? {
+              id: doc.id,
+              bookingGuestId: doc.booking_guest_id,
+              idType: doc.id_type,
+              idNumberMasked: doc.id_number_masked,
+              vaultOriginalKey: doc.vault_original_key,
+              vaultCroppedKey: doc.vault_cropped_key,
+              ocrConfidence: doc.ocr_confidence,
+              ocrRawData: doc.ocr_raw_data,
+              verifiedBy: doc.verified_by,
+              verifiedAt: doc.verified_at,
+              rejectionReason: doc.rejection_reason,
+              previewUrl: `/api/v1/online-bookings/documents/${doc.id}/preview`
+            } : null
+          };
+        }),
+        statusHistory: history.map(h => {
+          const u = users.find(usr => usr.id === h.changed_by);
+          return {
+            id: h.id,
+            fromStatus: h.from_status,
+            toStatus: h.to_status,
+            changedBy: h.changed_by,
+            changedByName: u?.full_name || (h.changed_by === "system" ? "System Engine" : h.changed_by),
+            reason: h.reason,
+            createdAt: h.created_at
+          };
+        })
+      };
+    });
+  }
+
+  findOnlineBookingRequestById(idOrRef: string): OnlineBookingRequestDTO | undefined {
+    const all = this.getOnlineBookingRequests();
+    return all.find(r => r.id === idOrRef || r.reference === idOrRef || r.externalReference === idOrRef);
+  }
+
+  createOnlineBookingRequest(payload: {
+    externalReference?: string;
+    source?: OnlineBookingSource;
+    roomTypeId: string;
+    checkInDate: string;
+    checkOutDate: string;
+    guestName: string;
+    guestPhone: string;
+    guestEmail?: string;
+    adults?: number;
+    children?: number;
+    roomsCount?: number;
+    specialRequests?: string;
+    payment?: {
+      gatewayReference: string;
+      amountPaise: number;
+      paymentMode: string;
+      verified: boolean;
+    } | null;
+  }, idempotencyKey?: string) {
+    if (idempotencyKey && this.data.idempotencyRecords && this.data.idempotencyRecords[idempotencyKey]) {
+      return {
+        ...this.data.idempotencyRecords[idempotencyKey],
+        isIdempotentReplay: true
+      };
+    }
+
+    const now = new Date().toISOString();
+    const todayStr = now.split("T")[0].replace(/-/g, "");
+
+    const roomTypes = this.getRoomTypes();
+    const rt = roomTypes.find(r => r.id === payload.roomTypeId || r.name.toLowerCase().includes(payload.roomTypeId.toLowerCase()));
+    const targetRoomTypeId = rt ? rt.id : payload.roomTypeId;
+
+    const inTime = new Date(payload.checkInDate).getTime();
+    const outTime = new Date(payload.checkOutDate).getTime();
+    const diffDays = Math.round((outTime - inTime) / 86400000);
+    const nights = Math.max(1, isNaN(diffDays) ? 1 : diffDays);
+
+    const baseRatePaise = rt?.base_rate_paise || 250000;
+    const gstRate = this.getEffectiveTaxRate("room_accommodation", baseRatePaise);
+    const totalRentPaise = baseRatePaise * nights * (payload.roomsCount || 1);
+    const gstPaise = Math.round(totalRentPaise * (gstRate / 100));
+    const grandTotalPaise = totalRentPaise + gstPaise;
+
+    let advancePaidPaise = 0;
+    let paymentStatus: OnlineBookingPaymentStatus = "pay_at_hotel";
+    let paymentRef: string | null = null;
+
+    if (payload.payment && payload.payment.verified) {
+      advancePaidPaise = payload.payment.amountPaise;
+      paymentStatus = advancePaidPaise >= grandTotalPaise ? "fully_paid" : "advance_paid";
+      paymentRef = payload.payment.gatewayReference;
+    }
+
+    const hexSuffix = crypto.randomBytes(2).toString("hex").toUpperCase();
+    const reference = `BK-${todayStr}-${hexSuffix}`;
+    const reqId = "req_" + crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    const cancellationPolicy = "Free cancellation up to 48 hours before arrival. Within 48 hours, 1 night room charge applies.";
+
+    const bookingRequest: OnlineBookingRequestRecord = {
+      id: reqId,
+      reference,
+      external_reference: payload.externalReference || null,
+      source: payload.source || "website",
+      status: "new",
+      guest_name: payload.guestName,
+      guest_mobile: payload.guestPhone,
+      guest_email: payload.guestEmail || null,
+      check_in_date: payload.checkInDate,
+      check_out_date: payload.checkOutDate,
+      requested_room_type_id: targetRoomTypeId,
+      assigned_room_id: null,
+      assigned_reservation_id: null,
+      adults: Math.max(1, payload.adults || 1),
+      children: Math.max(0, payload.children || 0),
+      special_requests: payload.specialRequests || null,
+      quoted_base_rate_paise: baseRatePaise,
+      quoted_gst_percent: gstRate,
+      quoted_total_paise: grandTotalPaise,
+      advance_paid_paise: advancePaidPaise,
+      payment_status: paymentStatus,
+      payment_reference: paymentRef,
+      cancellation_policy_snapshot: cancellationPolicy,
+      rejection_reason: null,
+      handled_by_user_id: null,
+      expires_at: expiresAt,
+      created_at: now,
+      updated_at: now
+    };
+
+    if (!this.data.onlineBookingRequests) this.data.onlineBookingRequests = [];
+    if (!this.data.bookingGuests) this.data.bookingGuests = [];
+    if (!this.data.bookingStatusHistory) this.data.bookingStatusHistory = [];
+
+    this.data.onlineBookingRequests.push(bookingRequest);
+
+    // Lead guest
+    this.data.bookingGuests.push({
+      id: "bg_" + crypto.randomUUID(),
+      booking_request_id: reqId,
+      role: "Lead",
+      name: payload.guestName,
+      nationality: "Indian",
+      id_status: "missing",
+      created_at: now
+    });
+
+    // Additional adults
+    const totalAdults = Math.max(1, payload.adults || 1);
+    for (let i = 2; i <= totalAdults; i++) {
+      this.data.bookingGuests.push({
+        id: "bg_" + crypto.randomUUID(),
+        booking_request_id: reqId,
+        role: "Adult",
+        name: `Guest ${i} (Adult)`,
+        nationality: "Indian",
+        id_status: "missing",
+        created_at: now
+      });
+    }
+
+    // Children
+    const totalChildren = Math.max(0, payload.children || 0);
+    for (let j = 1; j <= totalChildren; j++) {
+      this.data.bookingGuests.push({
+        id: "bg_" + crypto.randomUUID(),
+        booking_request_id: reqId,
+        role: "Child",
+        name: `Child ${j}`,
+        nationality: "Indian",
+        id_status: "missing",
+        created_at: now
+      });
+    }
+
+    this.data.bookingStatusHistory.push({
+      id: "bsh_" + crypto.randomUUID(),
+      booking_request_id: reqId,
+      from_status: "new",
+      to_status: "new",
+      changed_by: "system",
+      reason: `Booking request received via ${payload.source || "website"}`,
+      created_at: now
+    });
+
+    if (payload.payment && payload.payment.verified) {
+      if (!this.data.externalPayments) this.data.externalPayments = [];
+      this.data.externalPayments.push({
+        id: "exp_" + crypto.randomUUID(),
+        booking_reference: reference,
+        gateway_reference: payload.payment.gatewayReference,
+        amount_paise: payload.payment.amountPaise,
+        payment_mode: payload.payment.paymentMode,
+        verified: true,
+        created_at: now
+      });
+    }
+
+    // Emit notification for Reception
+    this.createAlarm({
+      title: `New Online Booking: ${payload.guestName} (${reference})`,
+      description: `New online booking request for ${rt?.name || 'Room'}. Dates: ${payload.checkInDate} to ${payload.checkOutDate}. Pax: ${bookingRequest.adults} Adults, ${bookingRequest.children} Children. Quoted: ₹${Math.floor(grandTotalPaise / 100)}.`,
+      category: "front_desk",
+      urgency: "low",
+      targetRoles: ["reception", "manager", "owner"],
+      roomNumber: undefined
+    });
+
+    const response = {
+      success: true,
+      bookingReference: reference,
+      externalReference: payload.externalReference,
+      status: "new",
+      source: payload.source || "website",
+      roomTypeName: rt?.name || "Room",
+      checkInDate: payload.checkInDate,
+      checkOutDate: payload.checkOutDate,
+      nights,
+      grandTotalPaise,
+      grandTotalRupees: Math.floor(grandTotalPaise / 100),
+      advancePaidPaise,
+      advancePaidRupees: Math.floor(advancePaidPaise / 100),
+      balanceDuePaise: Math.max(0, grandTotalPaise - advancePaidPaise),
+      balanceDueRupees: Math.floor(Math.max(0, grandTotalPaise - advancePaidPaise) / 100),
+      expiresAt
+    };
+
+    if (idempotencyKey) {
+      if (!this.data.idempotencyRecords) this.data.idempotencyRecords = {};
+      this.data.idempotencyRecords[idempotencyKey] = response;
+    }
+
+    this.save();
+    return response;
+  }
+
+  acceptOnlineBookingRequest(id: string, assignedRoomId: string, staffUserId: string, upgradeDowngradeReason?: string) {
+    const req = (this.data.onlineBookingRequests || []).find(r => r.id === id || r.reference === id);
+    if (!req) {
+      throw new Error("Online booking request not found.");
+    }
+
+    // Concurrency guard: If already handled, throw informative message
+    if (req.status !== "new" && req.status !== "under_review") {
+      const handler = this.getUsers().find(u => u.id === req.handled_by_user_id);
+      throw new Error(`Already handled by ${handler?.full_name || "another staff member"} (${req.status})`);
+    }
+
+    const room = this.findRoomById(assignedRoomId);
+    if (!room) {
+      throw new Error("Assigned room does not exist.");
+    }
+    if (room.status === "blocked" || room.status === "maintenance") {
+      throw new Error(`Room ${room.room_number} is currently ${room.status} and cannot be assigned.`);
+    }
+
+    // Exclusion check: atomic collision guard
+    if (!this.isRoomAvailableForStay(assignedRoomId, req.check_in_date, req.check_out_date)) {
+      throw new Error(`Room ${room.room_number} is already booked or occupied for the requested dates (${req.check_in_date} to ${req.check_out_date}).`);
+    }
+
+    if (room.room_type_id !== req.requested_room_type_id && !upgradeDowngradeReason) {
+      throw new Error("Changing room type requires a documented reason and manager approval.");
+    }
+
+    const now = new Date().toISOString();
+
+    let guest = this.findGuestByMobile(req.guest_mobile);
+    if (!guest) {
+      guest = {
+        id: "gst_" + crypto.randomUUID(),
+        full_name: req.guest_name,
+        mobile: req.guest_mobile,
+        email: req.guest_email || null,
+        visits_count: 1,
+        created_at: now
+      };
+      this.data.guests.push(guest);
+    } else {
+      guest.visits_count += 1;
+      if (req.guest_email) guest.email = req.guest_email;
+    }
+
+    const resId = "res_" + crypto.randomUUID();
+    const reservation: ReservationRecord = {
+      id: resId,
+      guest_id: guest.id,
+      status: "confirmed",
+      booked_by: "Reception Staff",
+      source: "website",
+      external_reference: req.external_reference,
+      booking_reference: req.reference,
+      special_requests: req.special_requests,
+      created_at: now,
+      updated_at: now
+    };
+
+    const rrId = "rr_" + crypto.randomUUID();
+    const reservationRoom: ReservationRoomRecord = {
+      id: rrId,
+      reservation_id: resId,
+      room_id: assignedRoomId,
+      check_in_date: req.check_in_date,
+      check_out_date: req.check_out_date,
+      rate_per_night_paise: req.quoted_base_rate_paise,
+      gst_rate_percent: req.quoted_gst_percent,
+      status: "confirmed",
+      created_at: now
+    };
+
+    this.data.reservations.push(reservation);
+    this.data.reservationRooms.push(reservationRoom);
+
+    req.assigned_room_id = assignedRoomId;
+    req.assigned_reservation_id = resId;
+    req.handled_by_user_id = staffUserId;
+    req.updated_at = now;
+
+    const guests = (this.data.bookingGuests || []).filter(g => g.booking_request_id === req.id);
+    const allVerified = guests.length > 0 && guests.every(g => g.id_status === "verified" || g.role === "Child");
+    const nextStatus: OnlineBookingStatus = allVerified ? "ready_for_arrival" : "id_pending";
+
+    const oldStatus = req.status;
+    req.status = nextStatus;
+
+    this.data.bookingStatusHistory.push({
+      id: "bsh_" + crypto.randomUUID(),
+      booking_request_id: req.id,
+      from_status: oldStatus,
+      to_status: "accepted",
+      changed_by: staffUserId,
+      reason: upgradeDowngradeReason || `Accepted and assigned Room ${room.room_number}`,
+      created_at: now
+    });
+
+    if (nextStatus !== "accepted") {
+      this.data.bookingStatusHistory.push({
+        id: "bsh_" + crypto.randomUUID(),
+        booking_request_id: req.id,
+        from_status: "accepted",
+        to_status: nextStatus,
+        changed_by: staffUserId,
+        reason: allVerified ? "All guest IDs verified" : "Awaiting guest ID upload",
+        created_at: now
+      });
+    }
+
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const linkExpiresAt = new Date(new Date(req.check_out_date).getTime() + 86400000).toISOString();
+
+    if (!this.data.preArrivalLinks) this.data.preArrivalLinks = [];
+    this.data.preArrivalLinks.push({
+      id: "pal_" + crypto.randomUUID(),
+      booking_request_id: req.id,
+      token_hash: tokenHash,
+      raw_token: rawToken,
+      consent_obtained: false,
+      expires_at: linkExpiresAt,
+      created_at: now
+    });
+
+    if (!this.data.bookingMessages) this.data.bookingMessages = [];
+    this.data.bookingMessages.push({
+      id: "msg_" + crypto.randomUUID(),
+      booking_request_id: req.id,
+      channel: "email",
+      template_name: "booking_confirmation_voucher",
+      recipient: req.guest_email || req.guest_mobile,
+      payload: {
+        reference: req.reference,
+        roomNumber: room.room_number,
+        preArrivalUrl: `/pre-arrival/${rawToken}`
+      },
+      status: "sent",
+      sent_at: now,
+      created_at: now
+    });
+
+    this.data.bookingMessages.push({
+      id: "msg_" + crypto.randomUUID(),
+      booking_request_id: req.id,
+      channel: "whatsapp",
+      template_name: "booking_confirmation_voucher",
+      recipient: req.guest_mobile,
+      payload: {
+        reference: req.reference,
+        roomNumber: room.room_number,
+        preArrivalUrl: `/pre-arrival/${rawToken}`
+      },
+      status: "sent",
+      sent_at: now,
+      created_at: now
+    });
+
+    this.save();
+    return {
+      success: true,
+      booking: this.findOnlineBookingRequestById(req.id),
+      preArrivalToken: rawToken,
+      preArrivalUrl: `/pre-arrival/${rawToken}`
+    };
+  }
+
+  rejectOnlineBookingRequest(id: string, staffUserId: string, reason: string) {
+    if (!reason || !reason.trim()) {
+      throw new Error("A rejection reason is mandatory.");
+    }
+
+    const req = (this.data.onlineBookingRequests || []).find(r => r.id === id || r.reference === id);
+    if (!req) {
+      throw new Error("Online booking request not found.");
+    }
+
+    if (req.status !== "new" && req.status !== "under_review") {
+      const handler = this.getUsers().find(u => u.id === req.handled_by_user_id);
+      throw new Error(`Already handled by ${handler?.full_name || "another staff member"} (${req.status})`);
+    }
+
+    const now = new Date().toISOString();
+    const oldStatus = req.status;
+    req.status = "rejected";
+    req.rejection_reason = reason.trim();
+    req.handled_by_user_id = staffUserId;
+    req.updated_at = now;
+
+    if (req.advance_paid_paise > 0) {
+      req.payment_status = "refund_pending";
+    }
+
+    this.data.bookingStatusHistory.push({
+      id: "bsh_" + crypto.randomUUID(),
+      booking_request_id: req.id,
+      from_status: oldStatus,
+      to_status: "rejected",
+      changed_by: staffUserId,
+      reason: reason.trim(),
+      created_at: now
+    });
+
+    if (!this.data.bookingMessages) this.data.bookingMessages = [];
+    this.data.bookingMessages.push({
+      id: "msg_" + crypto.randomUUID(),
+      booking_request_id: req.id,
+      channel: "email",
+      template_name: "booking_rejected",
+      recipient: req.guest_email || req.guest_mobile,
+      payload: {
+        reference: req.reference,
+        reason: reason.trim(),
+        refundStatus: req.payment_status === "refund_pending" ? "Advance payment flagged for manager refund approval" : "No payment collected"
+      },
+      status: "sent",
+      sent_at: now,
+      created_at: now
+    });
+
+    this.save();
+    return { success: true, booking: this.findOnlineBookingRequestById(req.id) };
+  }
+
+  expireStaleOnlineBookingRequests(currentTime = new Date()): OnlineBookingRequestRecord[] {
+    const nowIso = currentTime.toISOString();
+    const expiredList: OnlineBookingRequestRecord[] = [];
+
+    for (const req of (this.data.onlineBookingRequests || [])) {
+      if ((req.status === "new" || req.status === "under_review") && new Date(req.expires_at) <= currentTime) {
+        const oldStatus = req.status;
+        req.status = "expired";
+        req.rejection_reason = "Request expired due to lack of staff confirmation within 24 hours";
+        req.updated_at = nowIso;
+
+        this.data.bookingStatusHistory.push({
+          id: "bsh_" + crypto.randomUUID(),
+          booking_request_id: req.id,
+          from_status: oldStatus,
+          to_status: "expired",
+          changed_by: "system",
+          reason: "Expired automatically on SLA schedule",
+          created_at: nowIso
+        });
+
+        if (!this.data.bookingMessages) this.data.bookingMessages = [];
+        this.data.bookingMessages.push({
+          id: "msg_" + crypto.randomUUID(),
+          booking_request_id: req.id,
+          channel: "email",
+          template_name: "booking_expired",
+          recipient: req.guest_email || req.guest_mobile,
+          payload: { reference: req.reference, reason: "Expired automatically after 24 hours without confirmation." },
+          status: "sent",
+          sent_at: nowIso,
+          created_at: nowIso
+        });
+
+        expiredList.push(req);
+      }
+    }
+
+    if (expiredList.length > 0) {
+      this.save();
+    }
+    return expiredList;
+  }
+
+  findPreArrivalLink(token: string) {
+    if (!token) return null;
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    const link = (this.data.preArrivalLinks || []).find(l => l.token_hash === tokenHash || l.raw_token === token);
+    if (!link) return null;
+
+    if (new Date() > new Date(link.expires_at)) {
+      return null;
+    }
+
+    const booking = (this.data.onlineBookingRequests || []).find(r => r.id === link.booking_request_id);
+    if (!booking) return null;
+
+    if (["checked_in", "rejected", "expired", "cancelled", "no_show"].includes(booking.status)) {
+      return null;
+    }
+
+    const bookingDTO = this.findOnlineBookingRequestById(booking.id);
+    return { link, booking: bookingDTO };
+  }
+
+  submitPreArrivalGuestData(rawToken: string, payload: PreArrivalSubmitPayload) {
+    const found = this.findPreArrivalLink(rawToken);
+    if (!found) {
+      throw new Error("Invalid or expired pre-arrival link.");
+    }
+
+    if (!payload.consentObtained) {
+      throw new Error("You must review and consent to the identity verification and data privacy notice.");
+    }
+
+    const { link, booking } = found;
+    const now = new Date().toISOString();
+    link.consent_obtained = true;
+    link.consent_timestamp = now;
+
+    if (!this.data.bookingIdDocuments) this.data.bookingIdDocuments = [];
+
+    for (const gInput of payload.guests) {
+      let guestRecord = this.data.bookingGuests.find(g =>
+        g.booking_request_id === booking!.id &&
+        (g.id === gInput.guestId || (g.role === gInput.role && g.name === gInput.name))
+      );
+
+      if (!guestRecord) {
+        guestRecord = {
+          id: "bg_" + crypto.randomUUID(),
+          booking_request_id: booking!.id,
+          role: gInput.role,
+          name: gInput.name,
+          dateOfBirth: gInput.dateOfBirth,
+          gender: gInput.gender,
+          nationality: gInput.nationality || "Indian",
+          passport_number: gInput.passportNumber ? `enc_${gInput.passportNumber}` : null,
+          visa_number: gInput.visaNumber ? `enc_${gInput.visaNumber}` : null,
+          visa_expiry_date: gInput.visaExpiryDate,
+          id_status: "missing",
+          created_at: now
+        };
+        this.data.bookingGuests.push(guestRecord);
+      } else {
+        guestRecord.name = gInput.name;
+        if (gInput.dateOfBirth) guestRecord.date_of_birth = gInput.dateOfBirth;
+        if (gInput.gender) guestRecord.gender = gInput.gender;
+        if (gInput.nationality) guestRecord.nationality = gInput.nationality;
+        if (gInput.passportNumber) guestRecord.passport_number = `enc_${gInput.passportNumber}`;
+        if (gInput.visaNumber) guestRecord.visa_number = `enc_${gInput.visaNumber}`;
+        if (gInput.visaExpiryDate) guestRecord.visa_expiry_date = gInput.visaExpiryDate;
+      }
+
+      if (guestRecord.date_of_birth) {
+        const arrivalDate = new Date(booking!.checkInDate);
+        const dob = new Date(guestRecord.date_of_birth);
+        let age = arrivalDate.getFullYear() - dob.getFullYear();
+        const m = arrivalDate.getMonth() - dob.getMonth();
+        if (m < 0 || (m === 0 && arrivalDate.getDate() < dob.getDate())) {
+          age--;
+        }
+        guestRecord.age = Math.max(0, age);
+      }
+
+      if (guestRecord.nationality && guestRecord.nationality !== "Indian") {
+        if (!this.data.complianceTasks) this.data.complianceTasks = [];
+        this.data.complianceTasks.push({
+          id: "task_form_c_" + crypto.randomUUID(),
+          stay_id: booking!.assignedReservationId || "online_booking",
+          type: "form_c",
+          guest_name: guestRecord.name,
+          room_number: booking!.assignedRoomNumber || "TBD",
+          passport_number: gInput.passportNumber,
+          visa_number: gInput.visaNumber,
+          country: guestRecord.nationality,
+          status: "pending",
+          created_at: now
+        });
+      }
+
+      if (gInput.imageBase64 || gInput.idNumber) {
+        const idType = gInput.idType || "Voter ID";
+        const rawId = gInput.idNumber || "WB" + Math.floor(100000 + Math.random() * 900000);
+        const masked = rawId.slice(-4).padStart(rawId.length, "•");
+        const docId = "doc_" + crypto.randomUUID();
+
+        const vaultOriginal = `vault/${booking!.reference}/${guestRecord.id}_original.jpg`;
+        const vaultCropped = `vault/${booking!.reference}/${guestRecord.id}_cropped.jpg`;
+
+        const existingDoc = this.data.bookingIdDocuments.find(d => d.booking_guest_id === guestRecord!.id);
+        if (existingDoc) {
+          existingDoc.id_type = idType;
+          existingDoc.id_number_masked = masked;
+          existingDoc.id_number_encrypted = `enc_${rawId}`;
+          existingDoc.vault_original_key = vaultOriginal;
+          existingDoc.vault_cropped_key = vaultCropped;
+          existingDoc.ocr_confidence = 0.95;
+          existingDoc.ocr_raw_data = { name: guestRecord.name, dob: guestRecord.date_of_birth, idType, idNumber: rawId };
+        } else {
+          this.data.bookingIdDocuments.push({
+            id: docId,
+            booking_guest_id: guestRecord.id,
+            id_type: idType,
+            id_number_masked: masked,
+            id_number_encrypted: `enc_${rawId}`,
+            vault_original_key: vaultOriginal,
+            vault_cropped_key: vaultCropped,
+            ocr_confidence: 0.95,
+            ocr_raw_data: { name: guestRecord.name, dob: guestRecord.date_of_birth, idType, idNumber: rawId },
+            created_at: now
+          });
+        }
+
+        guestRecord.id_status = "uploaded";
+      }
+    }
+
+    this.save();
+    return { success: true, booking: this.findOnlineBookingRequestById(booking!.id) };
+  }
+
+  verifyBookingGuestId(guestId: string, staffUserId: string) {
+    const guest = (this.data.bookingGuests || []).find(g => g.id === guestId);
+    if (!guest) throw new Error("Booking guest not found.");
+
+    const doc = (this.data.bookingIdDocuments || []).find(d => d.booking_guest_id === guest.id);
+    const now = new Date().toISOString();
+
+    if (doc) {
+      doc.verified_by = staffUserId;
+      doc.verified_at = now;
+      doc.rejection_reason = null;
+    }
+
+    guest.id_status = "verified";
+
+    const booking = (this.data.onlineBookingRequests || []).find(r => r.id === guest.booking_request_id);
+    if (booking) {
+      const allGuests = (this.data.bookingGuests || []).filter(g => g.booking_request_id === booking.id);
+      const allRequiredVerified = allGuests.every(g => g.id_status === "verified" || g.role === "Child");
+
+      if (allRequiredVerified && booking.assigned_room_id && booking.status === "id_pending") {
+        const oldStatus = booking.status;
+        booking.status = "ready_for_arrival";
+        booking.updated_at = now;
+
+        this.data.bookingStatusHistory.push({
+          id: "bsh_" + crypto.randomUUID(),
+          booking_request_id: booking.id,
+          from_status: oldStatus,
+          to_status: "ready_for_arrival",
+          changed_by: staffUserId,
+          reason: "All required guest IDs verified by staff",
+          created_at: now
+        });
+      }
+    }
+
+    this.save();
+    return { success: true, guest, booking: booking ? this.findOnlineBookingRequestById(booking.id) : undefined };
+  }
+
+  requestBookingGuestIdReupload(guestId: string, staffUserId: string, reason: string) {
+    if (!reason || !reason.trim()) {
+      throw new Error("Re-upload request reason is mandatory.");
+    }
+    const guest = (this.data.bookingGuests || []).find(g => g.id === guestId);
+    if (!guest) throw new Error("Booking guest not found.");
+
+    const doc = (this.data.bookingIdDocuments || []).find(d => d.booking_guest_id === guest.id);
+    const now = new Date().toISOString();
+
+    guest.id_status = "rejected";
+    if (doc) {
+      doc.rejection_reason = reason.trim();
+    }
+
+    const booking = (this.data.onlineBookingRequests || []).find(r => r.id === guest.booking_request_id);
+    if (booking) {
+      const link = (this.data.preArrivalLinks || []).find(l => l.booking_request_id === booking.id);
+      if (!this.data.bookingMessages) this.data.bookingMessages = [];
+      this.data.bookingMessages.push({
+        id: "msg_" + crypto.randomUUID(),
+        booking_request_id: booking.id,
+        channel: "email",
+        template_name: "id_reupload_requested",
+        recipient: booking.guest_email || booking.guest_mobile,
+        payload: {
+          reference: booking.reference,
+          guestName: guest.name,
+          reason: reason.trim(),
+          preArrivalUrl: link ? `/pre-arrival/${link.raw_token}` : ""
+        },
+        status: "sent",
+        sent_at: now,
+        created_at: now
+      });
+    }
+
+    this.save();
+    return { success: true, guest };
+  }
+
+  checkInOnlineBooking(bookingId: string, payload: { allocations: CheckinRoomAllocation[]; advancePaidPaise?: number; paymentMode?: string }, staffUserId: string) {
+    const booking = (this.data.onlineBookingRequests || []).find(r => r.id === bookingId || r.reference === bookingId);
+    if (!booking) {
+      throw new Error("Online booking request not found.");
+    }
+
+    const checkinResult = this.completeCheckin(
+      payload.allocations,
+      payload.advancePaidPaise || booking.advance_paid_paise || 0,
+      payload.paymentMode || "Cash",
+      staffUserId
+    );
+
+    const now = new Date().toISOString();
+    const oldStatus = booking.status;
+    booking.status = "checked_in";
+    booking.updated_at = now;
+
+    const link = (this.data.preArrivalLinks || []).find(l => l.booking_request_id === booking.id);
+    if (link) {
+      link.used_at = now;
+    }
+
+    this.data.bookingStatusHistory.push({
+      id: "bsh_" + crypto.randomUUID(),
+      booking_request_id: booking.id,
+      from_status: oldStatus,
+      to_status: "checked_in",
+      changed_by: staffUserId,
+      reason: `Checked-in via Front Desk Check-in Service (Group Booking ${checkinResult.groupBookingId})`,
+      created_at: now
+    });
+
+    this.save();
+    return {
+      success: true,
+      checkinResult,
+      booking: this.findOnlineBookingRequestById(booking.id)
+    };
+  }
+}

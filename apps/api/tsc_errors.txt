@@ -1,0 +1,68 @@
+src/app.ts(32,33): error TS2307: Cannot find module './modules/reminders/checkout-reminders.router.js' or its corresponding type declarations.
+src/db/client.ts(1627,28): error TS2345: Argument of type '{ id: string; group_booking_id: string; room_id: string; room_number: string; rent_per_night_paise: number; discount_value: number; discount_type: any; gst_inclusive: boolean; gst_percent: number; ... 8 more ...; created_at: string; }' is not assignable to parameter of type 'StayRecord'.
+  Property 'updated_at' is missing in type '{ id: string; group_booking_id: string; room_id: string; room_number: string; rent_per_night_paise: number; discount_value: number; discount_type: any; gst_inclusive: boolean; gst_percent: number; ... 8 more ...; created_at: string; }' but required in type 'StayRecord'.
+src/db/client.ts(3201,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/db/client.ts(3212,7): error TS2322: Type 'InvoiceItemDTO[] | undefined' is not assignable to type 'InvoiceItemDTO[]'.
+  Type 'undefined' is not assignable to type 'InvoiceItemDTO[]'.
+src/db/client.ts(3213,7): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/db/client.ts(3214,7): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/db/client.ts(3215,7): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/db/client.ts(3216,7): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/db/client.ts(3222,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/db/client.ts(3363,11): error TS2322: Type '{ invoiceId: string | undefined; invoiceNumber: string; invoiceDate: string; guestName: string; customerGstin: string | null; roomNumber: string; accommodationTaxablePaise: number; accommodationGstPercent: number; ... 9 more ...; settlementMode: string; }[]' is not assignable to type 'GstInvoiceSummaryItem[]'.
+  Type '{ invoiceId: string | undefined; invoiceNumber: string; invoiceDate: string; guestName: string; customerGstin: string | null; roomNumber: string; accommodationTaxablePaise: number; accommodationGstPercent: number; ... 9 more ...; settlementMode: string; }' is not assignable to type 'GstInvoiceSummaryItem'.
+    Types of property 'invoiceId' are incompatible.
+      Type 'string | undefined' is not assignable to type 'string'.
+        Type 'undefined' is not assignable to type 'string'.
+src/db/client.ts(4934,5): error TS2322: Type '{ id: string; alertType: CalendarAlertType | undefined; severity: CalendarAlertSeverity | undefined; startDate: string | undefined; ... 16 more ...; updatedAt: string; }[]' is not assignable to type 'CalendarAlertDTO[]'.
+  Type '{ id: string; alertType: CalendarAlertType | undefined; severity: CalendarAlertSeverity | undefined; startDate: string | undefined; ... 16 more ...; updatedAt: string; }' is not assignable to type 'CalendarAlertDTO'.
+    Types of property 'alertType' are incompatible.
+      Type 'CalendarAlertType | undefined' is not assignable to type 'CalendarAlertType'.
+        Type 'undefined' is not assignable to type 'CalendarAlertType'.
+src/db/client.ts(5407,37): error TS18048: 'a.start_date' is possibly 'undefined'.
+src/db/client.ts(5407,64): error TS18048: 'a.end_date' is possibly 'undefined'.
+src/db/client.ts(5494,29): error TS2345: Argument of type 'GuestRecord | undefined' is not assignable to parameter of type 'GuestRecord'.
+  Type 'undefined' is not assignable to type 'GuestRecord'.
+src/db/seed.ts(11,35): error TS2307: Cannot find module './import-menu.js' or its corresponding type declarations.
+src/db/seed.ts(345,9): error TS2322: Type '"%"' is not assignable to type '"flat" | "none" | "percent" | "manager_courtesy" | null | undefined'.
+src/db/seed.ts(374,9): error TS2322: Type '"%"' is not assignable to type '"flat" | "none" | "percent" | "manager_courtesy" | null | undefined'.
+src/modules/checkin/checkin.router.ts(398,21): error TS2339: Property 'checkRoomAvailabilityDetailed' does not exist on type 'MemoryDbClient'.
+src/modules/checkout/checkout.router.ts(110,23): error TS2339: Property 'extendStay' does not exist on type 'MemoryDbClient'.
+src/modules/checkout/checkout.router.ts(134,23): error TS2339: Property 'setLateCheckout' does not exist on type 'MemoryDbClient'.
+src/modules/checkout/checkout.router.ts(153,23): error TS2339: Property 'performEarlyCheckout' does not exist on type 'MemoryDbClient'.
+src/modules/checkout/checkout.router.ts(168,22): error TS2339: Property 'getStayChanges' does not exist on type 'MemoryDbClient'.
+src/modules/checkout/checkout.router.ts(175,24): error TS2339: Property 'getCheckoutReminders' does not exist on type 'MemoryDbClient'.
+src/modules/kitchen/kitchen.router.ts(19,9): error TS2322: Type '{ id: string; orderId: string; kotNumber: string; sequence: any; targetType: any; roomNumber: string | undefined; tableNumber: string | undefined; source: any; placedBy: any; placedByName: any; ... 7 more ...; createdAt: string; }[]' is not assignable to type 'KotDTO[]'.
+  Type '{ id: string; orderId: string; kotNumber: string; sequence: any; targetType: any; roomNumber: string | undefined; tableNumber: string | undefined; source: any; placedBy: any; placedByName: any; ... 7 more ...; createdAt: string; }' is not assignable to type 'KotDTO'.
+    Types of property 'status' are incompatible.
+      Type 'string' is not assignable to type '"cancelled" | "new" | "preparing" | "ready"'.
+src/modules/menu/menu-csv.service.ts(2,38): error TS2307: Cannot find module '../../db/import-menu.js' or its corresponding type declarations.
+src/modules/menu/menu-csv.service.ts(128,92): error TS7006: Parameter 'x' implicitly has an 'any' type.
+src/modules/menu/menu-settings.router.ts(13,35): error TS2307: Cannot find module '../../db/import-menu.js' or its corresponding type declarations.
+src/modules/printing/invoice-mapper.ts(54,39): error TS18048: 'invoice.cgst_paise' is possibly 'undefined'.
+src/modules/printing/invoice-mapper.ts(54,65): error TS18048: 'invoice.sgst_paise' is possibly 'undefined'.
+src/modules/printing/invoice-mapper.ts(55,24): error TS18048: 'invoice.cgst_paise' is possibly 'undefined'.
+src/modules/printing/invoice-mapper.ts(55,45): error TS18048: 'invoice.sgst_paise' is possibly 'undefined'.
+src/modules/printing/invoice-mapper.ts(56,20): error TS18048: 'invoice.subtotal_paise' is possibly 'undefined'.
+src/modules/printing/invoice-mapper.ts(56,72): error TS18048: 'invoice.subtotal_paise' is possibly 'undefined'.
+src/modules/printing/invoice-mapper.ts(61,9): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/modules/printing/invoice-mapper.ts(62,9): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/modules/printing/invoice-mapper.ts(63,9): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/modules/printing/invoice-mapper.ts(122,5): error TS2322: Type 'number | undefined' is not assignable to type 'number'.
+  Type 'undefined' is not assignable to type 'number'.
+src/modules/printing/printing.router.ts(90,63): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/modules/printing/printing.router.ts(91,24): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/modules/printing/printing.router.ts(99,24): error TS2345: Argument of type 'string | undefined' is not assignable to parameter of type 'string'.
+  Type 'undefined' is not assignable to type 'string'.
+src/modules/settings/settings.router.ts(617,8): error TS2551: Property 'upsertSetting' does not exist on type 'MemoryDbClient'. Did you mean 'insertSetting'?

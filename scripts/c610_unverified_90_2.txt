@@ -1,0 +1,423 @@
+  // Guest Portal Sessions, Approvals, Anti-Fraud & Privacy Evidence
+  approveOrder(orderId: string, managerId: string, managerName: string): { success: boolean; order?: OrderRecord; error?: string } {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return { success: false, error: "Order not found" };
+    if (order.status !== "pending_approval") {
+      return { success: false, error: "Order is not awaiting approval" };
+    }
+    if (order.is_unoccupied_room_request) {
+      return { success: false, error: "Cannot approve an unverified request for an unoccupied room." };
+    }
+
+    // Hard Gate 1: Mismatch orders cannot be added to room bill until confirmed by phone
+    const isRoomBill = order.payment_choice === "room_bill" || order.payment_status === "charged_to_room";
+    if (order.verification_status === "mismatch" && isRoomBill && !order.call_confirmed_at) {
+      return {
+        success: false,
+        error: "NAME MISMATCH order cannot be added to the room bill until confirmed by phone call."
+      };
+    }
+
+    // Hard Gate 2: High-value orders always require phone confirmation, even if verified
+    if (order.high_value_flag && !order.call_confirmed_at) {
+      return {
+        success: false,
+        error: "High-value order requires phone confirmation before approval."
+      };
+    }
+
+    const now = new Date().toISOString();
+    order.status = "placed";
+    order.approval_status = "approved";
+    order.approved_by = managerName;
+    order.approved_at = now;
+    order.updated_at = now;
+
+    // Ensure stay_id is linked for occupied-room room_bill orders (e.g. phone-confirmed mismatch)
+    if (order.target_type === "room" && !order.stay_id && order.room_number) {
+      const activeStay = this.findActiveStayByRoomNumber(order.room_number);
+      if (activeStay) {
+        order.stay_id = activeStay.id;
+      }
+    }
+
+    // Post to folio ONLY when charged_to_room (never for pay_now / paid_upi)
+    if (order.target_type === "room" && order.stay_id && order.payment_status === "charged_to_room") {
+      const orderItems = this.data.orderItems.filter(oi => oi.order_id === order.id);
+      for (const oi of orderItems) {
+        this.data.folioCharges.push({
+          id: "fc_" + crypto.randomUUID(),
+          stay_id: order.stay_id,
+          order_id: order.id,
+          description: `${oi.item_name} (${order.order_number})`,
+          category: "Food",
+          quantity: oi.quantity,
+          unit_rate_paise: oi.unit_price_paise,
+          tax_percent: oi.tax_percent,
+          total_paise: oi.total_paise,
+          created_at: now
+        });
+      }
+    }
+
+    this.save();
+    return { success: true, order };
+  }
+
+  confirmOrderByPhone(orderId: string, managerId: string, managerName: string): { success: boolean; order?: OrderRecord; error?: string } {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return { success: false, error: "Order not found" };
+    if (order.is_unoccupied_room_request) {
+      return { success: false, error: "Unoccupied room request cannot be phone-confirmed." };
+    }
+    const now = new Date().toISOString();
+    order.call_confirmed_by = managerName;
+    order.call_confirmed_by_id = managerId;
+    order.call_confirmed_at = now;
+    order.updated_at = now;
+    this.save();
+    return { success: true, order };
+  }
+
+  editPendingOrder(
+    orderId: string,
+    itemsInput: { menuItemId: string; quantity: number }[],
+    notes?: string
+  ): { success: boolean; order?: OrderRecord; items?: OrderItemRecord[]; error?: string } {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return { success: false, error: "Order not found" };
+    if (order.status !== "pending_approval") {
+      return { success: false, error: "Only pending orders can be edited." };
+    }
+    if (!itemsInput || itemsInput.length === 0) {
+      return { success: false, error: "Order must contain at least one item." };
+    }
+
+    let subtotalPaise = 0;
+    const nextOrderItems: OrderItemRecord[] = [];
+    for (const input of itemsInput) {
+      const qty = Math.floor(Number(input.quantity));
+      if (!qty || qty <= 0) {
+        return { success: false, error: "Item quantities must be positive integers." };
+      }
+      const menuItem = this.findMenuItemById(input.menuItemId);
+      if (!menuItem) {
+        return { success: false, error: `Menu item ${input.menuItemId} does not exist.` };
+      }
+      const totalItemPaise = menuItem.price_paise * qty;
+      subtotalPaise += totalItemPaise;
+      nextOrderItems.push({
+        id: "oi_" + crypto.randomUUID(),
+        order_id: order.id,
+        menu_item_id: menuItem.id,
+        item_name: menuItem.name,
+        unit_price_paise: menuItem.price_paise,
+        tax_percent: menuItem.tax_percent,
+        quantity: qty,
+        total_paise: totalItemPaise
+      });
+    }
+
+    const taxPaise = Math.round(subtotalPaise * 0.05);
+    const totalPaise = subtotalPaise + taxPaise;
+    const highValueThreshold = this.getSettingValue<number>("guest_portal_high_value_paise", 300000);
+
+    this.data.orderItems = this.data.orderItems.filter(oi => oi.order_id !== order.id);
+    this.data.orderItems.push(...nextOrderItems);
+
+    order.subtotal_paise = subtotalPaise;
+    order.tax_paise = taxPaise;
+    order.total_paise = totalPaise;
+    order.high_value_flag = totalPaise > highValueThreshold;
+    if (notes !== undefined) {
+      order.notes = notes || null;
+    }
+    order.updated_at = new Date().toISOString();
+    this.save();
+    return { success: true, order, items: nextOrderItems };
+  }
+
+  declineOrder(orderId: string, managerId: string, reason?: string): { success: boolean; order?: OrderRecord; error?: string } {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return { success: false, error: "Order not found" };
+    const now = new Date().toISOString();
+    order.status = "cancelled";
+    order.approval_status = "declined";
+    order.rejection_reason = reason || "Declined by management";
+    order.notes = reason ? `${order.notes ? order.notes + " " : ""}[Declined: ${reason}]` : order.notes;
+    order.updated_at = now;
+    this.save();
+    return { success: true, order };
+  }
+
+  createGuestPortalSession(input: Omit<GuestPortalSessionRecord, "id" | "created_at" | "last_seen_at" | "revoked_at">): GuestPortalSessionRecord {
+    const now = new Date().toISOString();
+    const rec: GuestPortalSessionRecord = {
+      id: "gps_" + crypto.randomUUID(),
+      ...input,
+      created_at: now,
+      last_seen_at: now,
+      revoked_at: null
+    };
+    this.data.guestPortalSessions.push(rec);
+    this.save();
+    return rec;
+  }
+
+  findGuestPortalSessionByTokenHash(tokenHash: string): GuestPortalSessionRecord | undefined {
+    return this.data.guestPortalSessions.find(s => s.session_token_hash === tokenHash);
+  }
+
+  findGuestPortalSessionById(id: string): GuestPortalSessionRecord | undefined {
+    return this.data.guestPortalSessions.find(s => s.id === id);
+  }
+
+  touchGuestPortalSession(id: string) {
+    const s = this.data.guestPortalSessions.find(x => x.id === id);
+    if (s) {
+      s.last_seen_at = new Date().toISOString();
+      this.save();
+    }
+  }
+
+  revokeGuestPortalSession(id: string) {
+    const s = this.data.guestPortalSessions.find(x => x.id === id);
+    if (s && !s.revoked_at) {
+      s.revoked_at = new Date().toISOString();
+      this.save();
+    }
+  }
+
+  revokeGuestPortalSessionsForStay(stayId: string) {
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const s of this.data.guestPortalSessions) {
+      if (s.stay_id === stayId && !s.revoked_at) {
+        s.revoked_at = now;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  revokeVerifiedGuestSessionsForRoom(roomNumber: string) {
+    const clean = roomNumber.trim().toUpperCase();
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const s of this.data.guestPortalSessions) {
+      if (s.room_number_entered.trim().toUpperCase() === clean && s.verification_status === "verified" && !s.revoked_at) {
+        s.revoked_at = now;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  recordVerificationAttempt(attempt: Omit<VerificationAttemptRecord, "id" | "attempted_at"> & { attempted_at?: string }): VerificationAttemptRecord {
+    const rec: VerificationAttemptRecord = {
+      id: "vat_" + crypto.randomUUID(),
+      room_number: attempt.room_number,
+      session_id: attempt.session_id,
+      device_hash: attempt.device_hash,
+      result: attempt.result,
+      attempted_at: attempt.attempted_at || new Date().toISOString()
+    };
+    this.data.verificationAttempts.push(rec);
+    this.save();
+    return rec;
+  }
+
+  getRecentVerificationAttempts(windowMinutes: number): VerificationAttemptRecord[] {
+    const cutoff = Date.now() - windowMinutes * 60 * 1000;
+    return this.data.verificationAttempts.filter(a => new Date(a.attempted_at).getTime() >= cutoff);
+  }
+
+  isRoomUnverifiedPaused(roomNumber: string): RoomUnverifiedLockRecord | undefined {
+    const clean = roomNumber.trim().toUpperCase();
+    return this.data.roomUnverifiedLocks.find(l => l.room_number.trim().toUpperCase() === clean && l.unlocked_at === null);
+  }
+
+  getLastRoomUnlockTime(roomNumber: string): number {
+    const clean = roomNumber.trim().toUpperCase();
+    let latest = 0;
+    for (const l of this.data.roomUnverifiedLocks) {
+      if (l.room_number.trim().toUpperCase() === clean && l.unlocked_at) {
+        const t = new Date(l.unlocked_at).getTime();
+        if (t > latest) latest = t;
+      }
+    }
+    return latest;
+  }
+
+  pauseRoomUnverified(roomNumber: string, reason: string): RoomUnverifiedLockRecord {
+    const existing = this.isRoomUnverifiedPaused(roomNumber);
+    if (existing) return existing;
+    const rec: RoomUnverifiedLockRecord = {
+      room_number: roomNumber.trim().toUpperCase(),
+      paused_at: new Date().toISOString(),
+      reason,
+      unlocked_by: null,
+      unlocked_at: null
+    };
+    this.data.roomUnverifiedLocks.push(rec);
+    this.save();
+    return rec;
+  }
+
+  unlockRoomUnverified(roomNumber: string, staffName: string): boolean {
+    const lock = this.isRoomUnverifiedPaused(roomNumber);
+    if (!lock) return false;
+    lock.unlocked_at = new Date().toISOString();
+    lock.unlocked_by = staffName;
+    this.save();
+    return true;
+  }
+
+  getActivePausedRooms(): RoomUnverifiedLockRecord[] {
+    return this.data.roomUnverifiedLocks.filter(l => l.unlocked_at === null);
+  }
+
+  createGuestPortalOrder(params: {
+    session: GuestPortalSessionRecord;
+    items: { menuItemId: string; quantity: number }[];
+    paymentChoice: "room_bill" | "pay_now";
+    notes?: string;
+    activeStay?: StayRecord;
+    room?: RoomRecord;
+    fraudFlags?: string[];
+    publicIp?: string | null;
+  }): { order: OrderRecord; items: OrderItemRecord[] } {
+    if (!params.items || params.items.length === 0) {
+      throw new Error("Order must contain at least one item.");
+    }
+
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const todayStr = now.split("T")[0].replace(/-/g, "");
+    this.orderSequence += 1;
+    const orderNumber = `KOT-${todayStr}-${String(this.orderSequence).padStart(3, "0")}`;
+    const orderId = "ord_" + crypto.randomUUID();
+    const trackingId = "trk_" + crypto.randomUUID();
+
+    let subtotalPaise = 0;
+    const orderItemsToInsert: OrderItemRecord[] = [];
+    for (const itemInput of params.items) {
+      const qty = Math.floor(Number(itemInput.quantity));
+      if (!qty || qty <= 0) {
+        throw new Error("Item quantity must be a positive integer.");
+      }
+      const menuItem = this.findMenuItemById(itemInput.menuItemId);
+      if (!menuItem) {
+        throw new Error(`Menu item ${itemInput.menuItemId} does not exist.`);
+      }
+      if (menuItem.is_sold_out) {
+        throw new Error(`Item "${menuItem.name}" is currently sold out.`);
+      }
+      const totalItemPaise = menuItem.price_paise * qty;
+      subtotalPaise += totalItemPaise;
+      orderItemsToInsert.push({
+        id: "oi_" + crypto.randomUUID(),
+        order_id: orderId,
+        menu_item_id: menuItem.id,
+        item_name: menuItem.name,
+        unit_price_paise: menuItem.price_paise,
+        tax_percent: menuItem.tax_percent,
+        quantity: qty,
+        total_paise: totalItemPaise
+      });
+    }
+
+    const taxPaise = Math.round(subtotalPaise * 0.05);
+    const totalPaise = subtotalPaise + taxPaise;
+
+    const highValueThreshold = this.getSettingValue<number>("guest_portal_high_value_paise", 300000);
+    const retentionHours = this.getSettingValue<number>("guest_portal_unverified_retention_hours", 24);
+    const isUnoccupied = !params.activeStay || !params.room || params.room.status !== "occupied";
+    const expiresAt = isUnoccupied ? new Date(nowMs + retentionHours * 3600 * 1000).toISOString() : null;
+
+    const paymentStatus: OrderRecord["payment_status"] =
+      params.paymentChoice === "room_bill" ? "charged_to_room" : "pending";
+
+    const orderRecord: OrderRecord = {
+      id: orderId,
+      order_number: orderNumber,
+      source: "guest_portal",
+      target_type: "room",
+      room_id: params.room?.id || null,
+      stay_id: isUnoccupied ? null : (params.activeStay?.id || null),
+      room_number: params.session.room_number_entered,
+      guest_name: params.session.entered_name,
+      status: "pending_approval",
+      approval_status: "pending",
+      approved_by: null,
+      approved_at: null,
+      subtotal_paise: subtotalPaise,
+      tax_paise: taxPaise,
+      total_paise: totalPaise,
+      payment_status: paymentStatus,
+      notes: params.notes || null,
+      created_by: null,
+      created_at: now,
+      updated_at: now,
+      verification_status: params.session.verification_status,
+      typed_name: params.session.entered_name,
+      call_confirmed_by: null,
+      call_confirmed_by_id: null,
+      call_confirmed_at: null,
+      guest_session_id: params.session.id,
+      tracking_id: trackingId,
+      device_hash: params.session.device_hash,
+      user_agent: params.session.user_agent,
+      payment_choice: params.paymentChoice,
+      high_value_flag: totalPaise > highValueThreshold,
+      fraud_flags: params.fraudFlags && params.fraudFlags.length > 0 ? params.fraudFlags : [],
+      is_unoccupied_room_request: isUnoccupied,
+      expires_at: expiresAt,
+      // TODO: CONFIRM WITH LAWYER (DPDP) — null unless ip_logging_enabled === true
+      public_ip: params.publicIp || null,
+      rejection_reason: null
+    };
+
+    this.data.orders.push(orderRecord);
+    this.data.orderItems.push(...orderItemsToInsert);
+    this.save();
+    return { order: orderRecord, items: orderItemsToInsert };
+  }
+
+  purgeExpiredUnverifiedRequests(nowMs: number = Date.now()): number {
+    const expiredIds = new Set<string>();
+    for (const o of this.data.orders) {
+      if (o.is_unoccupied_room_request && o.expires_at && new Date(o.expires_at).getTime() <= nowMs) {
+        expiredIds.add(o.id);
+      }
+    }
+    if (expiredIds.size === 0) return 0;
+    this.data.orders = this.data.orders.filter(o => !expiredIds.has(o.id));
+    this.data.orderItems = this.data.orderItems.filter(oi => !expiredIds.has(oi.order_id));
+    this.save();
+    return expiredIds.size;
+  }
+
+  deleteUnverifiedRequest(orderId: string): boolean {
+    const order = this.data.orders.find(o => o.id === orderId && o.is_unoccupied_room_request);
+    if (!order) return false;
+    this.data.orders = this.data.orders.filter(o => o.id !== orderId);
+    this.data.orderItems = this.data.orderItems.filter(oi => oi.order_id !== orderId);
+    this.save();
+    return true;
+  }
+
+  // TODO: CONFIRM WITH LAWYER (DPDP) — purge optional IP evidence after 30 days
+  purgeExpiredOrderIps(nowMs: number = Date.now()): number {
+    const retentionDays = this.getSettingValue<number>("ip_logging_retention_days", 30);
+    const cutoff = nowMs - retentionDays * 24 * 3600 * 1000;
+    let cleared = 0;
+    for (const o of this.data.orders) {
+      if (o.public_ip && new Date(o.created_at).getTime() < cutoff) {
+        o.public_ip = null;
+        cleared++;
+      }
+    }
+    if (cleared > 0) this.save();
+    return cleared;
+  }

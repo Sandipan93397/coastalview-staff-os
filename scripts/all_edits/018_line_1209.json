@@ -1,0 +1,5 @@
+{
+  "lineIdx": 1209,
+  "target": "  servicesCatalogue: ServiceExtraItemRecord[];\n}",
+  "replacement": "  servicesCatalogue: ServiceExtraItemRecord[];\n  emailLogs: any[];\n}"
+}

@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.CoastalStaff" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/primary_navy</item>
+        <item name="colorPrimaryVariant">@color/primary_navy_dark</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="android:statusBarColor">@color/primary_navy_dark</item>
+        <item name="android:windowBackground">@color/sand_bg</item>
+    </style>
+</resources>

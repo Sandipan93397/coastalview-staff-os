@@ -15,6 +15,7 @@ interface FolioData {
   stayId: string;
   guestName: string;
   guestMobile: string;
+  occupants?: { name: string; role: string; isUnder18: boolean; age?: number | string | null }[];
   roomType: string;
   checkInDate: string;
   checkOutDate: string;
@@ -48,6 +49,7 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
   onBillSettled
 }) => {
   const [roomNumber, setRoomNumber] = useState<string>(initialRoomNumber || "101");
+  const [occupiedRooms, setOccupiedRooms] = useState<{ roomNumber: string; guestName?: string }[]>([]);
   const [folio, setFolio] = useState<FolioData | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [settling, setSettling] = useState<boolean>(false);
@@ -56,6 +58,9 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
   // Settlement Form Fields
   const [customerName, setCustomerName] = useState<string>("");
   const [customerMobile, setCustomerMobile] = useState<string>("");
+  const [customerEmail, setCustomerEmail] = useState<string>("");
+  const [saveEmailToProfile, setSaveEmailToProfile] = useState<boolean>(true);
+  const [emailTypoSuggestion, setEmailTypoSuggestion] = useState<string | null>(null);
   const [customerGstin, setCustomerGstin] = useState<string>("");
   const [noOfPax, setNoOfPax] = useState<string>("");
   const [paymentMode, setPaymentMode] = useState<"cash" | "upi" | "card" | "multi">("cash");
@@ -70,10 +75,26 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
   const [newQty, setNewQty] = useState<string>("1");
 
   useEffect(() => {
-    if (initialRoomNumber) {
-      setRoomNumber(initialRoomNumber);
+    if (isOpen) {
+      fetch("/api/v1/rooms")
+        .then(r => r.json())
+        .then(d => {
+          const occ = (d.rooms || [])
+            .filter((r: any) => r.status === "occupied")
+            .map((r: any) => ({
+              roomNumber: r.roomNumber,
+              guestName: r.currentStay?.guestName
+            }));
+          setOccupiedRooms(occ);
+          if (initialRoomNumber) {
+            setRoomNumber(initialRoomNumber);
+          } else if (occ.length > 0) {
+            setRoomNumber(occ[0].roomNumber);
+          }
+        })
+        .catch(() => {});
     }
-  }, [initialRoomNumber]);
+  }, [isOpen, initialRoomNumber]);
 
   useEffect(() => {
     if (isOpen && roomNumber) {
@@ -147,6 +168,8 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
         stayId: folio.stayId,
         customerName: customerName.trim() || folio.guestName,
         customerMobile: customerMobile.trim() || folio.guestMobile,
+        customerEmail: customerEmail.trim() || undefined,
+        saveEmailToGuestProfile: saveEmailToProfile,
         customerGstin: customerGstin.trim() || undefined,
         noOfPax: noOfPax.trim() || undefined,
         paymentMode,
@@ -199,21 +222,31 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
           </button>
         </div>
 
-        {/* Room Search Bar */}
+        {/* Occupied Room Selector */}
         <div className="px-6 py-3 bg-blue-50/60 border-b border-blue-100 flex items-center gap-3">
-          <label className="text-xs font-semibold text-gray-700">Room Number:</label>
-          <input
-            type="text"
+          <label className="text-xs font-semibold text-gray-700">Select Occupied Room to Settle:</label>
+          <select
             value={roomNumber}
-            onChange={(e) => setRoomNumber(e.target.value)}
-            className="w-24 px-2.5 py-1 text-sm font-bold border border-gray-300 rounded focus:ring-2 focus:ring-[#004b87] focus:outline-none"
-            placeholder="e.g. 101"
-          />
+            onChange={(e) => {
+              setRoomNumber(e.target.value);
+              fetchFolio(e.target.value);
+            }}
+            className="px-3 py-1.5 text-xs font-bold border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#004b87] bg-white min-w-[200px]"
+          >
+            {occupiedRooms.map(r => (
+              <option key={r.roomNumber} value={r.roomNumber}>
+                Room {r.roomNumber} {r.guestName ? `— ${r.guestName}` : ""}
+              </option>
+            ))}
+            {occupiedRooms.length === 0 && (
+              <option value="">No currently occupied rooms</option>
+            )}
+          </select>
           <Button
             onClick={() => fetchFolio(roomNumber)}
             className="text-xs px-3 py-1 bg-[#004b87] text-white hover:bg-blue-800"
           >
-            Fetch Folio
+            Refresh Folio
           </Button>
           {loading && <span className="text-xs text-blue-700 animate-pulse">Loading charges...</span>}
         </div>
@@ -282,17 +315,89 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">No. of Pax</label>
+                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">
+                    Guest Email (for Invoice & Thank-You)
+                  </label>
                   <input
-                    type="text"
-                    value={noOfPax}
-                    onChange={(e) => setNoOfPax(e.target.value)}
+                    type="email"
+                    value={customerEmail}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCustomerEmail(val);
+                      // Typo detection
+                      const lower = val.toLowerCase();
+                      if (lower.includes("@gmial.com") || lower.includes("@gamil.com")) {
+                        setEmailTypoSuggestion(val.replace(/@(gmial|gamil)\.com/i, "@gmail.com"));
+                      } else if (lower.includes("@yaho.com")) {
+                        setEmailTypoSuggestion(val.replace(/@yaho\.com/i, "@yahoo.com"));
+                      } else if (lower.includes("@hotmial.com")) {
+                        setEmailTypoSuggestion(val.replace(/@hotmial\.com/i, "@hotmail.com"));
+                      } else {
+                        setEmailTypoSuggestion(null);
+                      }
+                    }}
                     className="w-full text-xs px-2.5 py-1.5 border border-gray-300 rounded focus:ring-1 focus:ring-[#004b87]"
-                    placeholder="e.g. 2 Persons"
+                    placeholder="guest@example.com"
                   />
+                  {emailTypoSuggestion && (
+                    <div className="mt-1 text-[11px] text-amber-700 bg-amber-50 p-1.5 rounded flex items-center justify-between">
+                      <span>Did you mean <b>{emailTypoSuggestion}</b>?</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomerEmail(emailTypoSuggestion);
+                          setEmailTypoSuggestion(null);
+                        }}
+                        className="text-[10px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded font-bold hover:bg-amber-300"
+                      >
+                        Yes, Fix
+                      </button>
+                    </div>
+                  )}
+                  {!customerEmail && (
+                    <p className="text-[10px] text-gray-500 mt-0.5">
+                      No email on file. If left blank, invoice email will be skipped quietly.
+                    </p>
+                  )}
+                  {customerEmail && (
+                    <label className="flex items-center gap-1.5 mt-1 text-[10px] text-gray-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={saveEmailToProfile}
+                        onChange={(e) => setSaveEmailToProfile(e.target.checked)}
+                        className="rounded border-gray-300 text-[#004b87] focus:ring-[#004b87]"
+                      />
+                      Save email to guest profile for future stays
+                    </label>
+                  )}
                 </div>
               </div>
             </div>
+
+            {/* Also Staying (Accompanying occupants without ID numbers) */}
+            {folio.occupants && folio.occupants.length > 1 && (
+              <div className="bg-neutral-50 border border-neutral-200 rounded-lg p-3 text-xs space-y-1.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-600 block">
+                  Also Staying in Room {folio.roomNumber}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {folio.occupants.slice(1).map((occ, idx) => (
+                    <div
+                      key={idx}
+                      className="bg-white border border-neutral-300 rounded-lg px-2.5 py-1 text-xs flex items-center gap-1.5 shadow-2xs"
+                    >
+                      <span className="font-medium text-neutral-800">{occ.name}</span>
+                      <span className="text-[10px] text-neutral-500">({occ.role})</span>
+                      {occ.isUnder18 && (
+                        <span className="text-[9px] bg-amber-100 text-amber-800 px-1 py-0.2 rounded font-bold border border-amber-300">
+                          Under 18
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Charges Breakdown Table */}
             <div className="border border-gray-200 rounded-lg overflow-hidden text-xs">

@@ -40,7 +40,7 @@ describe("Stage 3: Restaurant, POS, KOT & Kitchen Tests", () => {
     expect(res.body.items.length).toBeGreaterThanOrEqual(12);
     expect(res.body.categories.length).toBeGreaterThanOrEqual(5);
 
-    const chai = res.body.items.find((i: any) => i.name === "Masala Chai");
+    const chai = res.body.items.find((i: any) => i.name === "Tea");
     expect(chai.pricePaise).toBe(3000); // ₹30.00
     expect(chai.taxPercent).toBe(5);
   });
@@ -52,7 +52,7 @@ describe("Stage 3: Restaurant, POS, KOT & Kitchen Tests", () => {
       .send({
         targetType: "room",
         roomNumber: "103", // Available, not occupied
-        items: [{ menuItemId: "menu_chai", quantity: 2 }],
+        items: [{ menuItemId: "item_tea", quantity: 2 }],
         paymentMethod: "room_bill"
       });
 
@@ -69,8 +69,8 @@ describe("Stage 3: Restaurant, POS, KOT & Kitchen Tests", () => {
         targetType: "room",
         roomNumber: "101",
         items: [
-          { menuItemId: "menu_chai", quantity: 2 }, // 2 * 3000 = 6000 paise
-          { menuItemId: "menu_paratha", quantity: 1 } // 1 * 12000 = 12000 paise
+          { menuItemId: "item_tea", quantity: 2 }, // 2 * 3000 = 6000 paise
+          { menuItemId: "item_aloo_dom", quantity: 1 } // 1 * 12000 = 12000 paise
         ],
         paymentMethod: "room_bill",
         notes: "Serve with extra curd"
@@ -86,11 +86,11 @@ describe("Stage 3: Restaurant, POS, KOT & Kitchen Tests", () => {
     expect(stay).toBeDefined();
     const folioCharges = db.getFolioChargesForStay(stay!.id);
     expect(folioCharges.length).toBeGreaterThanOrEqual(2);
-    expect(folioCharges.some(f => f.description.includes("Masala Chai"))).toBe(true);
+    expect(folioCharges.some(f => f.description.includes("Tea"))).toBe(true);
   });
 
   it("Price snapshot invariance: editing menu price does not alter historical orders", async () => {
-    const chai = db.findMenuItemById("menu_chai");
+    const chai = db.findMenuItemById("item_tea");
     expect(chai?.price_paise).toBe(3000);
 
     // Place order at ₹30
@@ -99,7 +99,7 @@ describe("Stage 3: Restaurant, POS, KOT & Kitchen Tests", () => {
       .set("Cookie", waiterCookie)
       .send({
         targetType: "takeaway",
-        items: [{ menuItemId: "menu_chai", quantity: 1 }],
+        items: [{ menuItemId: "item_tea", quantity: 1 }],
         paymentMethod: "cash"
       });
     expect(ordRes.status).toBe(201);

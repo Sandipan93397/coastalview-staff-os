@@ -1,133 +1,132 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
+import { AlertCircle, Lock, User } from "lucide-react";
 
 export const LoginPage: React.FC = () => {
-  const { login } = useAuth();
+  const { user, login } = useAuth();
   const navigate = useNavigate();
 
-  const [email, setEmail] = useState("manager@coastalview.local");
-  const [password, setPassword] = useState("Manager@123456");
-  const [totpCode, setTotpCode] = useState("");
-  const [require2FA, setRequire2FA] = useState(false);
-  const [error, setError] = useState("");
+  React.useEffect(() => {
+    if (user) {
+      switch (user.role) {
+        case "waiter":
+          navigate("/pos");
+          break;
+        case "cook":
+          navigate("/kitchen-kds");
+          break;
+        case "housekeeping":
+          navigate("/housekeeping");
+          break;
+        default:
+          navigate("/");
+          break;
+      }
+    }
+  }, [user, navigate]);
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setLoading(true);
 
     try {
       const res = await fetch("/api/v1/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, totpCode: totpCode || undefined })
+        body: JSON.stringify({ identifier, password, portal: "all" })
       });
 
       const data = await res.json();
-
       if (!res.ok) {
         setError(data.error || "Login failed");
         return;
       }
 
-      if (data.require2FA) {
-        setRequire2FA(true);
-        return;
-      }
-
       if (data.success && data.user) {
-        login({
-          id: data.user.id,
-          email: data.user.email,
-          fullName: data.user.fullName,
-          role: data.user.role,
-          permissions: ["*"],
-          totpEnabled: data.user.totpEnabled,
-          isActive: true
-        });
-        navigate("/");
+        login(data.user);
+        navigate(data.redirectUrl || "/");
       }
     } catch {
-      setError("Network or server connection failed. Running in demo mode.");
-      login({
-        id: "usr_manager",
-        email,
-        fullName: "Pooja Sharma",
-        role: "manager",
-        permissions: ["*"],
-        totpEnabled: true,
-        isActive: true
-      });
-      navigate("/");
+      setError("Network or server connection failed.");
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-[#f3ece0]">
-      <Card className="w-full max-w-md p-6 shadow-md border-[#e1d8c6]">
+      <Card className="w-full max-w-md p-6 sm:p-8 shadow-xl border-[#e1d8c6] bg-white rounded-2xl">
         <div className="text-center mb-6">
-          <h1 className="text-2xl font-bold text-[#14307a]">🌊 Coastal View</h1>
-          <p className="text-xs text-[#6b7468] mt-1">Staff Access & Operations Portal</p>
+          <img src="/logo.png" alt="Coastal View Logo" className="w-20 h-20 mx-auto rounded-full object-cover shadow-md border-2 border-[#14307a]/20 mb-3" />
+          <h1 className="text-2xl font-bold text-[#14307a]">Coastal View</h1>
+          <p className="text-xs text-[#6b7468] mt-1">Universal Staff & Management Sign In</p>
         </div>
 
         {error && (
-          <div className="bg-[#fde8e8] text-[#b42323] p-3 rounded-lg text-xs font-semibold mb-4">
-            {error}
+          <div className="bg-red-50 text-red-700 p-3 rounded-lg text-xs font-semibold mb-4 border border-red-200 flex items-center gap-2">
+            <AlertCircle size={16} className="shrink-0" />
+            <span>{error}</span>
           </div>
         )}
 
-        <form onSubmit={handleLogin} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-[#6b7468] mb-1">
-              Staff Email
+            <label className="block text-xs font-semibold text-[#1b2a22] mb-1">
+              Username, Mobile Number or Email
             </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-white border border-[#e1d8c6] rounded-lg focus:outline-hidden focus:border-[#14307a]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[#6b7468] mb-1">
-              Password
-            </label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-white border border-[#e1d8c6] rounded-lg focus:outline-hidden focus:border-[#14307a]"
-            />
-          </div>
-
-          {require2FA && (
-            <div>
-              <label className="block text-xs font-semibold text-[#14307a] mb-1">
-                2FA Authenticator Code (TOTP)
-              </label>
+            <div className="relative">
+              <User size={16} className="absolute left-3 top-3 text-[#6b7468]" />
               <input
                 type="text"
-                placeholder="6-digit code"
-                maxLength={6}
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tracking-widest bg-white border border-[#14307a] rounded-lg focus:outline-hidden text-center"
+                required
+                placeholder="Enter your username, mobile or email"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-[#e1d8c6] rounded-lg focus:outline-hidden focus:border-[#14307a]"
               />
             </div>
-          )}
+          </div>
 
-          <Button variant="navy" type="submit" className="w-full min-h-[44px]">
-            {require2FA ? "Verify & Sign In" : "Sign In"}
+          <div>
+            <label className="block text-xs font-semibold text-[#1b2a22] mb-1">
+              Password
+            </label>
+            <div className="relative">
+              <Lock size={16} className="absolute left-3 top-3 text-[#6b7468]" />
+              <input
+                type="password"
+                required
+                placeholder="Enter your password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-[#e1d8c6] rounded-lg focus:outline-hidden focus:border-[#14307a]"
+              />
+            </div>
+          </div>
+
+          <Button variant="navy" type="submit" disabled={loading} className="w-full min-h-[44px] text-sm font-semibold">
+            {loading ? "Authenticating..." : "Sign In"}
           </Button>
         </form>
 
-        <div className="mt-6 pt-4 border-t border-[#e1d8c6] text-center text-xs text-[#6b7468]">
-          Demo users: owner, manager, reception, waiter, cook, housekeeping
+        <div className="mt-6 pt-4 border-t border-[#e1d8c6] text-center space-y-2">
+          <div className="text-[11px] text-[#6b7468] font-medium">Or enter via your dedicated station portal:</div>
+          <div className="flex justify-center gap-4 text-xs font-semibold text-[#14307a]">
+            <Link to="/manager" className="hover:underline">Manager Portal</Link>
+            <span>·</span>
+            <Link to="/staff" className="hover:underline">Staff Portal</Link>
+            <span>·</span>
+            <Link to="/kitchen" className="hover:underline">Kitchen Display</Link>
+          </div>
         </div>
       </Card>
     </div>

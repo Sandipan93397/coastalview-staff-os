@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useAlarm } from "../context/AlarmContext";
 import { offlineSync } from "../utils/OfflineSyncEngine";
+import { StaffStatusBar } from "../components/routing/StaffStatusBar";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { formatPaiseToINR, RoleName } from "@coastal-view/shared";
 import {
@@ -240,6 +241,9 @@ export const StaffMobilePage: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans pb-20 select-none">
       {/* Top Android Header & Status Bar */}
+      <div className="px-3 pt-3 text-slate-900">
+        <StaffStatusBar />
+      </div>
       <header className="sticky top-0 z-40 bg-slate-900 border-b border-slate-800 px-4 py-3 flex items-center justify-between shadow-md">
         <div className="flex items-center gap-2.5">
           <img

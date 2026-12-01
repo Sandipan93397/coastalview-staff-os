@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { useSearch } from "../context/SearchContext";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { Badge, BadgeStatus } from "../components/ui/Badge";
@@ -13,9 +14,13 @@ import { RoomDTO, RoomStatus, OrderDTO, formatPaiseToINR, InvoiceDTO } from "@co
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
+  const { searchQuery } = useSearch();
   const navigate = useNavigate();
 
   const [rooms, setRooms] = useState<RoomDTO[]>([]);
+  const [loadingRooms, setLoadingRooms] = useState<boolean>(true);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
+  const [isSeedingRooms, setIsSeedingRooms] = useState<boolean>(false);
   const [filter, setFilter] = useState<string>("all");
   const [selectedRoom, setSelectedRoom] = useState<RoomDTO | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -37,11 +42,23 @@ export const DashboardPage: React.FC = () => {
   // Stage 8 Reservations Modal State & Website Bookings
   const [reservationsModalOpen, setReservationsModalOpen] = useState(false);
   const [reservationsList, setReservationsList] = useState<any[]>([]);
+  const [onlineNewCount, setOnlineNewCount] = useState<number>(0);
 
   // KDS & Waiter tickets
   const [kitchenOrders, setKitchenOrders] = useState<OrderDTO[]>([]);
   const [waiterOrders, setWaiterOrders] = useState<OrderDTO[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<OrderDTO[]>([]);
+  const [unverifiedRequests, setUnverifiedRequests] = useState<any[]>([]);
+  const [pausedRooms, setPausedRooms] = useState<any[]>([]);
+  const [nowTick, setNowTick] = useState<number>(Date.now());
+  const [callRoomOrderId, setCallRoomOrderId] = useState<string | null>(null);
+  const [rejectModalOrder, setRejectModalOrder] = useState<OrderDTO | null>(null);
+  const [rejectReason, setRejectReason] = useState<string>("");
+  const [editModalOrder, setEditModalOrder] = useState<OrderDTO | null>(null);
+  const [editItems, setEditItems] = useState<{ menuItemId: string; name: string; quantity: number }[]>([]);
+  const [editNotes, setEditNotes] = useState<string>("");
+  const [approvalActionError, setApprovalActionError] = useState<string | null>(null);
+  const [guestOrderCounts, setGuestOrderCounts] = useState<{ new: number; on_hold: number }>({ new: 0, on_hold: 0 });
 
   const [summary, setSummary] = useState({
     totalRooms: 16,
@@ -54,15 +71,33 @@ export const DashboardPage: React.FC = () => {
 
   const loadPendingApprovals = async () => {
     try {
-      const res = await fetch("/api/v1/orders/pending-approvals");
-      if (res.ok) {
-        const data = await res.json();
+      const [paRes, uvRes, prRes, goRes] = await Promise.all([
+        fetch("/api/v1/orders/pending-approvals"),
+        fetch("/api/v1/orders/unverified-requests"),
+        fetch("/api/v1/guest/admin/paused-rooms"),
+        fetch("/api/v1/orders/guest-orders")
+      ]);
+      if (paRes.ok) {
+        const data = await paRes.json();
         setPendingApprovals(data.pendingOrders || []);
+      }
+      if (uvRes.ok) {
+        const uvData = await uvRes.json();
+        setUnverifiedRequests(uvData.requests || []);
+      }
+      if (prRes.ok) {
+        const prData = await prRes.json();
+        setPausedRooms(prData.pausedRooms || []);
+      }
+      if (goRes.ok) {
+        const goData = await goRes.json();
+        setGuestOrderCounts(goData.counts || { new: 0, on_hold: 0 });
       }
     } catch {}
   };
 
   const handleApproveOrder = async (orderId: string) => {
+    setApprovalActionError(null);
     try {
       const res = await fetch(`/api/v1/orders/${orderId}/approve`, {
         method: "PATCH",
@@ -71,16 +106,78 @@ export const DashboardPage: React.FC = () => {
       if (res.ok) {
         loadPendingApprovals();
         loadData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setApprovalActionError(err.error || "Could not approve order.");
       }
     } catch {}
   };
 
-  const handleDeclineOrder = async (orderId: string) => {
+  const handleConfirmPhoneCall = async (orderId: string) => {
+    setApprovalActionError(null);
     try {
-      const res = await fetch(`/api/v1/orders/${orderId}/decline`, {
+      const res = await fetch(`/api/v1/orders/${orderId}/confirm-call`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      });
+      if (res.ok) {
+        loadPendingApprovals();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setApprovalActionError(err.error || "Could not record phone confirmation.");
+      }
+    } catch {}
+  };
+
+  const handleDeclineOrderSubmit = async () => {
+    if (!rejectModalOrder || !rejectReason.trim()) return;
+    try {
+      const res = await fetch(`/api/v1/orders/${rejectModalOrder.id}/decline`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: "Declined by management" })
+        body: JSON.stringify({ reason: rejectReason.trim() })
+      });
+      if (res.ok) {
+        setRejectModalOrder(null);
+        setRejectReason("");
+        loadPendingApprovals();
+      }
+    } catch {}
+  };
+
+  const handleSaveEditedOrder = async () => {
+    if (!editModalOrder || editItems.length === 0) return;
+    try {
+      const res = await fetch(`/api/v1/orders/${editModalOrder.id}/edit`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: editItems.filter(i => i.quantity > 0).map(i => ({ menuItemId: i.menuItemId, quantity: i.quantity })),
+          notes: editNotes
+        })
+      });
+      if (res.ok) {
+        setEditModalOrder(null);
+        loadPendingApprovals();
+      }
+    } catch {}
+  };
+
+  const handleUnlockPausedRoom = async (roomNumber: string) => {
+    try {
+      const res = await fetch(`/api/v1/guest/admin/rooms/${encodeURIComponent(roomNumber)}/unlock`, {
+        method: "POST"
+      });
+      if (res.ok) {
+        loadPendingApprovals();
+      }
+    } catch {}
+  };
+
+  const handleDismissUnverifiedRequest = async (id: string) => {
+    try {
+      const res = await fetch(`/api/v1/orders/unverified-requests/${id}`, {
+        method: "DELETE"
       });
       if (res.ok) {
         loadPendingApprovals();
@@ -90,15 +187,41 @@ export const DashboardPage: React.FC = () => {
 
   const loadData = async () => {
     try {
+      setLoadingRooms(true);
+      setRoomsError(null);
       const [roomsRes, sumRes, resRes] = await Promise.all([
         fetch("/api/v1/rooms"),
         fetch("/api/v1/rooms/dashboard-summary"),
         fetch("/api/v1/reservations")
       ]);
+
       if (roomsRes.ok) {
         const data = await roomsRes.json();
-        setRooms(data.rooms);
+        setRooms(data.rooms || []);
+      } else {
+        if (roomsRes.status === 401) {
+          // Attempt automatic session recovery via demo-switch
+          const recoverRes = await fetch("/api/v1/auth/demo-switch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ role: user?.role || "manager" })
+          });
+          if (recoverRes.ok) {
+            const retryRes = await fetch("/api/v1/rooms");
+            if (retryRes.ok) {
+              const retryData = await retryRes.json();
+              setRooms(retryData.rooms || []);
+              setLoadingRooms(false);
+              return;
+            }
+          }
+          setRoomsError("Session expired or authentication failed (HTTP 401). Please reconnect.");
+        } else {
+          const errData = await roomsRes.json().catch(() => ({}));
+          setRoomsError(errData.error || `Failed to load rooms (HTTP ${roomsRes.status})`);
+        }
       }
+
       if (sumRes.ok) {
         const sumData = await sumRes.json();
         setSummary(sumData);
@@ -107,8 +230,39 @@ export const DashboardPage: React.FC = () => {
         const rData = await resRes.json();
         setReservationsList(rData.reservations || []);
       }
+
+      if (["owner", "manager", "reception"].includes(user?.role || "")) {
+        try {
+          const obRes = await fetch("/api/v1/online-bookings/counts");
+          if (obRes.ok) {
+            const obData = await obRes.json();
+            setOnlineNewCount(obData.newCount || 0);
+          }
+        } catch {}
+      }
     } catch {
-      // Fallback local mock state if offline
+      setRoomsError("Network error: Unable to connect to Coastal View OS server.");
+    } finally {
+      setLoadingRooms(false);
+    }
+  };
+
+  const handleSeedRooms = async () => {
+    try {
+      setIsSeedingRooms(true);
+      const res = await fetch("/api/v1/rooms/seed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      });
+      if (res.ok) {
+        await loadData();
+      } else {
+        alert("Failed to seed property rooms.");
+      }
+    } catch {
+      alert("Network error while seeding rooms.");
+    } finally {
+      setIsSeedingRooms(false);
     }
   };
 
@@ -141,7 +295,11 @@ export const DashboardPage: React.FC = () => {
     if (["manager", "owner", "reception"].includes(user?.role || "")) {
       loadPendingApprovals();
       const interval = setInterval(loadPendingApprovals, 5000);
-      return () => clearInterval(interval);
+      const tick = setInterval(() => setNowTick(Date.now()), 1000);
+      return () => {
+        clearInterval(interval);
+        clearInterval(tick);
+      };
     }
     if (user?.role === "cook") {
       loadKitchenTickets();
@@ -156,6 +314,18 @@ export const DashboardPage: React.FC = () => {
   }, [user?.role]);
 
   const handleRoomClick = (room: RoomDTO) => {
+    // PART 2: Clicking an AVAILABLE room on the dashboard opens this Guest Check-in screen with that room pre-selected once
+    if (room.status === "available") {
+      navigate("/checkin", {
+        state: {
+          preSelectedRoomId: room.id,
+          preSelectedRoomNumber: room.roomNumber
+        }
+      });
+      return;
+    }
+
+    // Occupied rooms stay locked; dirty, maintenance, and blocked rooms cannot be selected for check-in
     setSelectedRoom(room);
     setModalOpen(true);
     setStatusMessage("");
@@ -527,7 +697,34 @@ export const DashboardPage: React.FC = () => {
     { floorNum: 2, name: "2nd Floor (201–209)", rooms: rooms.filter(r => r.floor === 2) }
   ];
 
-  const goingToVacate = rooms.filter(r => r.status === "occupied");
+  const todayStr = new Date().toISOString().split("T")[0];
+  const getCheckoutUrgency = (r: RoomDTO) => {
+    const outDate = r.currentStay?.checkOutDate || todayStr;
+    const outTime = (r.currentStay as any)?.lateCheckOutTime || "09:30";
+    const expectedMs = new Date(`${outDate}T${outTime}:00+05:30`).getTime();
+    const diffMs = expectedMs - Date.now();
+    const diffHours = diffMs / (1000 * 60 * 60);
+
+    if (diffMs < 0) {
+      const overdueMins = Math.abs(Math.round(diffMs / 60000));
+      const label = overdueMins >= 60 ? `Overdue ${Math.floor(overdueMins / 60)}h ${overdueMins % 60}m` : `Overdue ${overdueMins}m`;
+      return { status: "overdue", colorClass: "bg-rose-100 text-rose-800 border-rose-300", label, diffMs };
+    } else if (diffHours <= 2) {
+      const leftMins = Math.max(1, Math.round(diffMs / 60000));
+      return { status: "soon", colorClass: "bg-amber-100 text-amber-800 border-amber-300", label: `${leftMins}m left`, diffMs };
+    } else {
+      const leftHours = Math.round(diffHours);
+      const label = leftHours >= 24 ? `${Math.round(leftHours / 24)}d left` : `${leftHours}h left`;
+      return { status: "ok", colorClass: "bg-emerald-100 text-emerald-800 border-emerald-300", label, diffMs };
+    }
+  };
+
+  const goingToVacate = rooms
+    .filter(r => r.status === "occupied")
+    .sort((a, b) => getCheckoutUrgency(a).diffMs - getCheckoutUrgency(b).diffMs);
+
+  const departuresTodayCount = goingToVacate.filter(r => (r.currentStay?.checkOutDate || todayStr) === todayStr).length;
+  const overdueCount = goingToVacate.filter(r => getCheckoutUrgency(r).status === "overdue").length;
 
   const roomStatusCounts = {
     all: rooms.length,
@@ -537,6 +734,10 @@ export const DashboardPage: React.FC = () => {
     maintenance: rooms.filter(r => r.status === "maintenance").length,
     blocked: rooms.filter(r => r.status === "blocked").length
   };
+
+  const computedOccupancyPercent = rooms.length > 0
+    ? Math.round((roomStatusCounts.occupied / rooms.length) * 100)
+    : 0;
 
   const getStatusColor = (status: RoomStatus) => {
     switch (status) {
@@ -557,6 +758,14 @@ export const DashboardPage: React.FC = () => {
         <div className="lg:col-span-3">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
             <ColourTile title="Guest Check-in" icon="✅" colorHex="#2fa36b" onClick={() => navigate("/checkin")} />
+            {["owner", "manager", "reception"].includes(user?.role || "") && (
+              <ColourTile
+                title="Hourly Stay"
+                icon="⏱️"
+                colorHex="#2563eb"
+                onClick={() => navigate("/hourly-checkin")}
+              />
+            )}
             <ColourTile
               title="Guest Check-Out"
               icon="🚪"
@@ -571,26 +780,88 @@ export const DashboardPage: React.FC = () => {
               title="Reservations"
               icon="📅"
               colorHex="#6d7fd1"
-              badgeCount={reservationsList.length || summary.pendingCheckins}
-              onClick={() => setReservationsModalOpen(true)}
+              badgeCount={reservationsList.filter((r) => r.status === "confirmed").length || summary.pendingCheckins}
+              onClick={() => navigate("/reservations")}
             />
-            <ColourTile title="Housekeeping" icon="🧹" colorHex="#3bb7d8" />
+            {["owner", "manager", "reception"].includes(user?.role || "") && (
+              <ColourTile
+                title="Availability Calendar"
+                icon="🗓️"
+                colorHex="#0d9488"
+                onClick={() => navigate("/calendar")}
+              />
+            )}
+            {["owner", "manager", "reception"].includes(user?.role || "") && (
+              <ColourTile
+                title="Guest Orders"
+                icon="🛎️"
+                colorHex="#d97706"
+                badgeCount={guestOrderCounts.new}
+                onClick={() => navigate("/guest-orders")}
+              />
+            )}
+            {["owner", "manager", "reception"].includes(user?.role || "") && (
+              <ColourTile
+                title="Online Bookings"
+                icon="🌐"
+                colorHex="#0284c7"
+                badgeCount={onlineNewCount}
+                onClick={() => navigate("/online-bookings")}
+              />
+            )}
+            <ColourTile
+              title="Housekeeping"
+              icon="🧹"
+              colorHex="#3bb7d8"
+              badgeCount={rooms.filter((r) => r.status === "dirty").length}
+              onClick={() => navigate("/housekeeping")}
+            />
             <ColourTile
               title="Restaurant"
               icon="🍽️"
               colorHex="#e8825a"
-              onClick={() => {
-                setPosTargetRoom(undefined);
-                setPosModalOpen(true);
-              }}
+              onClick={() => navigate("/restaurant")}
             />
-            <ColourTile title="WhatsApp" icon="💬" colorHex="#35b85a" />
-            <ColourTile title="Rooms" icon="🛏️" colorHex="#b565c9" />
-            <ColourTile title="Staff" icon="👥" colorHex="#4f8fe0" />
-            <ColourTile title="Floors" icon="🏢" colorHex="#2cbfa3" />
+            <ColourTile
+              title="WhatsApp"
+              icon="💬"
+              colorHex="#35b85a"
+              onClick={() => navigate("/whatsapp")}
+            />
+            <ColourTile
+              title="Rooms"
+              icon="🛏️"
+              colorHex="#b565c9"
+              onClick={() => navigate("/rooms")}
+            />
+            <ColourTile
+              title="Staff"
+              icon="👥"
+              colorHex="#4f8fe0"
+              onClick={() => navigate("/staff")}
+            />
+            {["owner", "manager"].includes(user?.role || "") && (
+              <ColourTile
+                title="Team"
+                icon="📡"
+                colorHex="#6d5bd0"
+                onClick={() => navigate("/team")}
+              />
+            )}
+            <ColourTile
+              title="Floors"
+              icon="🏢"
+              colorHex="#2cbfa3"
+              onClick={() => navigate("/floors")}
+            />
             <ColourTile title="Reports" icon="📊" colorHex="#e2b030" onClick={() => navigate("/reports")} />
-            <ColourTile title="Settings" icon="⚙️" colorHex="#8a8a8a" />
-            <ColourTile title="Expenses & P&L" icon="💲" colorHex="#e0607a" />
+            <ColourTile title="Settings" icon="⚙️" colorHex="#8a8a8a" onClick={() => navigate("/settings")} />
+            <ColourTile
+              title="Expenses & P&L"
+              icon="💲"
+              colorHex="#e0607a"
+              onClick={() => navigate("/expenses")}
+            />
           </div>
         </div>
 
@@ -598,9 +869,9 @@ export const DashboardPage: React.FC = () => {
         <Card className="flex flex-col justify-between">
           <b className="text-xs uppercase text-[#6b7468] tracking-wider block mb-2">Operational Overview</b>
           <div className="grid grid-cols-2 gap-2">
-            <StatTile label="Occupancy" value={`${summary.occupancyPercent}%`} />
-            <StatTile label="Pending In" value={summary.pendingCheckins} />
-            <StatTile label="Departures" value={summary.pendingDepartures} />
+            <StatTile label="Occupancy" value={`${computedOccupancyPercent}%`} />
+            <StatTile label="Departures Today" value={departuresTodayCount} />
+            <StatTile label="Overdue" value={overdueCount} />
             <StatTile label="Revenue Today" value={formatPaiseToINR(summary.revenueTodayPaise)} highlight />
           </div>
         </Card>
@@ -645,34 +916,61 @@ export const DashboardPage: React.FC = () => {
                     </div>
                   )}
                 </div>
-                {r.bookingReference && (
+                <div className="flex items-center gap-1.5">
                   <Button
                     size="sm"
-                    variant="muted"
-                    className="text-xs"
-                    onClick={() => window.open(`/api/v1/integrations/website/vouchers/${r.bookingReference}`, "_blank")}
+                    variant="primary"
+                    className="text-xs bg-[#17583a] hover:bg-emerald-800 text-white font-bold"
+                    onClick={() => {
+                      navigate("/checkin", {
+                        state: {
+                          reservation: {
+                            id: r.id,
+                            guestName: r.guestName,
+                            mobile: r.guestMobile,
+                            checkInDate: r.rooms?.[0]?.checkInDate,
+                            checkOutDate: r.rooms?.[0]?.checkOutDate,
+                            roomTypeId: r.rooms?.[0]?.roomTypeId || r.roomTypeId || "rt_deluxe",
+                            roomTypeName: r.rooms?.[0]?.roomTypeName || "Deluxe Room",
+                            assignedRoomId: r.rooms?.[0]?.roomId,
+                            assignedRoomNumber: r.rooms?.[0]?.roomNumber,
+                            advancePaise: r.payment?.amountPaise || r.advancePaidPaise || 0
+                          }
+                        }
+                      });
+                    }}
                   >
-                    📄 Voucher
+                    Check-in
                   </Button>
-                )}
+                  {r.bookingReference && (
+                    <Button
+                      size="sm"
+                      variant="muted"
+                      className="text-xs"
+                      onClick={() => window.open(`/api/v1/integrations/website/vouchers/${r.bookingReference}`, "_blank")}
+                    >
+                      📄 Voucher
+                    </Button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
         </Card>
       )}
 
-      {/* Pending Room Bill Approvals from Guest Portal */}
+      {/* Pending Guest Portal Food Orders (Manager / Reception View) */}
       {pendingApprovals.length > 0 && (
         <Card className="bg-[#fff9eb] border-2 border-amber-400 p-4 shadow-sm animate-in fade-in">
-          <div className="flex justify-between items-center mb-3">
+          <div className="flex justify-between items-center mb-3 flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <span className="text-xl">🔔</span>
               <div>
                 <b className="text-sm font-bold text-[#b45309]">
-                  Guest Portal: Pending Room Bill Approvals ({pendingApprovals.length})
+                  Guest Food Orders Awaiting Approval ({pendingApprovals.length})
                 </b>
                 <p className="text-xs text-[#78350f]">
-                  Guests have charged food orders to their room bill. Review and approve to dispatch to kitchen.
+                  Review verification badge, payment option, and confirm by phone when flagged.
                 </p>
               </div>
             </div>
@@ -681,47 +979,236 @@ export const DashboardPage: React.FC = () => {
             </Button>
           </div>
 
+          {approvalActionError && (
+            <div className="mb-3 bg-red-100 border border-red-300 text-red-900 px-3 py-2 rounded-lg text-xs font-semibold">
+              {approvalActionError}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {pendingApprovals.map((po) => (
-              <div key={po.id} className="bg-white p-3.5 rounded-xl border border-amber-300 space-y-2 shadow-xs">
-                <div className="flex justify-between items-center">
-                  <span className="bg-[#14307a] text-white font-extrabold text-xs px-2 py-0.5 rounded">
-                    ROOM {po.roomNumber}
-                  </span>
-                  <span className="font-mono text-xs font-bold text-[#b45309]">{po.orderNumber}</span>
-                </div>
-                <div className="text-xs text-[#1b2a22] divide-y divide-neutral-100">
-                  {po.items?.map((it, idx) => (
-                    <div key={idx} className="py-1 flex justify-between">
-                      <span>{it.quantity} × {it.name}</span>
-                      <span className="font-semibold">{formatPaiseToINR(it.totalPaise)}</span>
+            {pendingApprovals.map((po) => {
+              const isMismatch = po.verificationStatus === "mismatch";
+              const isRoomBill = po.paymentChoice === "room_bill" || po.paymentStatus === "charged_to_room";
+              const needsCallConfirm = (isMismatch && isRoomBill) || Boolean(po.highValueFlag);
+              const isCallConfirmed = Boolean(po.callConfirmedAt);
+              const elapsedSec = Math.max(0, Math.floor((nowTick - new Date(po.createdAt).getTime()) / 1000));
+              const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
+              const ss = String(elapsedSec % 60).padStart(2, "0");
+
+              return (
+                <div
+                  key={po.id}
+                  data-testid={`manager-order-card-${po.id}`}
+                  className={`bg-white p-3.5 rounded-xl border-2 space-y-2.5 shadow-xs ${
+                    isMismatch ? "border-red-500" : "border-amber-300"
+                  }`}
+                >
+                  {isMismatch && (
+                    <div className="bg-red-600 text-white text-[11px] font-extrabold px-2.5 py-1.5 rounded-lg uppercase tracking-wide">
+                      NAME MISMATCH. Call the room to confirm
                     </div>
-                  ))}
-                  <div className="flex justify-between font-bold pt-1 text-[#14307a]">
-                    <span>Total Bill:</span>
-                    <span>{formatPaiseToINR(po.totalPaise)}</span>
+                  )}
+
+                  {po.highValueFlag && (
+                    <div className="bg-amber-600 text-white text-[11px] font-extrabold px-2.5 py-1 rounded-lg">
+                      HIGH-VALUE ORDER — Call room to confirm
+                    </div>
+                  )}
+
+                  <div className="flex justify-between items-center gap-1 flex-wrap">
+                    <div className="flex items-center gap-1.5">
+                      <span className="bg-[#14307a] text-white font-extrabold text-xs px-2 py-0.5 rounded">
+                        ROOM {po.roomNumber}
+                      </span>
+                      <span
+                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded uppercase ${
+                          isMismatch
+                            ? "bg-red-100 text-red-800 border border-red-300"
+                            : "bg-emerald-100 text-emerald-800 border border-emerald-300"
+                        }`}
+                      >
+                        {isMismatch ? "NAME MISMATCH" : "VERIFIED"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs font-mono">
+                      <span className="font-bold text-[#b45309]">{po.orderNumber}</span>
+                      <span className="bg-neutral-100 px-1.5 py-0.5 rounded text-[11px] font-bold text-neutral-700">
+                        ⏱ {mm}:{ss}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Typed Name vs Real In-House Lead Guest Name (Manager Only) */}
+                  <div className="bg-[#f8f6f2] p-2 rounded-lg border border-[#e1d8c6] text-xs space-y-0.5">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-neutral-500">Typed by guest:</span>
+                      <b className="text-neutral-900">{po.typedName || po.guestName || "—"}</b>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-neutral-500">In-house lead guest:</span>
+                      <b className="text-[#14307a]">{po.realLeadGuestName || "Unknown"}</b>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-neutral-500">Payment choice:</span>
+                      <span className="font-bold">
+                        {isRoomBill ? "Add to room bill" : "Pay now"} ({po.paymentStatus})
+                      </span>
+                    </div>
+                  </div>
+
+                  {po.fraudFlags && po.fraudFlags.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {po.fraudFlags.map(f => (
+                        <span key={f} className="text-[10px] bg-red-50 text-red-800 border border-red-200 px-2 py-0.5 rounded font-bold">
+                          ⚠ {f === "multi_room_probe" ? "Same device tried multiple rooms" : "Many mismatches for room"}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="text-xs text-[#1b2a22] divide-y divide-neutral-100">
+                    {po.items?.map((it, idx) => (
+                      <div key={idx} className="py-1 flex justify-between">
+                        <span>{it.quantity} × {it.name}</span>
+                        <span className="font-semibold">{formatPaiseToINR(it.totalPaise)}</span>
+                      </div>
+                    ))}
+                    <div className="flex justify-between font-bold pt-1 text-[#14307a]">
+                      <span>Total Bill:</span>
+                      <span>{formatPaiseToINR(po.totalPaise)}</span>
+                    </div>
+                  </div>
+
+                  {isCallConfirmed && (
+                    <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold">
+                      ✓ Confirmed by phone: {po.callConfirmedBy} at {new Date(po.callConfirmedAt!).toLocaleTimeString()}
+                    </div>
+                  )}
+
+                  {callRoomOrderId === po.id && (
+                    <div className="bg-blue-50 border border-blue-200 text-blue-950 p-2.5 rounded-lg text-xs space-y-1">
+                      <div><b>In-House Guest:</b> {po.realLeadGuestName || "Guest"}</div>
+                      <div><b>Room Intercom:</b> Room {po.roomNumber}</div>
+                      {po.inHouseMobile && (
+                        <div>
+                          <b>Mobile:</b>{" "}
+                          <a href={`tel:${po.inHouseMobile}`} className="underline font-bold">
+                            {po.inHouseMobile}
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    <Button
+                      variant="muted"
+                      size="sm"
+                      onClick={() => setCallRoomOrderId(callRoomOrderId === po.id ? null : po.id)}
+                    >
+                      📞 Call room
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isCallConfirmed}
+                      onClick={() => handleConfirmPhoneCall(po.id)}
+                    >
+                      {isCallConfirmed ? "✓ Phone Confirmed" : "Confirmed by phone"}
+                    </Button>
+                    <Button
+                      variant="muted"
+                      size="sm"
+                      onClick={() => {
+                        setEditModalOrder(po);
+                        setEditItems(
+                          (po.items || []).map(it => ({
+                            menuItemId: it.menuItemId || "",
+                            name: it.name,
+                            quantity: it.quantity
+                          }))
+                        );
+                        setEditNotes(po.kitchenNotes || "");
+                      }}
+                    >
+                      ✏️ Edit
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => {
+                        setRejectModalOrder(po);
+                        setRejectReason("");
+                      }}
+                    >
+                      ✕ Reject with reason
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={needsCallConfirm && !isCallConfirmed}
+                      className="col-span-2 bg-[#2fa36b] hover:bg-[#258255] text-white font-bold disabled:opacity-50"
+                      onClick={() => handleApproveOrder(po.id)}
+                    >
+                      {needsCallConfirm && !isCallConfirmed
+                        ? "Confirm by phone to Accept"
+                        : "✓ Accept & Send to Kitchen"}
+                    </Button>
                   </div>
                 </div>
-                <div className="flex gap-2 pt-1">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    className="flex-1 bg-[#2fa36b] hover:bg-[#258255] text-white font-bold"
-                    onClick={() => handleApproveOrder(po.id)}
-                  >
-                    ✓ Approve to Kitchen
-                  </Button>
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    onClick={() => handleDeclineOrder(po.id)}
-                  >
-                    ✕ Decline
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {/* Quiet Unverified Requests (Unoccupied Rooms) & Paused Rooms Panel */}
+      {(unverifiedRequests.length > 0 || pausedRooms.length > 0) && (
+        <Card className="bg-[#f8f9fa] border border-[#e1d8c6] p-4 space-y-3">
+          <b className="text-xs uppercase text-[#6b7468] tracking-wider block">
+            Reception Quiet Queue · Unverified Requests ({unverifiedRequests.length}) & Paused Rooms ({pausedRooms.length})
+          </b>
+
+          {pausedRooms.length > 0 && (
+            <div className="space-y-2">
+              {pausedRooms.map(pr => (
+                <div key={pr.room_number} className="bg-amber-50 border border-amber-300 rounded-lg p-2.5 flex justify-between items-center text-xs">
+                  <div>
+                    <b className="text-amber-900">Room {pr.room_number} (Unverified sessions paused)</b>
+                    <div className="text-[11px] text-amber-800">{pr.reason}</div>
+                  </div>
+                  <Button size="sm" variant="primary" onClick={() => handleUnlockPausedRoom(pr.room_number)}>
+                    Unlock Room
                   </Button>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
+
+          {unverifiedRequests.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {unverifiedRequests.map(req => (
+                <div key={req.id} className="bg-white border border-neutral-200 rounded-lg p-3 text-xs flex justify-between items-start gap-2">
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-neutral-800">
+                      Room {req.roomNumber} (Unoccupied) · Typed: {req.typedName}
+                    </div>
+                    <div className="text-neutral-600">
+                      {req.items?.map((it: any) => `${it.quantity}× ${it.name}`).join(", ")} — {formatPaiseToINR(req.totalPaise)}
+                    </div>
+                    {req.expiresAt && (
+                      <div className="text-[10px] text-neutral-400">
+                        Auto-deletes: {new Date(req.expiresAt).toLocaleString()}
+                      </div>
+                    )}
+                  </div>
+                  <Button size="sm" variant="muted" onClick={() => handleDismissUnverifiedRequest(req.id)}>
+                    Dismiss
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
       )}
 
@@ -749,28 +1236,82 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="space-y-3 mt-4">
-          {floors.map((floor) => (
-            <div key={floor.floorNum} className="flex items-center gap-3">
-              <span className="w-20 text-xs font-bold text-[#6b7468]">{floor.name}</span>
-              <div className="flex flex-wrap gap-2 flex-1">
-                {floor.rooms.map((room) => {
-                  const isDimmed = filter !== "all" && room.status !== filter;
-                  return (
-                    <button
-                      key={room.id}
-                      onClick={() => handleRoomClick(room)}
-                      style={{ opacity: isDimmed ? 0.25 : 1 }}
-                      className={`${getStatusColor(room.status)} text-white font-bold text-xs rounded-lg px-3.5 py-2 min-w-[50px] shadow-xs hover:brightness-110 cursor-pointer min-h-[44px] transition-transform active:scale-95`}
-                    >
-                      {room.roomNumber}
-                    </button>
-                  );
-                })}
-              </div>
+        {/* Error Banner State */}
+        {roomsError && (
+          <div className="my-3 bg-red-50 border-2 border-red-300 p-3.5 rounded-xl text-xs text-red-800 flex items-center justify-between gap-3 animate-in fade-in">
+            <div className="flex items-center gap-2">
+              <span className="text-base">⚠️</span>
+              <span className="font-semibold">{roomsError}</span>
             </div>
-          ))}
-        </div>
+            <Button size="sm" variant="destructive" onClick={loadData} className="px-3 py-1 text-xs">
+              🔄 Retry / Reconnect
+            </Button>
+          </div>
+        )}
+
+        {/* Loading Skeleton */}
+        {loadingRooms && rooms.length === 0 && (
+          <div className="space-y-4 py-4 animate-pulse">
+            {[1, 2].map(fl => (
+              <div key={fl} className="flex items-center gap-3">
+                <div className="w-20 h-4 bg-gray-200 rounded"></div>
+                <div className="flex gap-2 flex-1 flex-wrap">
+                  {Array.from({ length: fl === 1 ? 7 : 9 }).map((_, i) => (
+                    <div key={i} className="w-12 h-10 bg-gray-200 rounded-lg"></div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Empty State with Seed Action for Managers */}
+        {!loadingRooms && !roomsError && rooms.length === 0 && (
+          <div className="text-center py-10 bg-[#f8f9fa] rounded-xl border border-dashed border-[#e1d8c6] my-3">
+            <p className="text-sm font-bold text-gray-700 mb-1">No property rooms found in database</p>
+            <p className="text-xs text-gray-500 mb-4">The property inventory needs to be initialized with the 16 rooms across 2 floors.</p>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={isSeedingRooms}
+              onClick={handleSeedRooms}
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold"
+            >
+              {isSeedingRooms ? "Seeding..." : "🌱 Seed 16 Property Rooms"}
+            </Button>
+          </div>
+        )}
+
+        {/* Render Rooms */}
+        {!loadingRooms && rooms.length > 0 && (
+          <div className="space-y-3 mt-4">
+            {floors.map((floor) => (
+              <div key={floor.floorNum} className="flex items-center gap-3">
+                <span className="w-20 text-xs font-bold text-[#6b7468]">{floor.name}</span>
+                <div className="flex flex-wrap gap-2 flex-1">
+                  {floor.rooms.map((room) => {
+                    const isDimmed = filter !== "all" && room.status !== filter;
+                    const isHighlighted = Boolean(searchQuery && room.roomNumber.toLowerCase().includes(searchQuery.trim().toLowerCase()));
+
+                    return (
+                      <button
+                        key={room.id}
+                        data-room-number={room.roomNumber}
+                        onClick={() => handleRoomClick(room)}
+                        style={{ opacity: isDimmed ? 0.25 : 1 }}
+                        className={`${getStatusColor(room.status)} text-white font-bold text-xs rounded-lg px-3.5 py-2 min-w-[50px] shadow-xs hover:brightness-110 cursor-pointer min-h-[44px] transition-all active:scale-95 ${
+                          isHighlighted ? "ring-4 ring-amber-400 scale-110 shadow-lg font-extrabold z-10 animate-pulse" : ""
+                        }`}
+                      >
+                        {room.roomNumber}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
 
       {/* Two Column Section: Going to Vacate & Quick Room Status Changer */}
@@ -779,26 +1320,96 @@ export const DashboardPage: React.FC = () => {
         <Card>
           <b className="text-sm text-[#14307a] block mb-2">🛏️ Going to Vacate Rooms</b>
           <div className="space-y-2 mt-3">
-            {goingToVacate.map(r => (
-              <div
-                key={r.id}
-                className="bg-[#f3ece0] p-3 rounded-xl border border-[#e1d8c6] flex justify-between items-center"
-              >
-                <div>
-                  <b className="text-sm block">Room {r.roomNumber}</b>
-                  <span className="text-xs text-[#6b7468]">
-                    {r.currentStay?.guestName || "Guest"} · Checkout scheduled
-                  </span>
-                </div>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => handleRoomClick(r)}
+            {goingToVacate.map(r => {
+              const urg = getCheckoutUrgency(r);
+              const outDate = r.currentStay?.checkOutDate || todayStr;
+              const outTime = (r.currentStay as any)?.lateCheckOutTime || "09:30";
+              return (
+                <div
+                  key={r.id}
+                  className="bg-[#f3ece0] p-3 rounded-xl border border-[#e1d8c6] flex justify-between items-center gap-2"
                 >
-                  Check-out
-                </Button>
-              </div>
-            ))}
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <b className="text-sm">Room {r.roomNumber}</b>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${urg.colorClass}`}>
+                        {urg.label}
+                      </span>
+                    </div>
+                    <span className="text-xs text-[#6b7468] block mt-0.5">
+                      {r.currentStay?.guestName || "Guest"} · C/Out: {outDate} {outTime} IST
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {(r.currentStay as any)?.stayType === "hourly" && (
+                      <Button
+                        variant="muted"
+                        size="sm"
+                        onClick={async () => {
+                          const hrs = Number(window.prompt("Extra hours to extend:", "1"));
+                          if (!hrs || hrs <= 0) return;
+                          const priceRupees = Number(window.prompt("Manual extra price (₹):", "300"));
+                          if (isNaN(priceRupees) || priceRupees < 0) return;
+                          const stayId = (r.currentStay as any)?.stayId || (r.currentStay as any)?.id;
+                          if (!stayId) return;
+                          const res = await fetch(`/api/v1/checkout/stay/${stayId}/extend-hourly`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ extraHours: hrs, pricePaise: Math.round(priceRupees * 100) })
+                          });
+                          if (res.ok) loadData();
+                          else {
+                            const err = await res.json();
+                            alert(err.error || "Could not extend hourly stay");
+                          }
+                        }}
+                      >
+                        ⏱️ Extend
+                      </Button>
+                    )}
+                    {(r.currentStay as any)?.stayType === "hourly" && (
+                      <Button
+                        variant="muted"
+                        size="sm"
+                        onClick={async () => {
+                          const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
+                          const outDate = window.prompt("Overnight check-out date (YYYY-MM-DD):", tomorrow);
+                          if (!outDate) return;
+                          const stayId = (r.currentStay as any)?.stayId || (r.currentStay as any)?.id;
+                          if (!stayId) return;
+                          const res = await fetch(`/api/v1/checkout/stay/${stayId}/convert-to-overnight`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ checkOutDate: outDate, priceMode: "rate_plan" })
+                          });
+                          if (res.ok) loadData();
+                          else {
+                            const err = await res.json();
+                            alert(err.error || "Could not convert to overnight");
+                          }
+                        }}
+                      >
+                        🌙 Overnight
+                      </Button>
+                    )}
+                    <Button
+                      variant="muted"
+                      size="sm"
+                      onClick={() => handleRoomClick(r)}
+                    >
+                      Extend
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => handleRoomClick(r)}
+                    >
+                      Check-out
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
             {goingToVacate.length === 0 && (
               <p className="text-xs text-[#6b7468]">No departures pending.</p>
             )}
@@ -925,10 +1536,10 @@ export const DashboardPage: React.FC = () => {
                   variant="muted"
                   className="w-full text-xs font-bold"
                   onClick={() => {
-                    window.open(`/guest`, "_blank");
+                    window.open(`/order`, "_blank");
                   }}
                 >
-                  📱 Preview Guest Digital Portal (In-Room)
+                  📱 Preview Guest Food Portal (/order)
                 </Button>
               </div>
             </div>
@@ -1014,13 +1625,18 @@ export const DashboardPage: React.FC = () => {
                 <div className="pt-2">
                   <Button
                     variant="primary"
-                    className="w-full mt-2"
+                    className="w-full mt-2 bg-[#17583a] hover:bg-emerald-800 text-white font-bold"
                     onClick={() => {
                       setModalOpen(false);
-                      navigate("/checkin");
+                      navigate("/checkin", {
+                        state: {
+                          preSelectedRoomId: selectedRoom.id,
+                          preSelectedRoomNumber: selectedRoom.roomNumber
+                        }
+                      });
                     }}
                   >
-                    Start Check-in (Scan ID)
+                    Start Check-in (Room {selectedRoom.roomNumber})
                   </Button>
                 </div>
               )}
@@ -1109,16 +1725,44 @@ export const DashboardPage: React.FC = () => {
                         </span>
                       )}
                     </div>
-                    {res.bookingReference && (
+                    <div className="flex items-center gap-1.5">
                       <Button
                         size="sm"
-                        variant="muted"
-                        className="text-xs"
-                        onClick={() => window.open(`/api/v1/integrations/website/vouchers/${res.bookingReference}`, "_blank")}
+                        variant="primary"
+                        className="text-xs bg-[#17583a] hover:bg-emerald-800 text-white font-bold"
+                        onClick={() => {
+                          setReservationsModalOpen(false);
+                          navigate("/checkin", {
+                            state: {
+                              reservation: {
+                                id: res.id,
+                                guestName: res.guestName,
+                                mobile: res.guestMobile,
+                                checkInDate: res.rooms?.[0]?.checkInDate,
+                                checkOutDate: res.rooms?.[0]?.checkOutDate,
+                                roomTypeId: res.rooms?.[0]?.roomTypeId || res.roomTypeId || "rt_deluxe",
+                                roomTypeName: res.rooms?.[0]?.roomTypeName || "Deluxe Room",
+                                assignedRoomId: res.rooms?.[0]?.roomId,
+                                assignedRoomNumber: res.rooms?.[0]?.roomNumber,
+                                advancePaise: res.payment?.amountPaise || res.advancePaidPaise || 0
+                              }
+                            }
+                          });
+                        }}
                       >
-                        📄 Print Voucher
+                        Check-in Guest
                       </Button>
-                    )}
+                      {res.bookingReference && (
+                        <Button
+                          size="sm"
+                          variant="muted"
+                          className="text-xs"
+                          onClick={() => window.open(`/api/v1/integrations/website/vouchers/${res.bookingReference}`, "_blank")}
+                        >
+                          📄 Print Voucher
+                        </Button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -1158,6 +1802,83 @@ export const DashboardPage: React.FC = () => {
                 No active reservations found.
               </div>
             )}
+          </div>
+        </div>
+      </Dialog>
+      {/* Reject Order With Reason Dialog */}
+      <Dialog
+        isOpen={Boolean(rejectModalOrder)}
+        onClose={() => setRejectModalOrder(null)}
+        title={`Reject Order ${rejectModalOrder?.orderNumber || ""}`}
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-neutral-600">
+            Enter a reason for rejecting this order (shown on the guest tracker):
+          </p>
+          <input
+            type="text"
+            value={rejectReason}
+            onChange={e => setRejectReason(e.target.value)}
+            placeholder="e.g. Guest did not answer room phone confirmation"
+            className="w-full border border-[#e1d8c6] rounded-lg px-3 py-2 text-xs"
+          />
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="muted" onClick={() => setRejectModalOrder(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={!rejectReason.trim()}
+              onClick={handleDeclineOrderSubmit}
+            >
+              Confirm Reject
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Edit Pending Order Dialog */}
+      <Dialog
+        isOpen={Boolean(editModalOrder)}
+        onClose={() => setEditModalOrder(null)}
+        title={`Edit Order ${editModalOrder?.orderNumber || ""}`}
+      >
+        <div className="space-y-3">
+          {editItems.map((it, idx) => (
+            <div key={idx} className="flex items-center justify-between gap-2 text-xs border-b border-neutral-100 pb-2">
+              <span className="font-semibold">{it.name}</span>
+              <input
+                type="number"
+                min={0}
+                value={it.quantity}
+                onChange={e => {
+                  const val = Math.max(0, Number(e.target.value) || 0);
+                  setEditItems(prev => prev.map((x, i) => (i === idx ? { ...x, quantity: val } : x)));
+                }}
+                className="w-20 border border-[#e1d8c6] rounded px-2 py-1 text-xs font-bold"
+              />
+            </div>
+          ))}
+          <input
+            type="text"
+            value={editNotes}
+            onChange={e => setEditNotes(e.target.value)}
+            placeholder="Kitchen notes..."
+            className="w-full border border-[#e1d8c6] rounded-lg px-3 py-2 text-xs"
+          />
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="muted" onClick={() => setEditModalOrder(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!editItems.some(i => i.quantity > 0)}
+              onClick={handleSaveEditedOrder}
+            >
+              Save Changes
+            </Button>
           </div>
         </div>
       </Dialog>

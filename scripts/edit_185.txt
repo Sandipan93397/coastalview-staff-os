@@ -1,0 +1,154 @@
+  getSettingValue<T>(key: string, fallback: T): T {
+    const rec = this.getSetting(key);
+    if (!rec) return fallback;
+    try {
+      return JSON.parse(rec.value) as T;
+    } catch {
+      return (rec.value as unknown) as T;
+    }
+  }
+
+  // GST & Tax Engine Settings Helpers
+  getGstEngineConfig(): GstEngineConfig {
+    return {
+      registrationType: this.getSettingValue<GstRegistrationType>("gst_registration_type", "regular"),
+      propertyGstin: this.getSettingValue<string>("gstin", "19BDJPD6308M1Z9"),
+      restaurantGstin: this.getSettingValue<string>("gstin_restaurant", "19BDJPD6308M1Z9"),
+      stateCode: this.getSettingValue<string>("property_state_code", "19"),
+      igstEnabled: this.getSettingValue<boolean>("gst_igst_enabled", false),
+      defaultPricingMode: this.getSettingValue<PricingMode>("gst_pricing_mode", "exclusive"),
+      roundingPolicy: this.getSettingValue<RoundingPolicy>("gst_rounding_policy", "invoice"),
+      invoicePrefix: this.getSettingValue<string>("invoice_prefix", "CV/"),
+      compositionDisclaimer: this.getSettingValue<string>("gst_composition_disclaimer", "Composition taxable person, not eligible to collect tax on supplies.")
+    };
+  }
+
+  getTaxCategories(): GstTaxCategory[] {
+    if (!this.data.taxCategories) this.data.taxCategories = [];
+    return [...this.data.taxCategories];
+  }
+
+  insertTaxCategory(cat: GstTaxCategory) {
+    if (!this.data.taxCategories) this.data.taxCategories = [];
+    const idx = this.data.taxCategories.findIndex(c => c.id === cat.id);
+    if (idx >= 0) {
+      this.data.taxCategories[idx] = cat;
+    } else {
+      this.data.taxCategories.push(cat);
+    }
+    this.save();
+  }
+
+  updateTaxCategory(id: string, updates: Partial<GstTaxCategory>) {
+    if (!this.data.taxCategories) this.data.taxCategories = [];
+    const cat = this.data.taxCategories.find(c => c.id === id);
+    if (cat) {
+      Object.assign(cat, updates);
+      this.save();
+    }
+    return cat;
+  }
+
+  getAccommodationSlabs(): AccommodationSlabRule[] {
+    if (!this.data.accommodationSlabs) this.data.accommodationSlabs = [];
+    return [...this.data.accommodationSlabs];
+  }
+
+  insertAccommodationSlab(slab: AccommodationSlabRule) {
+    if (!this.data.accommodationSlabs) this.data.accommodationSlabs = [];
+    const idx = this.data.accommodationSlabs.findIndex(s => s.id === slab.id);
+    if (idx >= 0) {
+      this.data.accommodationSlabs[idx] = slab;
+    } else {
+      this.data.accommodationSlabs.push(slab);
+    }
+    this.save();
+  }
+
+  updateAccommodationSlab(id: string, updates: Partial<AccommodationSlabRule>) {
+    if (!this.data.accommodationSlabs) this.data.accommodationSlabs = [];
+    const slab = this.data.accommodationSlabs.find(s => s.id === id);
+    if (slab) {
+      Object.assign(slab, updates);
+      this.save();
+    }
+    return slab;
+  }
+
+  getSettingHistory(category?: string): SettingHistoryRecord[] {
+    if (!this.data.settingHistory) this.data.settingHistory = [];
+    const list = category
+      ? this.data.settingHistory.filter(h => h.category === category)
+      : this.data.settingHistory;
+    return [...list].reverse();
+  }
+
+  insertSettingHistory(record: SettingHistoryRecord) {
+    if (!this.data.settingHistory) this.data.settingHistory = [];
+    this.data.settingHistory.push(record);
+    this.save();
+  }
+
+  revertSetting(historyId: string, revertedBy: string, revertedByName: string): { success: boolean; revertedKey: string; revertedValue: string } {
+    if (!this.data.settingHistory) this.data.settingHistory = [];
+    const item = this.data.settingHistory.find(h => h.id === historyId);
+    if (!item) {
+      throw new Error(`Setting history record ${historyId} not found`);
+    }
+    if (!item.is_revertible) {
+      throw new Error("Financial and tax settings cannot be automatically reverted. Please update manually with 2FA authorization.");
+    }
+
+    const currentSetting = this.getSetting(item.key);
+    const currentValue = currentSetting ? currentSetting.value : "";
+
+    this.insertSetting({
+      key: item.key,
+      value: item.old_value,
+      category: item.category,
+      updated_by: revertedBy,
+      updated_by_name: revertedByName,
+      updated_at: new Date().toISOString()
+    });
+
+    this.insertSettingHistory({
+      id: "sh_" + crypto.randomUUID(),
+      key: item.key,
+      old_value: currentValue,
+      new_value: item.old_value,
+      category: item.category,
+      changed_by: revertedBy,
+      changed_by_name: revertedByName,
+      reason: `Reverted to previous state from history record ${historyId}`,
+      is_revertible: true,
+      created_at: new Date().toISOString()
+    });
+
+    return { success: true, revertedKey: item.key, revertedValue: item.old_value };
+  }
+
+  getServicesCatalogue(): ServiceExtraItemRecord[] {
+    if (!this.data.servicesCatalogue) this.data.servicesCatalogue = [];
+    return [...this.data.servicesCatalogue];
+  }
+
+  insertServiceExtraItem(item: ServiceExtraItemRecord) {
+    if (!this.data.servicesCatalogue) this.data.servicesCatalogue = [];
+    const idx = this.data.servicesCatalogue.findIndex(s => s.id === item.id);
+    if (idx >= 0) {
+      this.data.servicesCatalogue[idx] = item;
+    } else {
+      this.data.servicesCatalogue.push(item);
+    }
+    this.save();
+  }
+
+  updateServiceExtraItem(id: string, updates: Partial<ServiceExtraItemRecord>) {
+    if (!this.data.servicesCatalogue) this.data.servicesCatalogue = [];
+    const item = this.data.servicesCatalogue.find(s => s.id === id);
+    if (item) {
+      Object.assign(item, updates, { updated_at: new Date().toISOString() });
+      this.save();
+    }
+    return item;
+  }

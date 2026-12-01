@@ -173,4 +173,38 @@ describe("Stage 9: Reports, Backups, Security Hardening & VPS Verification Tests
     expect(res.headers["x-frame-options"]).toBe("DENY");
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
   });
+
+  it("8. Owner & Manager Guest Register and ID Vault Archive endpoints return historical stays, CSV export, and sandbox enforcement", async () => {
+    // 1. Get Guest Register
+    const regRes = await request(app)
+      .get("/api/v1/reports/guest-register")
+      .set("Cookie", managerCookie);
+
+    expect(regRes.status).toBe(200);
+    expect(regRes.body.success).toBe(true);
+    expect(regRes.body.register).toBeInstanceOf(Array);
+    expect(regRes.body.register.length).toBeGreaterThan(0);
+
+    const firstStay = regRes.body.register[0];
+    expect(firstStay.roomNumber).toBeDefined();
+    expect(firstStay.occupants).toBeInstanceOf(Array);
+
+    // 2. Export Police Register CSV
+    const csvRes = await request(app)
+      .get("/api/v1/reports/guest-register/export-csv")
+      .set("Cookie", managerCookie);
+
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.headers["content-type"]).toContain("text/csv");
+    expect(csvRes.text).toContain("Stay ID,Room No,Check-In Date");
+
+    // 3. Vault Image Sandbox: Path traversal attempt is rejected with 403
+    const traversalRes = await request(app)
+      .get("/api/v1/reports/vault-image")
+      .set("Cookie", managerCookie)
+      .query({ fileKey: "../../../etc/passwd" });
+
+    expect(traversalRes.status).toBe(403);
+    expect(traversalRes.body.error).toContain("Access denied");
+  });
 });

@@ -2,6 +2,23 @@ node_modules
 dist
 .env
 .env.local
+coastal_view.dev.json
 coverage
 *.log
 .DS_Store
+
+# Android & Secrets
+.android-toolchain/
+secrets/
+*.jks
+*.keystore
+google-services.json
+config.properties
+keystore.properties
+local.properties
+.gradle/
+build/
+apps/staff-android/.gradle/
+apps/staff-android/build/
+apps/staff-android/app/build/
+apps/staff-android/app/google-services.json

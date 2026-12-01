@@ -1,0 +1,5 @@
+{
+  "Path": "C:\\Hotelstaffmanagment\\apps\\api\\src\\db\\client.ts",
+  "Replacement": "      staffServiceRequests: [],\n      staffShifts: [],\n      settingHistory: [],\n      taxCategories: [],\n      accommodationSlabs: [],\n      servicesCatalogue: []\n    };",
+  "Target": "      staffServiceRequests: [],\n      staffShifts: []\n    };"
+}

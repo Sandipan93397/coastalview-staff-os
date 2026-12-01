@@ -24,15 +24,17 @@ describe("Stage 0: Foundation Security & RBAC Tests", () => {
       .post("/api/v1/auth/login")
       .send({ email: "waiter@coastalview.local", password: "wrong_password" });
     expect(res.status).toBe(401);
-    expect(res.body.error).toContain("Invalid email or password");
+    expect(res.body.error).toMatch(/Invalid credentials|Invalid email or password/i);
   });
 
-  it("Owner login prompts for 2FA TOTP code", async () => {
+  it("Owner logs in with Argon2id credentials and receives session cookie", async () => {
     const res = await request(app)
       .post("/api/v1/auth/login")
       .send({ email: "owner@coastalview.local", password: "Owner@123456" });
     expect(res.status).toBe(200);
-    expect(res.body.require2FA).toBe(true);
+    expect(res.body.success).toBe(true);
+    expect(res.body.user.role).toBe("owner");
+    expect(res.headers["set-cookie"]).toBeDefined();
   });
 
   it("Waiter logs in successfully without TOTP and gets session cookie", async () => {

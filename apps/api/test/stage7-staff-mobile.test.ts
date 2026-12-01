@@ -77,7 +77,7 @@ describe("Stage 7: Android Staff Mobile App, Offline Sync & Photo Verification T
       source: "guest_portal",
       target_type: "room",
       room_number: "102",
-      items: [{ menuItemId: "menu_chai", quantity: 2 }],
+      items: [{ menuItemId: "item_tea", quantity: 2 }],
       payment_method: "room_bill"
     });
     db.updateOrderStatus(order.id, "ready");

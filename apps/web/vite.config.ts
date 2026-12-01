@@ -1,19 +1,18 @@
+const apiTarget = process.env.VITE_API_URL || "http://localhost:4000";
+// Hostnames allowed to reach the dev/preview server through a tunnel, comma separated.
+// e.g. VITE_ALLOWED_HOSTS=dev-app.hotelcoastalview.online
+const allowedHosts = (process.env.VITE_ALLOWED_HOSTS || "").split(",").map(s => s.trim()).filter(Boolean);
+
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+const proxy = {
+  "/api": { target: apiTarget, changeOrigin: true },
+  "/health": { target: apiTarget, changeOrigin: true }
+};
+
 export default defineConfig({
   plugins: [react()],
-  server: {
-    port: 5173,
-    proxy: {
-      "/api": {
-        target: "http://localhost:4000",
-        changeOrigin: true
-      },
-      "/health": {
-        target: "http://localhost:4000",
-        changeOrigin: true
-      }
-    }
-  }
+  server: { host: "0.0.0.0", port: 5173, allowedHosts, proxy },
+  preview: { host: "0.0.0.0", port: 5173, allowedHosts, proxy }
 });

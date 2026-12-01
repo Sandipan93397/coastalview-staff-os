@@ -1,0 +1,5 @@
+{
+  "lineIdx": 656,
+  "target": "  checkout_time?: string;\n  disclaimer?: string;\n}",
+  "replacement": "  checkout_time?: string;\n  disclaimer?: string;\n  pdf_hash?: string;\n  pdf_path?: string;\n  reprint_count?: number;\n  company_name?: string | null;\n}"
+}

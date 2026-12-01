@@ -1,13 +1,25 @@
 import { app } from "./app.js";
 import { config } from "./config/env.js";
 import { seedDatabase } from "./db/seed.js";
+import { routingDispatcher } from "./modules/routing/routing.pgboss.js";
+import { recoverDispatcherOnStartup, tickDispatcher } from "./modules/routing/routing.service.js";
+import { db } from "./db/client.js";
+
+process.on("uncaughtException", (err) => {
+  console.error("Uncaught exception in server:", err);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection in server:", reason);
+});
 
 async function main() {
-  await seedDatabase();
+  await seedDatabase(undefined, { forceSeedUsers: true });
+  await recoverDispatcherOnStartup(db);
+  await routingDispatcher.start((nowMs) => tickDispatcher(db, nowMs));
 
-  app.listen(config.PORT, () => {
+  app.listen(config.PORT, "0.0.0.0", () => {
     console.log(`Coastal View OS API server running on port ${config.PORT}`);
-    console.log(`Health endpoint: http://localhost:${config.PORT}/health`);
+    console.log(`Health endpoint: http://192.168.0.100:${config.PORT}/health`);
   });
 }
 

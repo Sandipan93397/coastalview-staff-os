@@ -1,29 +1,87 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
-import { requireAuth, requirePermission } from "../../middleware/auth.js";
+import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode, MenuItemDTO, OrderDTO, CreateOrderPayload } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
+import {
+  enqueueAndDispatchJob,
+  acceptOffer,
+  finishAssignmentsBySubject,
+  cancelJobBySubject
+} from "../routing/routing.service.js";
+import { getRoutingSettings } from "../routing/routing.settings.js";
 
 export const ordersRouter = Router();
 
 // 1. Get menu items with category grouping
 ordersRouter.get("/menu", (req: Request, res: Response) => {
-  const items = db.getMenuItems();
-  const categories = db.getMenuCategories();
-  const catMap = new Map(categories.map(c => [c.id, c.name]));
+  const items = (db.getMenuItems as any)(false, false);
+  const categories = (db.getMenuCategories as any)(false);
+  const catMap = new Map<string, any>(categories.map((c: any) => [c.id, c]));
 
-  const result: MenuItemDTO[] = items.map(m => ({
-    id: m.id,
-    categoryId: m.category_id,
-    categoryName: catMap.get(m.category_id) || "Other",
-    name: m.name,
-    pricePaise: m.price_paise,
-    taxPercent: m.tax_percent,
-    isVeg: m.is_veg,
-    isSoldOut: m.is_sold_out,
-    prepTimeMinutes: m.prep_time_minutes
-  }));
+  const result: any[] = items.map((m: any) => {
+    const cat = catMap.get(m.category_id);
+    const taxRate = db.getMenuItemEffectiveTaxRate(m, m.price_paise);
+    const variants = db.getMenuVariants(m.id).map(v => ({
+      id: v.id,
+      itemId: v.item_id,
+      code: v.code,
+      name: v.name,
+      pricePaise: v.price_paise,
+      diet: v.diet,
+      isActive: v.is_active !== false,
+      sortOrder: v.sort_order ?? 1
+    }));
+    const options = db.getMenuItemOptions(m.id).map(o => ({
+      id: o.id,
+      itemId: o.item_id,
+      code: o.code,
+      name: o.name,
+      extraPricePaise: o.extra_price_paise ?? 0,
+      isActive: o.is_active !== false,
+      sortOrder: o.sort_order ?? 1
+    }));
+    const modifiers = db.getMenuModifiers(m.id).map(mod => ({
+      id: mod.id,
+      itemId: mod.item_id,
+      name: mod.name,
+      pricePaise: mod.price_paise,
+      isActive: mod.is_active !== false
+    }));
+
+    return {
+      id: m.id,
+      code: m.code || m.id,
+      categoryId: m.category_id,
+      categoryName: cat?.name || "Other",
+      name: m.name,
+      nameHi: m.name_hi,
+      diet: m.diet || (m.is_veg ? "V" : "N"),
+      isVeg: m.diet === "V" || m.is_veg,
+      pricePaise: m.price_paise,
+      taxPercent: taxRate,
+      taxCategoryId: m.tax_category_id || cat?.default_tax_category_id,
+      isSoldOut: m.is_sold_out === true,
+      prepTimeMinutes: m.prep_time_minutes ?? 10,
+      station: m.station || cat?.station || "kitchen",
+      note: m.note,
+      photoKey: m.photo_key,
+      photoUrl: m.photo_url,
+      sortOrder: m.sort_order ?? 1,
+      isActive: m.is_active !== false,
+      showInPos: m.show_in_pos !== false,
+      showInPortal: m.show_in_portal !== false,
+      byWeight: m.by_weight === true,
+      needsConfirm: m.needs_confirm === true,
+      confirmReason: m.confirm_reason,
+      variants,
+      options,
+      modifiers,
+      finalPricePaise: Math.round(m.price_paise * (1 + taxRate / 100)),
+      appliedGstPercent: taxRate
+    };
+  });
 
   res.json({ categories, items: result });
 });
@@ -48,58 +106,63 @@ ordersRouter.patch("/menu/:id/toggle-sold-out", requireAuth, requirePermission(P
     ipAddress: req.ip
   });
 
-  res.json({ success: true, isSoldOut: !item.is_sold_out });
+  res.json({ success: true, isSoldOut: item.is_sold_out });
 });
 
-// 3. Create F&B Order / KOT (Room charge or Takeaway)
-ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_CREATE), (req: Request, res: Response) => {
+// 3. Create F&B Order / KOT (Table, Room charge or Takeaway)
+ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_CREATE), async (req: Request, res: Response) => {
   const payload: CreateOrderPayload = req.body;
 
   try {
-    const { order, items } = db.createOrder(payload, req.user?.id);
+    const { order, items, kot, isAppended } = db.createOrder(payload, req.user?.id, "waiter") as any;
+    const targetLabel = order.room_number
+      ? `Room ${order.room_number}`
+      : (order.table_number ? `Table ${order.table_number}` : "Takeaway");
+    const itemsSummary = items.map((i: any) => `${i.quantity}x ${i.item_name}`).join(", ");
 
     logAudit({
       userId: req.user?.id,
-      action: "pos:order_placed",
+      action: isAppended ? "pos:order_appended" : "pos:order_placed",
       entityType: "order",
       entityId: order.id,
       afterState: {
         orderNumber: order.order_number,
+        kotNumber: kot?.kot_number,
         targetType: order.target_type,
+        target_type: order.target_type,
         roomNumber: order.room_number,
+        tableNumber: order.table_number,
         totalPaise: order.total_paise,
         paymentStatus: order.payment_status
       },
-      reason: `KOT order placed by ${req.user?.role}`,
+      reason: `Order placed by ${req.user?.role} (${req.user?.fullName})`,
       ipAddress: req.ip
     });
 
-    // Broadcast operational alarm for kitchen and waiter
+    // Staff-placed orders go DIRECTLY to the cook via smart routing
     try {
-      const alarm = db.createAlarm({
-        title: order.room_number ? `Food Order ${order.order_number} · Room ${order.room_number}` : `Takeaway ${order.order_number}`,
-        description: `${items.length} items ordered. Total ${order.total_paise} paise`,
-        category: "order",
-        urgency: "medium",
-        targetRoles: ["cook", "waiter"],
-        roomNumber: order.room_number || undefined
-      });
-      broadcastAlarmEvent({
-        type: "alarm_created",
-        alarm: {
-          id: alarm.id,
-          title: alarm.title,
-          description: alarm.description,
-          category: alarm.category,
-          urgency: alarm.urgency,
-          targetRoles: alarm.target_roles,
-          roomNumber: alarm.room_number || undefined,
-          status: alarm.status,
-          escalationLevel: alarm.escalation_level,
-          createdAt: alarm.created_at
-        },
-        message: `New order ${order.order_number}`
-      });
+      const routingSettings = getRoutingSettings(db);
+      await enqueueAndDispatchJob({
+        jobType: "kitchen_ticket",
+        targetRole: "cook",
+        subjectType: "kot",
+        subjectId: kot?.id || order.id,
+        weight: routingSettings.weights.cookTicket,
+        priority: "high",
+        metadata: {
+          title: `Food Order ${kot?.kot_number || order.order_number} · ${targetLabel}`,
+          description: `${itemsSummary} · Placed by ${req.user?.fullName || "Waiter"}`,
+          category: "order",
+          alarmType: "order_for_kitchen",
+          roomNumber: order.room_number || undefined,
+          tableNumber: order.table_number || undefined,
+          targetType: order.target_type,
+          placedBy: req.user?.id,
+          orderId: order.id,
+          kotId: kot?.id,
+          itemsSummary
+        }
+      }, db);
     } catch {
       // safe fallback
     }
@@ -110,16 +173,204 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
         id: order.id,
         orderNumber: order.order_number,
         targetType: order.target_type,
+        target_type: order.target_type,
         roomNumber: order.room_number,
+        tableNumber: order.table_number,
         totalPaise: order.total_paise,
         status: order.status,
-        paymentStatus: order.payment_status
+        paymentStatus: order.payment_status,
+        approvalStatus: order.approval_status,
+        approval_status: order.approval_status,
+        placedBy: order.placed_by,
+        placed_by: order.placed_by
       },
-      items
+      kot,
+      items,
+      isAppended: Boolean(isAppended)
     });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
+});
+
+// 3b. Waiter My Open Orders
+ordersRouter.get("/my-orders", requireAuth, requirePermission(PermissionCode.POS_ORDER_VIEW), (req: Request, res: Response) => {
+  const userId = req.user?.id;
+  const allOrders = db.getOrders();
+  const myOrders = allOrders.filter(o => o.placed_by === userId && ["placed", "preparing", "ready"].includes(o.status));
+
+  const result: OrderDTO[] = myOrders.map(o => {
+    const items = db.getOrderItems(o.id).map(oi => ({
+      menuItemId: oi.menu_item_id,
+      name: oi.item_name,
+      quantity: oi.quantity,
+      modifiers: oi.modifiers,
+      notes: oi.notes,
+      unitPricePaise: oi.unit_price_paise,
+      totalPaise: oi.total_paise
+    }));
+    return {
+      id: o.id,
+      orderNumber: o.order_number,
+      source: (o.source as any),
+      targetType: o.target_type,
+      roomNumber: o.room_number || undefined,
+      tableNumber: o.table_number || undefined,
+      status: o.status,
+      items,
+      subtotalPaise: o.subtotal_paise ?? o.total_paise,
+      taxPaise: o.tax_paise ?? 0,
+      totalPaise: o.total_paise,
+      paymentStatus: o.payment_status,
+      readyAt: o.ready_at,
+      createdAt: o.created_at
+    };
+  });
+
+  res.json({ orders: result });
+});
+
+// 3c. Orders Waiting For Pickup
+ordersRouter.get("/waiting-pickup", requireAuth, requirePermission(PermissionCode.POS_ORDER_VIEW), (_req: Request, res: Response) => {
+  const allOrders = db.getOrders();
+  const readyOrders = allOrders.filter(o => o.status === "ready");
+
+  const result: OrderDTO[] = readyOrders.map(o => {
+    const items = db.getOrderItems(o.id).map(oi => ({
+      name: oi.item_name,
+      quantity: oi.quantity,
+      unitPricePaise: oi.unit_price_paise,
+      totalPaise: oi.total_paise
+    }));
+    return {
+      id: o.id,
+      orderNumber: o.order_number,
+      source: (o.source as any),
+      targetType: o.target_type,
+      roomNumber: o.room_number || undefined,
+      tableNumber: o.table_number || undefined,
+      status: o.status,
+      placedBy: o.placed_by || undefined,
+      placedByName: o.placed_by_name || undefined,
+      readyAt: o.ready_at,
+      items,
+      subtotalPaise: o.subtotal_paise ?? o.total_paise,
+      taxPaise: o.tax_paise ?? 0,
+      totalPaise: o.total_paise,
+      paymentStatus: o.payment_status,
+      createdAt: o.created_at
+    };
+  });
+
+  res.json({ orders: result });
+});
+
+// 3d. Mark Delivered
+// Old duplicate /:id/delivered removed in favor of state machine handler below
+
+// 3e. Request Bill (Table or Takeaway)
+ordersRouter.post("/:id/request-bill", requireAuth, requirePermission(PermissionCode.POS_ORDER_VIEW), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const order = db.findOrderById(orderId);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+
+  if (order.table_number) {
+    db.updateTableStatus(order.table_number, "bill_requested", order.id);
+  }
+
+  const alarm = db.createAlarm({
+    title: `Bill Requested: ${order.table_number ? `Table ${order.table_number}` : `Takeaway ${order.order_number}`}`,
+    description: `Total: ${order.total_paise} paise. Waiter requested bill settlement.`,
+    category: "front_desk",
+    urgency: "medium",
+    targetRoles: ["reception", "manager"],
+    tableNumber: order.table_number || undefined,
+    orderId: order.id
+  });
+
+  broadcastAlarmEvent({
+    type: "alarm_created",
+    alarm: {
+      id: alarm.id,
+      title: alarm.title,
+      description: alarm.description,
+      category: alarm.category,
+      urgency: alarm.urgency,
+      targetRoles: alarm.target_roles,
+      status: alarm.status,
+      escalationLevel: alarm.escalation_level,
+      createdAt: alarm.created_at
+    },
+    message: `Bill requested for ${order.table_number ? `Table ${order.table_number}` : `Takeaway ${order.order_number}`}`
+  });
+
+  res.json({ success: true, order });
+});
+
+// 3f. Cancel Sent Item
+ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionCode.POS_ORDER_CANCEL), async (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const { orderItemId, reason, managerPin } = req.body;
+
+  if (!orderItemId || !reason) {
+    return res.status(400).json({ error: "orderItemId and reason are required." });
+  }
+
+  const order = db.findOrderById(orderId);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+
+  const item = db.getOrderItems(order.id).find(oi => oi.id === orderItemId);
+  if (!item) return res.status(404).json({ error: "Order item not found." });
+
+  // Above ₹500 (50,000 paise), requires manager approval
+  if (item.total_paise > 50000 && req.user?.role !== "manager" && req.user?.role !== "owner") {
+    if (!managerPin) {
+      return res.status(403).json({ error: "Cancelling items over ₹500 requires Manager PIN approval.", requiresManagerPin: true });
+    }
+    const managers = db.getUsers().filter(u => {
+      const r = db.findRoleById(u.role_id);
+      return (r?.name === "manager" || r?.name === "owner") && u.pin_hash;
+    });
+    let pinValid = false;
+    for (const m of managers) {
+      const { verifyPin } = await import("../../utils/password.js");
+      if (await verifyPin(managerPin, m.pin_hash!)) {
+        pinValid = true;
+        break;
+      }
+    }
+    if (!pinValid) {
+      return res.status(401).json({ error: "Invalid Manager PIN." });
+    }
+  }
+
+  item.is_cancelled = true;
+  item.cancelled_reason = reason;
+
+  // Recalculate totals
+  const activeItems = db.getOrderItems(order.id).filter(oi => !oi.is_cancelled);
+  const newSubtotal = activeItems.reduce((sum, oi) => sum + oi.total_paise, 0);
+  const newTax = activeItems.reduce((sum, oi) => {
+    const rate = oi.tax_percent ?? 5;
+    return sum + (oi.tax_paise ?? Math.round((oi.total_paise * rate) / 100));
+  }, 0);
+  order.subtotal_paise = newSubtotal;
+  order.tax_paise = newTax;
+  order.total_paise = newSubtotal + newTax;
+  order.updated_at = new Date().toISOString();
+
+  logAudit({
+    userId: req.user?.id,
+    action: "pos:item_cancelled",
+    entityType: "order_item",
+    entityId: item.id,
+    reason,
+    afterState: { itemName: item.item_name, itemTotalPaise: item.total_paise, newOrderTotal: order.total_paise },
+    ipAddress: req.ip
+  });
+
+  db.save();
+  res.json({ success: true, order, cancelledItem: item });
 });
 
 // 4. Kitchen Display System (KDS) live orders
@@ -144,8 +395,8 @@ ordersRouter.get("/kitchen-tickets", requireAuth, requirePermission(PermissionCo
       status: o.status,
       kitchenNotes: o.notes || undefined,
       items,
-      subtotalPaise: o.subtotal_paise,
-      taxPaise: o.tax_paise,
+      subtotalPaise: o.subtotal_paise ?? o.total_paise,
+      taxPaise: o.tax_paise ?? 0,
       totalPaise: o.total_paise,
       paymentStatus: o.payment_status,
       createdAt: o.created_at
@@ -194,8 +445,8 @@ ordersRouter.get("/waiter-tickets", requireAuth, requirePermission(PermissionCod
       status: o.status,
       kitchenNotes: o.notes || undefined,
       items,
-      subtotalPaise: o.subtotal_paise,
-      taxPaise: o.tax_paise,
+      subtotalPaise: o.subtotal_paise ?? o.total_paise,
+      taxPaise: o.tax_paise ?? 0,
       totalPaise: o.total_paise,
       paymentStatus: o.payment_status,
       createdAt: o.created_at
@@ -205,112 +456,588 @@ ordersRouter.get("/waiter-tickets", requireAuth, requirePermission(PermissionCod
   res.json({ orders: result });
 });
 
-// 7. Pending Room Bill Approvals (Manager / Reception)
-ordersRouter.get("/pending-approvals", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
-  const allOrders = db.getOrders();
-  const pending = allOrders.filter(o => o.status === "pending_approval");
+// Helper to format order for Staff (Owner, Manager, Reception)
+function mapOrderToStaffDTO(o: any): OrderDTO {
+  const items = db.getOrderItems(o.id).map(oi => ({
+    menuItemId: oi.menu_item_id,
+    name: oi.item_name,
+    quantity: oi.quantity,
+    modifiers: (oi as any).modifiers || [],
+    notes: (oi as any).notes || "",
+    unitPricePaise: oi.unit_price_paise,
+    totalPaise: oi.total_paise
+  }));
 
-  const result: OrderDTO[] = pending.map(o => {
-    const items = db.getOrderItems(o.id).map(oi => ({
-      name: oi.item_name,
-      quantity: oi.quantity,
-      unitPricePaise: oi.unit_price_paise,
-      totalPaise: oi.total_paise
-    }));
+  let realLeadGuestName: string | null = null;
+  let inHouseMobile: string | null = null;
+  const stay = o.stay_id
+    ? db.data.stays.find(s => s.id === o.stay_id)
+    : (o.room_number ? db.findActiveStayByRoomNumber(o.room_number) : undefined);
+  if (stay) {
+    const stayGuestsRes: any = db.getStayGuestsOrdered(stay.id);
+    const leadGuest = Array.isArray(stayGuestsRes) ? stayGuestsRes[0]?.guest : stayGuestsRes?.leadGuest;
+    if (leadGuest) {
+      realLeadGuestName = leadGuest.full_name;
+      inHouseMobile = leadGuest.mobile;
+    }
+  }
 
-    return {
-      id: o.id,
-      orderNumber: o.order_number,
-      targetType: o.target_type,
-      roomNumber: o.room_number || undefined,
-      guestName: o.guest_name || undefined,
-      status: o.status,
-      approvalStatus: o.approval_status || "pending",
-      kitchenNotes: o.notes || undefined,
-      items,
-      subtotalPaise: o.subtotal_paise,
-      taxPaise: o.tax_paise,
-      totalPaise: o.total_paise,
-      paymentStatus: o.payment_status,
-      createdAt: o.created_at
-    };
+  return {
+    id: o.id,
+    orderNumber: o.order_number,
+    source: (o.source as any),
+    type: o.type || "food",
+    targetType: o.target_type,
+    roomNumber: o.room_number || undefined,
+    guestName: o.guest_name || undefined,
+    status: o.status,
+    approvalStatus: o.approval_status || "pending",
+    holdReason: o.hold_reason || null,
+    holdUntil: o.hold_until || null,
+    cancelReason: o.cancel_reason || null,
+    cancelTellGuest: o.cancel_tell_guest || null,
+    confirmedBy: o.confirmed_by || null,
+    confirmedAt: o.confirmed_at || null,
+    assignedWaiterId: o.assigned_waiter_id || null,
+    assignedWaiterName: o.assigned_waiter_name || null,
+    waiterAssignedAt: o.waiter_assigned_at || null,
+    readyAt: o.ready_at || null,
+    pickedUpAt: o.picked_up_at || null,
+    deliveredAt: o.delivered_at || null,
+    kitchenNotes: o.notes || undefined,
+    verificationStatus: o.verification_status || "verified",
+    typedName: o.typed_name || o.guest_name || null,
+    realLeadGuestName,
+    inHouseMobile,
+    callConfirmedBy: o.call_confirmed_by || null,
+    callConfirmedAt: o.call_confirmed_at || null,
+    guestSessionId: o.guest_session_id || null,
+    trackingId: o.tracking_id || null,
+    paymentChoice: o.payment_choice || (o.payment_status === "charged_to_room" ? "room_bill" : "pay_now"),
+    highValueFlag: Boolean(o.high_value_flag),
+    fraudFlags: o.fraud_flags || [],
+    rejectionReason: o.rejection_reason || null,
+    guestRating: o.guest_rating || null,
+    guestFeedback: o.guest_feedback || null,
+    items,
+    subtotalPaise: o.subtotal_paise || o.total_paise,
+    taxPaise: o.tax_paise || 0,
+    totalPaise: o.total_paise,
+    paymentStatus: o.payment_status,
+    createdAt: o.created_at
+  };
+}
+
+// 7a. Comprehensive Guest Orders Board (Owner, Manager, Reception)
+ordersRouter.get("/guest-orders", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (_req: Request, res: Response) => {
+  db.purgeExpiredUnverifiedRequests();
+  const allOrders = db.getOrders().filter(o => !o.is_unoccupied_room_request);
+
+  // Group into 5 board columns: New, On hold, In progress, Done, Cancelled
+  const newOrders = allOrders.filter(o => o.status === "new" || o.status === "pending_approval").map(mapOrderToStaffDTO);
+  const onHoldOrders = allOrders.filter(o => o.status === "on_hold").map(mapOrderToStaffDTO);
+  const inProgressOrders = allOrders.filter(o => ["confirmed", "waiter_assigned", "preparing", "ready", "on_the_way"].includes(o.status)).map(mapOrderToStaffDTO);
+  const doneOrders = allOrders.filter(o => o.status === "delivered").map(mapOrderToStaffDTO);
+  const cancelledOrders = allOrders.filter(o => o.status === "cancelled" || o.status === "rejected").map(mapOrderToStaffDTO);
+
+  res.json({
+    new: newOrders,
+    on_hold: onHoldOrders,
+    in_progress: inProgressOrders,
+    done: doneOrders,
+    cancelled: cancelledOrders,
+    summary: {
+      newCount: newOrders.length,
+      heldCount: onHoldOrders.length,
+      totalActiveCount: newOrders.length + onHoldOrders.length
+    }
   });
-
-  res.json({ pendingOrders: result });
 });
 
-// 8. Approve Guest Room Bill Order (Manager / Reception)
-ordersRouter.patch("/:id/approve", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
-  const orderId = String(req.params.id);
-  const managerId = req.user!.id;
-  const managerName = req.user!.fullName;
+// 7. Pending Room Bill & Guest Portal Approvals (Compatibility Endpoint)
+ordersRouter.get("/pending-approvals", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+  db.purgeExpiredUnverifiedRequests();
+  const allOrders = db.getOrders();
+  const pending = allOrders.filter(o => (o.status === "pending_approval" || o.status === "new" || o.status === "on_hold") && !o.is_unoccupied_room_request);
 
-  const result = db.approveOrder(orderId, managerId, managerName);
+  res.json({ pendingOrders: pending.map(mapOrderToStaffDTO) });
+});
+
+// 7b. Record Phone Call Confirmation (Manager / Reception)
+ordersRouter.post("/:id/confirm-call", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const result = db.confirmOrderByPhone(orderId, req.user!.id, req.user!.fullName);
   if (!result.success || !result.order) {
-    return res.status(400).json({ error: result.error || "Approval failed" });
+    return res.status(400).json({ error: result.error || "Could not record call confirmation." });
+  }
+
+  logAudit({
+    userId: req.user!.id,
+    action: "order:call_confirmed",
+    entityType: "order",
+    entityId: orderId,
+    afterState: {
+      callConfirmedBy: result.order.call_confirmed_by,
+      callConfirmedAt: result.order.call_confirmed_at
+    },
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, order: mapOrderToStaffDTO(result.order) });
+});
+
+// 7c. Edit Pending Guest Order (Manager / Reception)
+ordersRouter.patch("/:id/edit", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const { items, notes } = req.body || {};
+
+  const result = db.editPendingOrder(orderId, items, notes);
+  if (!result.success || !result.order) {
+    return res.status(400).json({ error: result.error || "Failed to edit order." });
+  }
+
+  logAudit({
+    userId: req.user!.id,
+    action: "order:edited",
+    entityType: "order",
+    entityId: orderId,
+    afterState: {
+      totalPaise: result.order.total_paise,
+      highValueFlag: result.order.high_value_flag,
+      itemsCount: result.items?.length || 0
+    },
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, order: mapOrderToStaffDTO(result.order), items: result.items });
+});
+
+// 7d. Quiet Unverified Requests (Unoccupied / Nonexistent Rooms — Zero Alarms)
+ordersRouter.get("/unverified-requests", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (_req: Request, res: Response) => {
+  db.purgeExpiredUnverifiedRequests();
+  const requests = db
+    .getOrders()
+    .filter(o => o.is_unoccupied_room_request && o.status !== "cancelled")
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .map(o => ({
+      id: o.id,
+      orderNumber: o.order_number,
+      roomNumber: o.room_number || "",
+      typedName: o.typed_name || o.guest_name || "",
+      paymentChoice: o.payment_choice || "room_bill",
+      totalPaise: o.total_paise,
+      expiresAt: o.expires_at || null,
+      createdAt: o.created_at,
+      items: db.getOrderItems(o.id).map(oi => ({
+        menuItemId: oi.menu_item_id,
+        name: oi.item_name,
+        quantity: oi.quantity,
+        unitPricePaise: oi.unit_price_paise,
+        totalPaise: oi.total_paise
+      }))
+    }));
+
+  res.json({ requests });
+});
+
+ordersRouter.delete("/unverified-requests/:id", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const deleted = db.deleteUnverifiedRequest(orderId);
+  if (!deleted) {
+    return res.status(404).json({ error: "Unverified request not found." });
+  }
+
+  logAudit({
+    userId: req.user?.id,
+    action: "order:unverified_request_dismissed",
+    entityType: "order",
+    entityId: orderId,
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true });
+});
+
+// ==========================================
+// 8. STAFF ORDER ACTIONS: CONFIRM, HOLD, CANCEL
+// ==========================================
+
+// 8a. CONFIRM GUEST ORDER
+const handleConfirmOrder = async (req: Request, res: Response) => {
+  try {
+    const orderId = String(req.params.id);
+    const staffId = req.user!.id;
+    const staffName = req.user!.fullName;
+    const staffRole = req.user!.role;
+
+    const result = db.confirmGuestOrder(orderId, staffId, staffName, staffRole);
+    if (!result.success || !result.order) {
+      if (result.alreadyHandledBy) {
+        return res.status(409).json({ error: result.error, alreadyHandledBy: result.alreadyHandledBy });
+      }
+      return res.status(400).json({ error: result.error || "Confirmation failed" });
+    }
+
+    const order = result.order;
+
+    logAudit({
+      userId: staffId,
+      action: "order:confirmed",
+      entityType: "order",
+      entityId: order.id,
+      afterState: { status: "confirmed", confirmedBy: staffName },
+      ipAddress: req.ip
+    });
+
+    // Silence any active manager/reception alarm for this order
+    const activeAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === order.id);
+    for (const alarm of activeAlarms) {
+      db.claimAlarm(alarm.id, staffId, staffName);
+      broadcastAlarmEvent({
+        type: "alarm_claimed",
+        alarm: {
+          id: alarm.id,
+          title: alarm.title,
+          description: `Handled by ${staffName}`,
+          category: alarm.category,
+          urgency: alarm.urgency,
+          targetRoles: alarm.target_roles,
+          roomNumber: order.room_number || undefined,
+          status: "claimed",
+          claimedBy: staffId,
+          claimedByName: staffName,
+          claimedAt: new Date().toISOString(),
+          escalationLevel: alarm.escalation_level,
+          createdAt: alarm.created_at
+        },
+        message: `Handled by ${staffName}`
+      });
+    }
+
+    const orderItems = db.getOrderItems(order.id);
+    const itemsText = orderItems.map((i: any) => `${i.quantity}x ${i.item_name}`).join(", ");
+
+    const routingSettings = getRoutingSettings(db);
+    if (order.type === "room_items") {
+      // ROOM ITEMS: route to lowest-load available Housekeeper
+      await enqueueAndDispatchJob({
+        jobType: "housekeeping_delivery",
+        targetRole: "housekeeping",
+        subjectType: "order",
+        subjectId: order.id,
+        weight: routingSettings.weights.housekeepingDelivery,
+        priority: "high",
+        metadata: {
+          title: `ROOM ITEMS REQUEST · ROOM ${order.room_number}`,
+          description: `${itemsText} · Confirmed by ${staffName}`,
+          category: "housekeeping",
+          alarmType: "housekeeping_request",
+          roomNumber: order.room_number || undefined,
+          orderId: order.id,
+          itemsSummary: itemsText
+        }
+      }, db);
+    } else {
+      // FOOD AND DRINKS: route to lowest-load available Waiter (KOT created on accept)
+      await enqueueAndDispatchJob({
+        jobType: "guest_order_waiter",
+        targetRole: "waiter",
+        subjectType: "order",
+        subjectId: order.id,
+        weight: routingSettings.weights.waiterInKitchen,
+        priority: "high",
+        metadata: {
+          title: `FOOD ORDER · ROOM ${order.room_number}`,
+          description: `Order ${order.order_number} (${itemsText}) confirmed by ${staffName}`,
+          category: "order",
+          alarmType: "order_for_waiter",
+          roomNumber: order.room_number || undefined,
+          orderId: order.id,
+          itemsSummary: itemsText
+        }
+      }, db);
+    }
+
+    res.json({ success: true, order: mapOrderToStaffDTO(order) });
+  } catch (err: any) {
+    console.error("handleConfirmOrder error:", err);
+    res.status(500).json({ error: err.message || "Confirmation failed" });
+  }
+};
+
+ordersRouter.post("/:id/confirm", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), handleConfirmOrder);
+ordersRouter.patch("/:id/approve", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), handleConfirmOrder);
+
+// 8b. HOLD GUEST ORDER
+ordersRouter.post("/:id/hold", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const staffId = req.user!.id;
+  const staffName = req.user!.fullName;
+  const staffRole = req.user!.role;
+  const { reason, remindMinutes = 10, tellGuest } = req.body || {};
+
+  if (!reason || !String(reason).trim()) {
+    return res.status(400).json({ error: "Hold reason is required." });
+  }
+
+  const remindMs = Number(remindMinutes || 10) * 60 * 1000;
+  const holdUntil = new Date(Date.now() + remindMs).toISOString();
+
+  const result = db.holdGuestOrder(orderId, staffId, staffName, staffRole, String(reason).trim(), holdUntil, tellGuest);
+  if (!result.success || !result.order) {
+    if (result.alreadyHandledBy) {
+      return res.status(409).json({ error: result.error, alreadyHandledBy: result.alreadyHandledBy });
+    }
+    return res.status(400).json({ error: result.error || "Failed to hold order." });
   }
 
   const order = result.order;
 
   logAudit({
-    userId: managerId,
-    action: "order:approved",
+    userId: staffId,
+    action: "order:held",
     entityType: "order",
     entityId: order.id,
-    afterState: { status: "placed", approvalStatus: "approved", approvedBy: managerName },
+    afterState: { status: "on_hold", holdReason: reason, holdUntil },
     ipAddress: req.ip
   });
 
-  // Now that order is approved, trigger Kitchen Display System (KDS) alarm
-  const alarm = db.createAlarm({
-    title: `Approved Order ${order.order_number} · Room ${order.room_number}`,
-    description: `Manager approved food order for Room ${order.room_number}. Ready to cook!`,
-    category: "order",
-    urgency: "medium",
-    targetRoles: ["cook", "waiter"],
-    roomNumber: order.room_number || undefined
-  });
-
-  broadcastAlarmEvent({
-    type: "alarm_created",
-    alarm: {
-      id: alarm.id,
-      title: alarm.title,
-      description: alarm.description,
-      category: alarm.category,
-      urgency: alarm.urgency,
-      targetRoles: alarm.target_roles,
-      roomNumber: order.room_number || undefined,
-      status: alarm.status,
-      escalationLevel: alarm.escalation_level,
-      createdAt: alarm.created_at
-    },
-    message: `Order ${order.order_number} approved and dispatched to kitchen`
-  });
-
-  res.json({ success: true, order });
-});
-
-// 9. Decline Guest Room Bill Order
-ordersRouter.patch("/:id/decline", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
-  const orderId = String(req.params.id);
-  const managerId = req.user!.id;
-  const reason = req.body.reason || "Declined by management";
-
-  const result = db.declineOrder(orderId, managerId, reason);
-  if (!result.success || !result.order) {
-    return res.status(400).json({ error: result.error || "Decline failed" });
+  // Silence current alarm across all devices
+  const activeAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === order.id);
+  for (const alarm of activeAlarms) {
+    db.claimAlarm(alarm.id, staffId, staffName);
+    broadcastAlarmEvent({
+      type: "alarm_claimed",
+      alarm: {
+        id: alarm.id,
+        title: alarm.title,
+        description: `Held by ${staffName}: ${reason}`,
+        category: alarm.category,
+        urgency: alarm.urgency,
+        targetRoles: alarm.target_roles,
+        roomNumber: order.room_number || undefined,
+        status: "claimed",
+        claimedBy: staffId,
+        claimedByName: staffName,
+        claimedAt: new Date().toISOString(),
+        escalationLevel: alarm.escalation_level,
+        createdAt: alarm.created_at
+      },
+      message: `Held by ${staffName}`
+    });
   }
 
+  res.json({ success: true, order: mapOrderToStaffDTO(order) });
+});
+
+// 8c. CANCEL GUEST ORDER
+const handleCancelOrder = async (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const staffId = req.user!.id;
+  const staffName = req.user!.fullName;
+  const staffRole = req.user!.role;
+  const { reason, tellGuest } = req.body || {};
+
+  const cleanReason = String(reason || "").trim();
+  if (!cleanReason) {
+    return res.status(400).json({ error: "Cancellation reason is required." });
+  }
+
+  const result = db.cancelGuestOrder(orderId, staffId, staffName, staffRole, cleanReason, tellGuest);
+  if (!result.success || !result.order) {
+    return res.status(400).json({ error: result.error || "Failed to cancel order." });
+  }
+
+  const order = result.order;
+
   logAudit({
-    userId: managerId,
-    action: "order:declined",
+    userId: staffId,
+    action: "order:cancelled",
     entityType: "order",
     entityId: orderId,
-    afterState: { status: "cancelled", approvalStatus: "declined" },
-    reason,
+    afterState: { status: "cancelled", cancelReason: cleanReason },
+    reason: cleanReason,
     ipAddress: req.ip
   });
 
-  res.json({ success: true, order: result.order });
+  // Cancel any open routing jobs/offers for this order
+  await cancelJobBySubject("order", order.id, cleanReason, staffId, db);
+
+  // Silence all active alarms for this order
+  const activeAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === order.id);
+  for (const alarm of activeAlarms) {
+    db.claimAlarm(alarm.id, staffId, staffName);
+  }
+
+  res.json({ success: true, order: mapOrderToStaffDTO(order) });
+};
+
+ordersRouter.post("/:id/cancel", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), handleCancelOrder);
+ordersRouter.patch("/:id/decline", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), handleCancelOrder);
+
+// ==========================================
+// 9. ORDER FLOW AFTER CONFIRM: WAITER & HOUSEKEEPING HANDLERS
+// ==========================================
+
+// 9a. Waiter Accepts Order (First Waiter Wins -> Claims & Creates KOT for Cook)
+ordersRouter.post("/:id/waiter-accept", requireAuth, async (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const waiterId = req.user!.id;
+  const waiterName = req.user!.fullName;
+
+  const result = db.waiterAcceptOrder(orderId, waiterId, waiterName);
+  if (!result.success || !result.order) {
+    return res.status(409).json({
+      error: result.error || "Claim failed",
+      alreadyAcceptedBy: result.alreadyAcceptedBy
+    });
+  }
+
+  const order = result.order;
+  const kot = (result as any)?.kot!;
+
+  logAudit({
+    userId: waiterId,
+    action: "order:waiter_accepted",
+    entityType: "order",
+    entityId: orderId,
+    afterState: { assignedWaiterId: waiterId, assignedWaiterName: waiterName, status: "waiter_assigned" },
+    ipAddress: req.ip
+  });
+
+  // Accept any open smart-routing offer for this order
+  const openWaiterOffer = db.data.jobOffers?.find(
+    o => o.status === "offered" && o.user_id === waiterId && db.data.workQueue?.some(j => j.id === o.job_id && j.subject_id === order.id && j.job_type === "guest_order_waiter")
+  );
+  if (openWaiterOffer) {
+    await acceptOffer(openWaiterOffer.id, waiterId, waiterName, db);
+  }
+
+  // Claim order_for_waiter alarm
+  const waiterAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === order.id && a.alarm_type === "order_for_waiter");
+  for (const alarm of waiterAlarms) {
+    db.claimAlarm(alarm.id, waiterId, waiterName);
+    broadcastAlarmEvent({
+      type: "alarm_claimed",
+      alarm: {
+        id: alarm.id,
+        title: alarm.title,
+        description: `Accepted by ${waiterName}`,
+        category: alarm.category,
+        alarmType: alarm.alarm_type as any,
+        urgency: alarm.urgency,
+        targetRoles: alarm.target_roles,
+        roomNumber: order.room_number || undefined,
+        status: "claimed",
+        claimedBy: waiterId,
+        claimedByName: waiterName,
+        claimedAt: new Date().toISOString(),
+        escalationLevel: alarm.escalation_level,
+        createdAt: alarm.created_at
+      },
+      message: `Accepted by ${waiterName}`
+    });
+  }
+
+  // Route kitchen_ticket to lowest-load available cook
+  const orderItems = db.getOrderItems(order.id);
+  const itemsText = orderItems.map((i: any) => `${i.quantity}x ${i.item_name}`).join(", ");
+  const routingSettings = getRoutingSettings(db);
+  await enqueueAndDispatchJob({
+    jobType: "kitchen_ticket",
+    targetRole: "cook",
+    subjectType: "kot",
+    subjectId: kot.id,
+    weight: routingSettings.weights.cookTicket,
+    priority: "normal",
+    metadata: {
+      title: `NEW KITCHEN ORDER · ROOM ${order.room_number}`,
+      description: `${itemsText} · Waiter ${waiterName}`,
+      category: "order",
+      alarmType: "order_for_kitchen",
+      roomNumber: order.room_number || undefined,
+      orderId: order.id,
+      kotId: kot.id,
+      itemsSummary: itemsText
+    }
+  }, db);
+
+  res.json({ success: true, order: mapOrderToStaffDTO(order), kot });
 });
+
+// 9b. Waiter Picks Up Food (Status -> "on_the_way")
+ordersRouter.post("/:id/waiter-pickup", requireAuth, async (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const waiterId = req.user!.id;
+  const waiterName = req.user!.fullName;
+
+  const openPickupOffer = db.data.jobOffers?.find(
+    o => o.status === "offered" && o.user_id === waiterId && db.data.workQueue?.some(j => j.id === o.job_id && j.subject_id === orderId && j.job_type === "ready_for_pickup")
+  );
+  if (openPickupOffer) {
+    await acceptOffer(openPickupOffer.id, waiterId, waiterName, db);
+  }
+
+  const result = db.markOrderPickup(orderId, waiterId, waiterName);
+  if (!result.success || !result.order) {
+    return res.status(400).json({ error: result.error || "Failed to mark pickup." });
+  }
+
+  // Claim/silence ready_for_pickup alarm
+  const pickupAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === orderId && a.alarm_type === "ready_for_pickup");
+  for (const alarm of pickupAlarms) {
+    db.claimAlarm(alarm.id, waiterId, waiterName);
+  }
+
+  res.json({ success: true, order: mapOrderToStaffDTO(result.order) });
+});
+
+// 9c. Order Delivered to Room (Waiter or Housekeeper -> Posts to Folio exactly once!)
+ordersRouter.post("/:id/delivered", requireAuth, async (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const staffId = req.user!.id;
+  const staffName = req.user!.fullName;
+  const staffRole = req.user!.role;
+
+  const result = db.markOrderDeliveredAndPostFolio(orderId, staffId, staffName, staffRole);
+  if (!result.success || !result.order) {
+    return res.status(400).json({ error: result.error || "Failed to mark delivered." });
+  }
+
+  const order = result.order;
+
+  logAudit({
+    userId: staffId,
+    action: "order:delivered",
+    entityType: "order",
+    entityId: orderId,
+    afterState: { status: "delivered", deliveredAt: order.delivered_at, paymentStatus: order.payment_status },
+    ipAddress: req.ip
+  });
+
+  // Finish all active routing assignments for this order (clears waiter carrying/load & drains queue)
+  await finishAssignmentsBySubject("order", orderId, staffId, db);
+
+  // Resolve all remaining alarms for this order
+  const remainingAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === orderId);
+  for (const alarm of remainingAlarms) {
+    db.claimAlarm(alarm.id, staffId, staffName);
+  }
+
+  res.json({ success: true, order: mapOrderToStaffDTO(order) });
+});
+
+// GET /api/v1/orders/kot-history — List recent KOT tickets with status and prep timestamps
+ordersRouter.get("/kot-history", requireAuth, requireRole(["owner", "manager", "cook", "waiter", "reception"]), (req: Request, res: Response) => {
+  const limit = req.query.limit ? Math.min(100, Math.max(1, Number(req.query.limit))) : 50;
+  const kots = db.getKotHistory(limit);
+  res.json({ success: true, kots });
+});
+
+// GET /api/v1/orders/daily-sales — Today's F&B sales summary, revenue breakdown, category stats
+ordersRouter.get("/daily-sales", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+  const dateStr = typeof req.query.date === "string" ? req.query.date : undefined;
+  const summary = db.getDailySalesSummary(dateStr);
+  res.json({ success: true, summary });
+});
+

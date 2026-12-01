@@ -1,7 +1,17 @@
 import { z } from "zod";
 import dotenv from "dotenv";
+import fs from "fs";
+import path from "path";
 
-dotenv.config();
+// Load local .env first, then workspace root .env (e.g. when launched via `npm --prefix apps/api`)
+for (const candidate of [
+  path.resolve(process.cwd(), ".env"),
+  path.resolve(process.cwd(), "../../.env")
+]) {
+  if (fs.existsSync(candidate)) {
+    dotenv.config({ path: candidate });
+  }
+}
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -10,7 +20,42 @@ const EnvSchema = z.object({
   SESSION_SECRET: z.string().default("coastal-view-session-secret-at-least-32-chars-long"),
   DATABASE_URL: z.string().default("postgres://coastal_admin:coastal_secret_password@localhost:5432/coastal_view_db"),
   DATABASE_DIALECT: z.enum(["postgres", "sqlite"]).default("sqlite"),
-  SQLITE_PATH: z.string().default("./coastal_view.sqlite")
+  SQLITE_PATH: z.string().default("./coastal_view.sqlite"),
+  ENABLE_DEV_ROLE_SWITCHER: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false),
+
+  // Tunnel / reverse-proxy deployment (e.g. Cloudflare Tunnel)
+  // Data file for the JSON store. Use a separate file for the dev tunnel so test data never mixes with real data.
+  DATA_FILE: z.string().default("./coastal_view.json"),
+  // Comma-separated extra browser origins allowed by CORS (e.g. https://dev-app.hotelcoastalview.online)
+  CORS_EXTRA_ORIGINS: z.string().default(""),
+  // Number of reverse proxies in front of the API (cloudflared -> Vite proxy -> API = 2). 0 = none.
+  TRUST_PROXY_HOPS: z.coerce.number().default(0),
+  // Force the Secure flag on the session cookie (set true when served over HTTPS)
+  COOKIE_SECURE: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false),
+
+  // Outbound Email / SMTP Configuration
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().default(587),
+  SMTP_SECURE: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  MAIL_FROM_NAME: z.string().default("Hotel Coastal View Manage by Ani's"),
+  MAIL_FROM_ADDRESS: z.string().optional(),
+  MAIL_REPLY_TO: z.string().default("bookings@hotelcoastalview.online"),
+  EMAIL_DAILY_CAP: z.coerce.number().default(500),
+  EMAIL_RATE_PER_SECOND: z.coerce.number().default(2),
+  EMAIL_DRY_RUN: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false)
 });
 
-export const config = EnvSchema.parse(process.env);
+const parsed = EnvSchema.parse(process.env);
+
+// Production guard: Fail fast if production is configured with development mail catchers
+if (parsed.NODE_ENV === "production" && parsed.SMTP_HOST) {
+  const hostLower = parsed.SMTP_HOST.toLowerCase();
+  const catcherHosts = ["localhost", "127.0.0.1", "mailpit", "mailhog", "smtp4dev"];
+  if (catcherHosts.some(catcher => hostLower.includes(catcher))) {
+    throw new Error(`FATAL: Production environment cannot use local development mail catcher (${parsed.SMTP_HOST}) as SMTP_HOST`);
+  }
+}
+
+export const config = parsed;

@@ -1,0 +1,243 @@
+import { Router, Request, Response } from "express";
+import fs from "fs";
+import path from "path";
+import { db } from "../../db/client.js";
+import { requireAuth } from "../../middleware/auth.js";
+import {
+  renderInvoiceA4Html,
+  renderInvoiceA5Html,
+  renderInvoice80mmHtml,
+  generateEscPosInvoice,
+  PrintInvoiceData,
+  PrintLanguage,
+  PrintFormat
+} from "@coastal-view/shared";
+import {
+  generatePdfFromHtml,
+  storeInvoicePdfInVault
+} from "./pdf-generator.service.js";
+import { mapInvoiceRecordToPrintData } from "./invoice-mapper.js";
+
+export const printingRouter = Router();
+
+// Helper to choose HTML generator based on format
+export function getHtmlForFormat(data: PrintInvoiceData, format: PrintFormat = "a4"): string {
+  if (format === "a5") return renderInvoiceA5Html(data);
+  if (format === "80mm") return renderInvoice80mmHtml(data);
+  return renderInvoiceA4Html(data);
+}
+
+/**
+ * GET /api/v1/printing/preview/:id
+ * Generate standalone HTML and data for preview modal in web UI
+ */
+printingRouter.get("/preview/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const invoiceId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
+    const invoice = db.findInvoiceById(invoiceId);
+    if (!invoice) {
+      return res.status(404).json({ error: "Invoice not found" });
+    }
+
+    const format = (req.query.format as PrintFormat) || "a4";
+    const language = (req.query.lang as PrintLanguage) || "en";
+    const isDuplicate = req.query.duplicate === "true" || ((invoice.reprint_count || 0) > 0);
+
+    const printData = mapInvoiceRecordToPrintData(invoice, { format, language, isDuplicate });
+    const html = getHtmlForFormat(printData, format);
+
+    return res.json({
+      success: true,
+      format,
+      language,
+      html,
+      invoice: printData
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || "Failed to generate preview" });
+  }
+});
+
+/**
+ * GET /api/v1/printing/pdf/:id
+ * Generate or return binary PDF from vault, with optional DUPLICATE stamp
+ */
+printingRouter.get("/pdf/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const invoiceId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
+    const invoice = db.findInvoiceById(invoiceId);
+    if (!invoice) {
+      return res.status(404).json({ error: "Invoice not found" });
+    }
+
+    const format = (req.query.format as PrintFormat) || "a4";
+    const language = (req.query.lang as PrintLanguage) || "en";
+    const isDuplicate = req.query.duplicate === "true" || ((invoice.reprint_count || 0) > 0);
+
+    const printData = mapInvoiceRecordToPrintData(invoice, { format, language, isDuplicate });
+    const html = getHtmlForFormat(printData, format);
+
+    // Generate PDF via Playwright
+    const pdfFormat = format === "a5" ? "A5" : "A4";
+    const pdfOptions = format === "80mm"
+      ? { width: "80mm", height: "297mm" }
+      : { format: pdfFormat as "A4" | "A5" };
+
+    const pdfBuffer = await generatePdfFromHtml(html, pdfOptions);
+
+    // If first time generated and not duplicate, save in vault
+    if (!invoice.pdf_hash && !isDuplicate) {
+      const { filePath, sha256Hash } = storeInvoicePdfInVault((invoice.id || ""), pdfBuffer);
+      db.updateInvoice((invoice.id || ""), {
+        pdf_path: filePath,
+        pdf_hash: sha256Hash
+      });
+    }
+
+    // Increment reprint count if requested as duplicate
+    if (isDuplicate) {
+      db.updateInvoice((invoice.id || ""), {
+        reprint_count: (invoice.reprint_count || 0) + 1
+      });
+    }
+
+    const sanitizedInvNumber = invoice.invoice_number.replace(/[^a-zA-Z0-9-_]/g, "_");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `inline; filename="Invoice-${sanitizedInvNumber}.pdf"`);
+    res.setHeader("Content-Length", pdfBuffer.length);
+    return res.end(pdfBuffer);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || "Failed to generate PDF" });
+  }
+});
+
+/**
+ * POST /api/v1/printing/proforma/pdf
+ * Generate Proforma / Booking Quote PDF (marked NOT A TAX INVOICE, consumes ZERO invoice numbers)
+ */
+printingRouter.post("/proforma/pdf", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const {
+      guestName,
+      customerMobile,
+      checkInDate,
+      checkOutDate,
+      nights,
+      paxCount,
+      roomType,
+      declaredTariffPaise,
+      roomsCount,
+      advancePaise
+    } = req.body;
+
+    const nightsVal = Number(nights) || 1;
+    const roomsCountVal = Number(roomsCount) || 1;
+    const tariff = Number(declaredTariffPaise) || 250000;
+    const subtotalPaise = tariff * roomsCountVal * nightsVal;
+    
+    // Evaluate GST rate via accommodation slabs
+    const slabs = db.getAccommodationSlabs();
+    const activeSlabs = slabs.filter(s => !s.effective_to);
+    let gstPercent = 5;
+    for (const slab of activeSlabs) {
+      const minP = slab.from_amount_paise || 0;
+      const maxP = slab.to_amount_paise;
+      if (tariff >= minP && (maxP === null || tariff <= maxP)) {
+        gstPercent = slab.rate_percent;
+        break;
+      }
+    }
+
+    const totalTaxPaise = Math.round((subtotalPaise * gstPercent) / 100);
+    const cgstPaise = Math.round(totalTaxPaise / 2);
+    const sgstPaise = totalTaxPaise - cgstPaise;
+    const grandTotalPaise = subtotalPaise + totalTaxPaise;
+
+    const proformaData: PrintInvoiceData = {
+      documentType: "proforma",
+      documentTitle: "PROFORMA INVOICE / BOOKING QUOTE",
+      invoiceNumber: "PROFORMA-QUOTE",
+      invoiceDate: db.formatDateDMY(new Date().toISOString()),
+      hotel: {
+        name: db.getSettingValue("hotel_name", "Hotel Coastal View Manage by Ani's"),
+        address: db.getSettingValue("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455"),
+        phones: db.getSettingValue("contact_phone", "78120 27551, +91 96205 36361"),
+        email: db.getSettingValue("contact_email", "coastalviewbyanis@gmail.com"),
+        gstin: db.getSettingValue("gstin", "19BDJPD6308M1Z9"),
+        checkoutTime: db.getSettingValue("checkout_time", "9:30 A.M."),
+        brandColor: db.getSettingValue("brand_color", "#004767")
+      },
+      customer: {
+        name: guestName || "Prospective Guest",
+        mobile: customerMobile || ""
+      },
+      stay: {
+        checkInDate: checkInDate || db.formatDateDMY(new Date().toISOString()),
+        checkOutDate: checkOutDate || db.formatDateDMY(new Date(Date.now() + 86400000).toISOString()),
+        nights: nightsVal,
+        paxCount: Number(paxCount) || 2,
+        roomsCount: roomsCountVal,
+        roomsBreakdown: `${String(roomsCountVal).padStart(2, "0")} Rooms (${roomType || "Standard"})`
+      },
+      items: [
+        {
+          description: `Accommodation Charges — ${roomType || "Deluxe Rooms"}`,
+          subtitle: `${String(roomsCountVal).padStart(2, "0")} Rooms × ${nightsVal} Night(s) (${checkInDate} to ${checkOutDate})`,
+          ratePaise: tariff,
+          quantity: roomsCountVal * nightsVal,
+          amountPaise: subtotalPaise,
+          taxRatePercent: gstPercent
+        }
+      ],
+      subtotalPaise,
+      taxBreakdown: [
+        {
+          ratePercent: gstPercent,
+          cgstPercent: gstPercent / 2,
+          sgstPercent: gstPercent / 2,
+          cgstPaise,
+          sgstPaise,
+          taxableAmountPaise: subtotalPaise,
+          totalTaxPaise
+        }
+      ],
+      advancePaise: Number(advancePaise) || 0,
+      totalReceiptPaise: grandTotalPaise
+    };
+
+    const format = (req.query.format as PrintFormat) || "a4";
+    const html = getHtmlForFormat(proformaData, format);
+    const pdfBuffer = await generatePdfFromHtml(html, { format: format === "a5" ? "A5" : "A4" });
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `inline; filename="Proforma-Quote.pdf"`);
+    res.setHeader("Content-Length", pdfBuffer.length);
+    return res.end(pdfBuffer);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || "Failed to generate proforma quote" });
+  }
+});
+
+/**
+ * GET /api/v1/printing/escpos/:id
+ * Generate ESC/POS byte-array stream for direct thermal printer connection
+ */
+printingRouter.get("/escpos/:id", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const invoiceId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
+    const invoice = db.findInvoiceById(invoiceId);
+    if (!invoice) {
+      return res.status(404).json({ error: "Invoice not found" });
+    }
+
+    const printData = mapInvoiceRecordToPrintData(invoice, { format: "80mm" });
+    const escposBytes = generateEscPosInvoice(printData);
+
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="receipt-${invoice.invoice_number}.bin"`);
+    res.setHeader("Content-Length", escposBytes.length);
+    return res.end(Buffer.from(escposBytes));
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || "Failed to generate ESC/POS stream" });
+  }
+});

@@ -1,0 +1,25 @@
+  // Website Reservation Intake: Always arrives as PENDING, holds NO rooms, suggested room is advisory only
+  createWebsiteReservation(payload: {
+    externalReference: string;
+    roomTypeId: string;
+    checkInDate: string;
+    checkOutDate: string;
+    guestName: string;
+    guestPhone: string;
+    guestEmail?: string;
+    adults?: number;
+    children?: number;
+    roomsCount?: number;
+    specialRequests?: string;
+    payment?: {
+      gatewayReference: string;
+      amountPaise: number;
+      paymentMode: string;
+      verified: boolean;
+    } | null;
+  }, idempotencyKey?: string) {
+    return this.createOnlineBookingRequest({
+      ...payload,
+      source: "website"
+    }, idempotencyKey);
+  }

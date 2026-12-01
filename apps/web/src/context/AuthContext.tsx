@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useContext, useState, useEffect } from "react";
 import { AuthUser } from "@coastal-view/shared";
 
 interface AuthContextType {
@@ -6,7 +6,8 @@ interface AuthContextType {
   loading: boolean;
   login: (user: AuthUser) => void;
   logout: () => Promise<void>;
-  switchRoleDemo: (role: string) => void;
+  switchRoleDemo: (role: string) => Promise<void>;
+  ensureSession: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -14,20 +15,53 @@ const AuthContext = createContext<AuthContextType>({
   loading: false,
   login: () => {},
   logout: async () => {},
-  switchRoleDemo: () => {}
+  switchRoleDemo: async () => {},
+  ensureSession: async () => false
 });
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<AuthUser | null>({
-    id: "usr_manager",
-    email: "manager@coastalview.local",
-    fullName: "Pooja Sharma",
-    role: "manager",
-    permissions: ["*"],
-    totpEnabled: true,
-    isActive: true
-  });
-  const [loading] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // Ensure active session cookie on backend
+  const ensureSession = async (): Promise<boolean> => {
+    try {
+      const res = await fetch("/api/v1/auth/me");
+      if (res.ok) {
+        const data = await res.json();
+        setUser(data.user);
+        setLoading(false);
+        return true;
+      }
+
+      // If dev switcher is explicitly enabled in environment, fallback to demo manager
+      if ((import.meta as any).env?.VITE_ENABLE_DEV_ROLE_SWITCHER === "true") {
+        const loginRes = await fetch("/api/v1/auth/demo-switch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: "manager" })
+        });
+        if (loginRes.ok) {
+          const data = await loginRes.json();
+          setUser(data.user);
+          setLoading(false);
+          return true;
+        }
+      }
+
+      setUser(null);
+      setLoading(false);
+      return false;
+    } catch {
+      setUser(null);
+      setLoading(false);
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    ensureSession();
+  }, []);
 
   const login = (newUser: AuthUser) => {
     setUser(newUser);
@@ -42,7 +76,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
   };
 
-  const switchRoleDemo = (role: string) => {
+  const switchRoleDemo = async (role: string) => {
     const rolesMapping: Record<string, { name: string; email: string }> = {
       owner: { name: "Anirban Banerjee", email: "owner@coastalview.local" },
       manager: { name: "Pooja Sharma", email: "manager@coastalview.local" },
@@ -53,6 +87,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const details = rolesMapping[role] || { name: "Staff Member", email: `${role}@coastalview.local` };
+
+    try {
+      await fetch("/api/v1/auth/demo-switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role })
+      });
+    } catch {
+      // Ignore network errors in demo
+    }
 
     setUser({
       id: `usr_${role}`,
@@ -66,7 +110,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, switchRoleDemo }}>
+    <AuthContext.Provider value={{ user, loading, login, logout, switchRoleDemo, ensureSession }}>
       {children}
     </AuthContext.Provider>
   );

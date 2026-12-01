@@ -1,0 +1,27 @@
+export const staffRouter = Router();
+
+// Shift Management
+staffRouter.get("/shift", requireAuth, (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const shift = db.getStaffShift(userId);
+  res.json({ success: true, shift });
+});
+
+staffRouter.post("/shift/toggle", requireAuth, (req: Request, res: Response) => {
+  const userId = req.user!.id;
+  const { onDuty } = req.body || {};
+  const shift = db.toggleStaffShift(userId, onDuty);
+
+  logAudit({
+    userId,
+    action: "staff:shift_toggled",
+    entityType: "staff_shift",
+    entityId: userId,
+    afterState: { onDuty: shift.on_duty },
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, shift });
+});
+
+// 1. Get consolidated staff tasks based on role

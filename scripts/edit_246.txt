@@ -1,0 +1,148 @@
+    // Outbox Pattern: Automatic checkout thank-you + invoice email
+    let emailStatus: "queued" | "skipped" = "skipped";
+    if (customerEmail) {
+      const existingEmailJob = (this.data.emailLogs || []).find(
+        l => l.related_id === invoiceRecord.id && l.type === "checkout_invoice"
+      );
+
+      if (!existingEmailJob) {
+        emailStatus = "queued";
+        const emailLogId = "eml_" + crypto.randomUUID();
+        const masked = maskEmail(customerEmail);
+
+        const websiteUrl = getVal("website", "https://hotelcoastalview.online");
+        const reviewUrl = getVal("review_url", "https://g.page/r/coastal-view-review");
+        const formattedTotal = formatPaiseToINR(totalReceiptPaise);
+
+        const rendered = renderCheckoutEmail({
+          guest_name: customerName,
+          hotel_name: hotelName,
+          check_in: invoiceRecord.check_in_date,
+          check_out: invoiceRecord.check_out_date,
+          invoice_number: invoiceRecord.invoice_number,
+          total: formattedTotal,
+          website: websiteUrl,
+          phone: hotelPhones,
+          review_url: reviewUrl,
+          property_address: hotelAddress
+        }, "en");
+
+        const logRecord: EmailLogRecord = {
+          id: emailLogId,
+          type: "checkout_invoice",
+          related_id: invoiceRecord.id,
+          recipient: customerEmail,
+          recipient_masked: masked,
+          subject: rendered.subject,
+          status: "queued",
+          attempts: 0,
+          queued_at: today.toISOString(),
+          created_at: today.toISOString()
+        };
+
+        if (!this.data.emailLogs) this.data.emailLogs = [];
+        this.data.emailLogs.push(logRecord);
+
+        const safeInvoiceFilename = `Invoice_${invoiceRecord.invoice_number.replace(/[/\\?%*:|"<>]/g, '_')}.pdf`;
+
+        const dispatchOutboxJob = async () => {
+          try {
+            let pdfBuffer: Buffer | null = null;
+            let filePath = invoiceRecord.pdf_path;
+
+            if (filePath && fs.existsSync(filePath)) {
+              pdfBuffer = fs.readFileSync(filePath);
+            } else {
+              const printData = mapInvoiceRecordToPrintData(invoiceRecord, { format: "a4", language: "en" });
+              const html = renderInvoiceA4Html(printData);
+              pdfBuffer = await generatePdfFromHtml(html, { format: "A4" });
+              const stored = storeInvoicePdfInVault(invoiceRecord.id, pdfBuffer);
+              invoiceRecord.pdf_path = stored.filePath;
+              invoiceRecord.pdf_hash = stored.sha256Hash;
+              filePath = stored.filePath;
+            }
+
+            await emailQueueService.enqueue({
+              logId: emailLogId,
+              type: "checkout_invoice",
+              relatedId: invoiceRecord.id,
+              recipient: customerEmail,
+              subject: rendered.subject,
+              html: rendered.html,
+              text: rendered.text,
+              replyTo: getVal("contact_email", hotelEmail),
+              attachments: [
+                {
+                  filename: safeInvoiceFilename,
+                  content: pdfBuffer,
+                  contentType: "application/pdf"
+                }
+              ],
+              attempts: 0,
+              maxAttempts: 5
+            });
+          } catch (dispatchErr: any) {
+            console.error("Failed to enqueue email dispatch job:", dispatchErr);
+            this.updateEmailLog(emailLogId, {
+              status: "failed",
+              error_summary: sanitizeErrorSummary(dispatchErr)
+            });
+          }
+        };
+
+        dispatchOutboxJob().catch(e => console.error("Outbox dispatch job error:", e));
+      }
+    } else {
+      const emailLogId = "eml_" + crypto.randomUUID();
+      const logRecord: EmailLogRecord = {
+        id: emailLogId,
+        type: "checkout_invoice",
+        related_id: invoiceRecord.id,
+        recipient: "",
+        recipient_masked: "N/A",
+        subject: `Thank you for staying with us, ${customerName} – Invoice ${invoiceRecord.invoice_number}`,
+        status: "skipped",
+        attempts: 0,
+        error_summary: "No guest email on file",
+        queued_at: today.toISOString(),
+        created_at: today.toISOString()
+      };
+      if (!this.data.emailLogs) this.data.emailLogs = [];
+      this.data.emailLogs.push(logRecord);
+    }
+
+    this.save();
+
+    return {
+      id: invoiceRecord.id,
+      invoiceNumber: invoiceRecord.invoice_number,
+      invoiceDate: invoiceRecord.invoice_date,
+      customerName: invoiceRecord.customer_name,
+      customerMobile: invoiceRecord.customer_mobile,
+      customerEmail: invoiceRecord.customer_email || null,
+      emailStatus,
+      noOfPax: invoiceRecord.no_of_pax,
+      totalRooms: invoiceRecord.total_rooms,
+      gstin: invoiceRecord.customer_gstin || hotelGstin,
+      checkInDate: invoiceRecord.check_in_date,
+      checkOutDate: invoiceRecord.check_out_date,
+      nights: invoiceRecord.nights,
+      items: invoiceRecord.items,
+      subtotalPaise: invoiceRecord.subtotal_paise,
+      cgstPaise: invoiceRecord.cgst_paise,
+      sgstPaise: invoiceRecord.sgst_paise,
+      igstPaise: invoiceRecord.igst_paise,
+      advancePaise: invoiceRecord.advance_paise,
+      guestChargesPaise: invoiceRecord.guest_charges_paise,
+      cancellationChargesPaise: invoiceRecord.cancellation_charges_paise,
+      totalReceiptPaise: invoiceRecord.total_receipt_paise,
+      totalInWords: invoiceRecord.total_in_words,
+      paymentMode: invoiceRecord.payment_mode,
+      hotelName,
+      hotelAddress,
+      hotelPhones,
+      hotelEmail,
+      hotelGstin,
+      checkoutTime,
+      logoUrl: "/coastal-view-logo.jpg"
+    };

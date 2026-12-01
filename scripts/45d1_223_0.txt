@@ -1,0 +1,5 @@
+onlineBookingsRouter.get("/public/pre-arrival/:token", (req: Request, res: Response) => {
+  if (!checkRateLimit(req, res)) return;
+
+  const token = Array.isArray(req.params.token) ? req.params.token[0] : req.params.token;
+  const result = db.findPreArrivalLink(token);

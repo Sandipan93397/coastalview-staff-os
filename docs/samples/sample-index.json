@@ -1,0 +1,66 @@
+[
+  {
+    "fileName": "passport_front_good.jpg",
+    "documentType": "passport",
+    "expectedName": "DAVID MILLER",
+    "expectedDob": "11/02/1982",
+    "expectedIdNumber": "Z88991122",
+    "expectedNationality": "Indian",
+    "expectedSex": "Male",
+    "conditionNotes": "Standard lighting, high resolution"
+  },
+  {
+    "fileName": "passport_front_poor_lighting.jpg",
+    "documentType": "passport",
+    "expectedName": "DAVID MILLER",
+    "expectedDob": "11/02/1982",
+    "expectedIdNumber": "Z88991122",
+    "expectedNationality": "Indian",
+    "expectedSex": "Male",
+    "conditionNotes": "Simulated low-contrast lighting"
+  },
+  {
+    "fileName": "driving_licence_front_good.jpg",
+    "documentType": "driving_licence",
+    "expectedName": "RAHUL SEN",
+    "expectedDob": "14/05/1990",
+    "expectedIdNumber": "DL-WB-0420110001823",
+    "conditionNotes": "Standard lighting, front side"
+  },
+  {
+    "fileName": "driving_licence_back_good.jpg",
+    "documentType": "driving_licence",
+    "expectedName": "RAHUL SEN",
+    "conditionNotes": "Rotated 90 degrees back side"
+  },
+  {
+    "fileName": "voter_id_front_good.jpg",
+    "documentType": "voter_id",
+    "expectedName": "ANITA ROY",
+    "expectedDob": "22/08/1995",
+    "expectedIdNumber": "WBZ1234567",
+    "conditionNotes": "Standard lighting, front side"
+  },
+  {
+    "fileName": "pan_card_front_good.jpg",
+    "documentType": "pan",
+    "expectedName": "IMRAN KHAN",
+    "expectedDob": "03/11/1983",
+    "expectedIdNumber": "ABCDE1234F",
+    "conditionNotes": "Standard lighting, front side"
+  },
+  {
+    "fileName": "pan_card_front_glare.jpg",
+    "documentType": "pan",
+    "expectedName": "IMRAN KHAN",
+    "expectedDob": "03/11/1983",
+    "expectedIdNumber": "ABCDE1234F",
+    "conditionNotes": "High specular glare over card body"
+  },
+  {
+    "fileName": "aadhaar_card_front.jpg",
+    "documentType": "aadhaar_blocked",
+    "shouldBlockAadhaar": true,
+    "conditionNotes": "Aadhaar Card (must be blocked by policy)"
+  }
+]

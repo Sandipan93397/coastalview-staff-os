@@ -1,0 +1,18 @@
+  // Users & Sessions
+  getUsers(): UserRecord[] { return [...this.data.users]; }
+  findUserByEmail(email: string): UserRecord | undefined { return this.data.users.find(u => u.email.toLowerCase() === email.toLowerCase()); }
+  findUserByUsernameOrEmail(identifier: string): UserRecord | undefined {
+    const clean = identifier.trim().toLowerCase();
+    return this.data.users.find(u =>
+      (u.username && u.username.toLowerCase() === clean) ||
+      (u.email && u.email.toLowerCase() === clean) ||
+      (u.mobile && u.mobile === clean)
+    );
+  }
+  findUserById(id: string): UserRecord | undefined { return this.data.users.find(u => u.id === id); }
+  insertUser(user: UserRecord) {
+    if (!this.data.users.some(u => u.id === user.id || u.email === user.email || (user.username && u.username === user.username))) {
+      this.data.users.push(user);
+      this.save();
+    }
+  }

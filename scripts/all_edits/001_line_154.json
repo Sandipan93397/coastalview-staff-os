@@ -1,0 +1,5 @@
+{
+  "lineIdx": 154,
+  "target": "  OnlineBookingRequestDTO,\n  PreArrivalSubmitPayload\n} from \"@coastal-view/shared\";",
+  "replacement": "  OnlineBookingRequestDTO,\n  PreArrivalSubmitPayload,\n  GstRegistrationType,\n  PricingMode,\n  RoundingPolicy,\n  GstTaxCategory,\n  AccommodationSlabRule,\n  GstEngineConfig,\n  TaxLineInput,\n  computeGstTaxes,\n  getShortFinancialYear\n} from \"@coastal-view/shared\";"
+}

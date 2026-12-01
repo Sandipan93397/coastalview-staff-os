@@ -1,11 +1,68 @@
 // Web Audio API Synthesizer and Screen Wake Lock Manager for Coastal View OS
 
+type AutoplayListener = (blocked: boolean) => void;
+
 class WebAlarmAudioManager {
   private audioCtx: AudioContext | null = null;
   private isRinging: boolean = false;
+  private isCritical: boolean = false;
+  public currentTitle: string = "Hotel Staff Alarm";
   private intervalId: any = null;
   private wakeLockSentinel: any = null;
   private isWakeLockRequested: boolean = false;
+  private listenersAttached: boolean = false;
+  private autoplayListeners: Set<AutoplayListener> = new Set();
+  private lastAutoplayBlockedState: boolean = false;
+
+  constructor() {
+    this.setupGlobalGestureListeners();
+  }
+
+  // Proactively attach user gesture listeners so the moment staff taps or clicks anywhere,
+  // suspended AudioContext immediately un-suspends and plays continuous alarm.
+  private setupGlobalGestureListeners() {
+    if (this.listenersAttached || typeof window === "undefined") return;
+    this.listenersAttached = true;
+
+    const resumeOnGesture = () => {
+      if (this.audioCtx && this.audioCtx.state === "suspended") {
+        this.audioCtx.resume().then(() => {
+          this.checkAutoplayState();
+        }).catch(() => {});
+      }
+      if (this.isRinging && this.audioCtx && this.audioCtx.state === "running") {
+        this.checkAutoplayState();
+      }
+    };
+
+    const events = ["pointerdown", "touchstart", "touchend", "mousedown", "keydown", "click"];
+    events.forEach(evt => {
+      window.addEventListener(evt, resumeOnGesture, { passive: true });
+      document.addEventListener(evt, resumeOnGesture, { passive: true });
+    });
+  }
+
+  public subscribeAutoplayBlocked(listener: AutoplayListener): () => void {
+    this.autoplayListeners.add(listener);
+    listener(this.isAutoplayBlocked());
+    return () => {
+      this.autoplayListeners.delete(listener);
+    };
+  }
+
+  private checkAutoplayState() {
+    const blocked = this.isAutoplayBlocked();
+    if (blocked !== this.lastAutoplayBlockedState) {
+      this.lastAutoplayBlockedState = blocked;
+      this.autoplayListeners.forEach(fn => fn(blocked));
+    }
+  }
+
+  public isAutoplayBlocked(): boolean {
+    if (!this.isRinging) return false;
+    if (!this.audioCtx) return true;
+    return this.audioCtx.state === "suspended";
+  }
 
   private initAudio() {
     if (!this.audioCtx) {
@@ -15,7 +72,11 @@ class WebAlarmAudioManager {
       }
     }
     if (this.audioCtx && this.audioCtx.state === "suspended") {
-      this.audioCtx.resume().catch(() => {});
+      this.audioCtx.resume().then(() => {
+        this.checkAutoplayState();
+      }).catch(() => {
+        this.checkAutoplayState();
+      });
     }
   }
 
@@ -25,13 +86,19 @@ class WebAlarmAudioManager {
       this.initAudio();
       if (!this.audioCtx) return;
 
+      if (this.audioCtx.state === "suspended") {
+        this.audioCtx.resume().then(() => this.checkAutoplayState()).catch(() => {});
+        this.checkAutoplayState();
+        return;
+      }
+
       const osc = this.audioCtx.createOscillator();
       const gain = this.audioCtx.createGain();
 
       osc.type = "sine";
       osc.frequency.setValueAtTime(freq, this.audioCtx.currentTime);
 
-      gain.gain.setValueAtTime(0.25, this.audioCtx.currentTime);
+      gain.gain.setValueAtTime(0.35, this.audioCtx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, this.audioCtx.currentTime + durationMs / 1000);
 
       osc.connect(gain);
@@ -39,14 +106,34 @@ class WebAlarmAudioManager {
 
       osc.start();
       osc.stop(this.audioCtx.currentTime + durationMs / 1000);
+      this.checkAutoplayState();
     } catch {
       // Audio playback safe catch
     }
   }
 
   // Start continuous alarm loop
-  public startAlarm(critical: boolean = false) {
-    if (this.isRinging) return;
+  public startAlarm(critical: boolean = false, title: string = "Hotel Staff Alarm") {
+    this.isCritical = critical;
+    this.currentTitle = title;
+
+    // Trigger Android Native alarm service if inside the Android Staff App
+    if (typeof window !== "undefined") {
+      const native = (window as any).CoastalStaffNative;
+      if (native?.onAlarmStateChanged) {
+        try {
+          native.onAlarmStateChanged(true, critical, title);
+        } catch (e) {
+          console.warn("Native bridge onAlarmStateChanged failed:", e);
+        }
+      }
+    }
+
+    if (this.isRinging) {
+      // Update critical level if changed
+      return;
+    }
+
     this.isRinging = true;
     this.initAudio();
 
@@ -59,12 +146,14 @@ class WebAlarmAudioManager {
 
     this.intervalId = setInterval(() => {
       step = (step + 1) % 2;
-      const freq = critical ? (step === 0 ? 1040 : 1320) : (step === 0 ? 880 : 1000);
-      this.playPulse(freq, critical ? 150 : 200);
+      const freq = this.isCritical ? (step === 0 ? 1040 : 1320) : (step === 0 ? 880 : 1000);
+      this.playPulse(freq, this.isCritical ? 150 : 200);
       if (step === 0) {
-        this.triggerVibration(critical);
+        this.triggerVibration(this.isCritical);
       }
     }, interval);
+
+    this.checkAutoplayState();
   }
 
   private triggerVibration(critical: boolean) {
@@ -87,24 +176,82 @@ class WebAlarmAudioManager {
     }
   }
 
-  // Stop alarm loop immediately (called on silence broadcast or claim)
+  // Stop alarm loop immediately (called on silence broadcast, claim, or user mute)
   public stopAlarm() {
     this.isRinging = false;
     this.stopVibration();
+
     if (this.intervalId) {
       clearInterval(this.intervalId);
       this.intervalId = null;
     }
+
+    // Stop native Android alarm if inside Staff App
+    if (typeof window !== "undefined") {
+      const native = (window as any).CoastalStaffNative;
+      if (native?.onAlarmStateChanged) {
+        try {
+          native.onAlarmStateChanged(false, false, "");
+        } catch {}
+      }
+      if (native?.stopAlarmNow) {
+        try {
+          native.stopAlarmNow();
+        } catch {}
+      }
+    }
+
+    this.checkAutoplayState();
   }
 
   public getIsRinging(): boolean {
     return this.isRinging;
   }
 
+  public getCurrentTitle(): string {
+    return this.currentTitle;
+  }
+
+  // Audio Unlock / Pre-activation
+  public async unlockAudio(): Promise<boolean> {
+    try {
+      this.initAudio();
+      if (this.audioCtx && this.audioCtx.state === "suspended") {
+        await this.audioCtx.resume();
+      }
+      // Play brief pulse to firmly unlock browser policy
+      this.playPulse(520, 30);
+      this.checkAutoplayState();
+      return this.audioCtx?.state === "running";
+    } catch {
+      return false;
+    }
+  }
+
+  public isAudioUnlocked(): boolean {
+    return !!this.audioCtx && this.audioCtx.state === "running";
+  }
+
+  // Spoken voice announcements using Web Speech API
+  public speak(text: string) {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = 1.05;
+        utterance.pitch = 1.0;
+        utterance.volume = 1.0;
+        window.speechSynthesis.speak(utterance);
+      } catch (err) {
+        console.warn("Speech synthesis error:", err);
+      }
+    }
+  }
+
   // Screen Wake Lock API
   public async enableWakeLock(): Promise<boolean> {
     this.isWakeLockRequested = true;
-    if ("wakeLock" in navigator) {
+    if (typeof navigator !== "undefined" && "wakeLock" in navigator) {
       try {
         this.wakeLockSentinel = await (navigator as any).wakeLock.request("screen");
         this.wakeLockSentinel.addEventListener("release", () => {

@@ -1,0 +1,17 @@
+  for (const s of defaultSettings) {
+    customDb.insertSetting({
+      key: s.key,
+      value: s.value,
+      description: `Default system setting for ${s.key}`,
+      updated_at: now
+    });
+  }
+
+  // 12. Seed Tables and Staff Shifts
+  customDb.ensureTables();
+  customDb.toggleStaffShift("usr_waiter", true);
+  customDb.toggleStaffShift("usr_cook", true);
+  customDb.toggleStaffShift("usr_housekeeping", true);
+
+  console.log("Database seeded: 16 rooms, 2 floors, room types, CA tax slabs, sample stays, F&B menu, tables, shifts.");
+}

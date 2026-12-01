@@ -2,68 +2,332 @@ import React from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AlarmProvider } from "./context/AlarmContext";
+import { SearchProvider } from "./context/SearchContext";
 import { AppShell } from "./layout/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DesignPreviewPage } from "./pages/DesignPreviewPage";
 import { CheckInPage } from "./pages/CheckInPage";
 import { LoginPage } from "./pages/LoginPage";
+import { ManagerLoginPage } from "./pages/ManagerLoginPage";
+import { StaffLoginPage } from "./pages/StaffLoginPage";
+import { KitchenLoginPage } from "./pages/KitchenLoginPage";
 import { GuestPortalPage } from "./pages/GuestPortalPage";
 import { StaffMobilePage } from "./pages/StaffMobilePage";
+import { WaiterPage } from "./pages/WaiterPage";
+import { CookKDSPage } from "./pages/CookKDSPage";
+import { HousekeepingPage } from "./pages/HousekeepingPage";
 import { ReportsPage } from "./pages/ReportsPage";
+import { StaffManagementPage } from "./pages/StaffManagementPage";
+import { AccessDeniedPage } from "./pages/AccessDeniedPage";
+import { PreArrivalGuestPage } from "./pages/PreArrivalGuestPage";
+import { OnlineBookingsPage } from "./pages/OnlineBookingsPage";
+import { OnlineBookingDetailPage } from "./pages/OnlineBookingDetailPage";
+import { ReservationsPage } from "./pages/ReservationsPage";
+import { CalendarPage } from "./pages/CalendarPage";
+import { GuestOrdersPage } from "./pages/GuestOrdersPage";
+import { RestaurantPage } from "./pages/RestaurantPage";
+import WhatsAppPage from "./pages/WhatsAppPage";
+import RoomsPage from "./pages/RoomsPage";
+import FloorsPage from "./pages/FloorsPage";
+import StaffPage from "./pages/StaffPage";
+import ExpensesPage from "./pages/ExpensesPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { ScanLabPage } from "./pages/ScanLabPage";
+import { RequestExtensionPage } from "./pages/RequestExtensionPage";
+import { TeamBoardPage } from "./pages/TeamBoardPage";
+import { SettingsProvider } from "./context/SettingsContext";
+import { RoleName } from "@coastal-view/shared";
 
 const ProtectedLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, loading } = useAuth();
-  if (loading) return null;
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f3ece0] text-[#14307a] font-semibold text-sm">
+        Verifying session...
+      </div>
+    );
+  }
   if (!user) return <Navigate to="/login" replace />;
   return <AppShell>{children}</AppShell>;
+};
+
+const RoleHomeDispatcher: React.FC = () => {
+  const { user } = useAuth();
+  if (!user) return <Navigate to="/login" replace />;
+
+  switch (user.role) {
+    case "cook":
+      return <Navigate to="/kitchen-kds" replace />;
+    case "waiter":
+      return <Navigate to="/pos" replace />;
+    case "housekeeping":
+      return <Navigate to="/housekeeping" replace />;
+    case "manager":
+    case "owner":
+    case "reception":
+    default:
+      return <DashboardPage />;
+  }
+};
+
+const RequireRole: React.FC<{ allowedRoles: RoleName[]; children: React.ReactNode }> = ({ allowedRoles, children }) => {
+  const { user } = useAuth();
+  if (!user) return <Navigate to="/login" replace />;
+  if (!allowedRoles.includes(user.role as RoleName)) {
+    return <AccessDeniedPage />;
+  }
+  return <>{children}</>;
 };
 
 export const App: React.FC = () => {
   return (
     <AuthProvider>
       <AlarmProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/guest" element={<GuestPortalPage />} />
-            <Route path="/staff" element={<StaffMobilePage />} />
-            <Route
-              path="/"
-              element={
-                <ProtectedLayout>
-                  <DashboardPage />
-                </ProtectedLayout>
-              }
-            />
-            <Route
-              path="/checkin"
-              element={
-                <ProtectedLayout>
-                  <CheckInPage />
-                </ProtectedLayout>
-              }
-            />
-            <Route
-              path="/reports"
-              element={
-                <ProtectedLayout>
-                  <ReportsPage />
-                </ProtectedLayout>
-              }
-            />
-            <Route
-              path="/design-preview"
-              element={
-                <ProtectedLayout>
-                  <DesignPreviewPage />
-                </ProtectedLayout>
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </BrowserRouter>
-      </AlarmProvider>
-    </AuthProvider>
+        <SearchProvider>
+          <SettingsProvider>
+            <BrowserRouter>
+              <Routes>
+              {/* Public Portal Logins */}
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/manager" element={<ManagerLoginPage />} />
+              <Route path="/staff" element={<StaffLoginPage />} />
+              <Route path="/kitchen" element={<KitchenLoginPage />} />
+              <Route path="/order" element={<GuestPortalPage />} />
+              <Route path="/guest" element={<Navigate to="/order" replace />} />
+              <Route path="/pre-arrival/:token" element={<PreArrivalGuestPage />} />
+              <Route path="/request-extension/:token" element={<RequestExtensionPage />} />
+              <Route path="/dev/scan-lab" element={<ScanLabPage />} />
+
+              {/* Protected Role Routes */}
+              <Route
+                path="/"
+                element={
+                  <ProtectedLayout>
+                    <RoleHomeDispatcher />
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/team"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager"]}>
+                      <TeamBoardPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/checkin"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <CheckInPage stayType="overnight" />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/hourly-checkin"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <CheckInPage stayType="hourly" />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/reservations"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <ReservationsPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/calendar"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <CalendarPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/guest-orders"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <GuestOrdersPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/online-bookings"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <OnlineBookingsPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/online-bookings/review/:id"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <OnlineBookingDetailPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/reports"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager"]}>
+                      <ReportsPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/restaurant"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception", "cook", "waiter"]}>
+                      <RestaurantPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/whatsapp"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <WhatsAppPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/rooms"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <RoomsPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/floors"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <FloorsPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/staff"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager"]}>
+                      <StaffPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/expenses"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager"]}>
+                      <ExpensesPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/settings"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <SettingsPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/settings/users"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager"]}>
+                      <StaffManagementPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/kitchen-kds"
+                element={
+                  <RequireRole allowedRoles={["cook", "manager", "owner"]}>
+                    <CookKDSPage />
+                  </RequireRole>
+                }
+              />
+              <Route
+                path="/pos"
+                element={
+                  <RequireRole allowedRoles={["waiter", "manager", "owner"]}>
+                    <WaiterPage />
+                  </RequireRole>
+                }
+              />
+              <Route
+                path="/housekeeping"
+                element={
+                  <RequireRole allowedRoles={["housekeeping", "manager", "owner"]}>
+                    <HousekeepingPage />
+                  </RequireRole>
+                }
+              />
+              <Route
+                path="/staff-app"
+                element={
+                  <ProtectedLayout>
+                    <StaffMobilePage />
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/design-preview"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager"]}>
+                      <DesignPreviewPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </BrowserRouter>
+        </SettingsProvider>
+      </SearchProvider>
+    </AlarmProvider>
+  </AuthProvider>
   );
 };
+
 export default App;

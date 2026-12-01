@@ -1,0 +1,3 @@
+src/db/client.ts(43,5): error TS1005: 'from' expected.
+src/db/client.ts(54,1): error TS1128: Declaration or statement expected.
+src/db/client.ts(54,3): error TS1434: Unexpected keyword or identifier.

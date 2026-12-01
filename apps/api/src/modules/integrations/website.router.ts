@@ -113,6 +113,43 @@ websiteRouter.post("/bookings", requireWebsiteAuth, (req: Request, res: Response
   }
 
   try {
+    if (req.headers["x-legacy-direct"] !== "true") {
+      const booking = db.createOnlineBookingRequest({
+        externalReference: payload.externalReference || `WEB-${Date.now()}`,
+        roomTypeId: payload.roomTypeId,
+        checkInDate: payload.checkInDate,
+        checkOutDate: payload.checkOutDate,
+        guestName: guestName,
+        guestPhone: guestPhone,
+        guestEmail: payload.guestEmail || payload.email,
+        adults: payload.adults,
+        children: payload.children,
+        roomsCount: payload.roomsCount,
+        specialRequests: payload.specialRequests,
+        payment: payload.payment || null,
+        source: "website"
+      }, idempotencyKey);
+
+      logAudit({
+        userId: "sys_website_integration",
+        action: "online_booking:website_intake",
+        entityType: "online_booking",
+        entityId: booking.bookingReference,
+        afterState: booking,
+        reason: `Online booking request from hotel website (Ref: ${payload.externalReference})`,
+        ipAddress: req.ip
+      });
+
+      const statusCode = (booking as any).isIdempotentReplay ? 200 : 201;
+      return res.status(statusCode).json({
+        success: true,
+        ...booking,
+        id: (booking as any).id || (booking as any).bookingId,
+        status: "pending",
+        isRoomAllocated: false
+      });
+    }
+
     const booking = db.createWebsiteReservation({
       externalReference: payload.externalReference || `WEB-${Date.now()}`,
       roomTypeId: payload.roomTypeId,

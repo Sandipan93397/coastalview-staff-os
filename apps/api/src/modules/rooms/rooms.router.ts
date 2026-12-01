@@ -1,8 +1,9 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
-import { requireAuth, requirePermission } from "../../middleware/auth.js";
+import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode, RoomDTO, RoomStatusEnum } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
+import { seedDatabase } from "../../db/seed.js";
 
 export const roomsRouter = Router();
 
@@ -50,12 +51,296 @@ roomsRouter.get("/", requireAuth, requirePermission(PermissionCode.ROOMS_VIEW), 
       roomTypeName: rType?.name || "Standard Room",
       status: r.status,
       baseRatePaise: r.custom_rate_paise || rType?.base_rate_paise || 250000,
+      customRatePaise: r.custom_rate_paise ?? null,
       onlineRatePaise: rType?.base_rate_paise || 250000,
+      extraBedRatePaise: rType?.extra_bed_rate_paise || 50000,
+      maxOccupancy: rType?.max_occupancy || 3,
+      isActive: r.is_active !== false,
+      isBlocked: r.is_blocked === true || r.status === "maintenance",
+      blockReason: r.block_reason || null,
+      amenities: (r.amenities && r.amenities.length > 0) ? r.amenities : (rType?.amenities || []),
+      photos: (r.photos && r.photos.length > 0) ? r.photos : (rType?.photos || []),
       currentStay
     };
   });
 
   res.json({ rooms: result });
+});
+
+// 1b. Room Types Management: GET /api/v1/rooms/types
+roomsRouter.get("/types", requireAuth, requirePermission(PermissionCode.ROOMS_VIEW), (_req: Request, res: Response) => {
+  const roomTypes = db.getRoomTypes();
+  const rooms = db.getRooms();
+
+  const types = roomTypes.map(rt => ({
+    id: rt.id,
+    name: rt.name,
+    baseRatePaise: rt.base_rate_paise,
+    baseOccupancy: rt.base_occupancy,
+    maxOccupancy: rt.max_occupancy,
+    extraBedRatePaise: rt.extra_bed_rate_paise,
+    description: rt.description || "",
+    amenities: rt.amenities || [],
+    photos: rt.photos || [],
+    isActive: rt.is_active !== false,
+    roomCount: rooms.filter(r => r.room_type_id === rt.id && r.is_active !== false).length
+  }));
+
+  res.json({ success: true, roomTypes: types });
+});
+
+// 1c. Create Room Type: POST /api/v1/rooms/types (Owner / Manager)
+roomsRouter.post("/types", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const {
+    name,
+    baseRatePaise,
+    baseOccupancy,
+    maxOccupancy,
+    extraBedRatePaise,
+    description,
+    amenities,
+    photos
+  } = req.body;
+
+  if (!name || typeof name !== "string" || !name.trim()) {
+    return res.status(400).json({ error: "Room type name is required." });
+  }
+  const rate = Number(baseRatePaise);
+  if (!Number.isFinite(rate) || rate < 0) {
+    return res.status(400).json({ error: "baseRatePaise must be a non-negative integer." });
+  }
+  const extraBed = extraBedRatePaise !== undefined ? Number(extraBedRatePaise) : 50000;
+  if (!Number.isFinite(extraBed) || extraBed < 0) {
+    return res.status(400).json({ error: "extraBedRatePaise must be a non-negative integer." });
+  }
+
+  const created = db.createRoomType({
+    name,
+    base_rate_paise: Math.round(rate),
+    base_occupancy: baseOccupancy ? Number(baseOccupancy) : 2,
+    max_occupancy: maxOccupancy ? Number(maxOccupancy) : 3,
+    extra_bed_rate_paise: Math.round(extraBed),
+    description: description ? String(description) : "",
+    amenities: Array.isArray(amenities) ? amenities.map(String) : [],
+    photos: Array.isArray(photos) ? photos.map(String) : []
+  });
+
+  logAudit({
+    userId: req.user?.id,
+    action: "room_type:created",
+    entityType: "room_type",
+    entityId: created.id,
+    afterState: created,
+    ipAddress: req.ip
+  });
+
+  res.status(201).json({ success: true, roomType: created });
+});
+
+// 1d. Update Room Type: PATCH /api/v1/rooms/types/:id (Owner / Manager)
+roomsRouter.patch("/types/:id", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const typeId = String(req.params.id);
+  const existing = db.findRoomTypeById(typeId);
+  if (!existing) {
+    return res.status(404).json({ error: "Room type not found." });
+  }
+
+  const {
+    name,
+    baseRatePaise,
+    baseOccupancy,
+    maxOccupancy,
+    extraBedRatePaise,
+    description,
+    amenities,
+    photos,
+    isActive
+  } = req.body;
+
+  if (baseRatePaise !== undefined && (!Number.isFinite(Number(baseRatePaise)) || Number(baseRatePaise) < 0)) {
+    return res.status(400).json({ error: "baseRatePaise must be non-negative." });
+  }
+  if (extraBedRatePaise !== undefined && (!Number.isFinite(Number(extraBedRatePaise)) || Number(extraBedRatePaise) < 0)) {
+    return res.status(400).json({ error: "extraBedRatePaise must be non-negative." });
+  }
+
+  const beforeState = { ...existing };
+  const updated = db.updateRoomType(typeId, {
+    ...(name !== undefined ? { name: String(name) } : {}),
+    ...(baseRatePaise !== undefined ? { base_rate_paise: Math.round(Number(baseRatePaise)) } : {}),
+    ...(baseOccupancy !== undefined ? { base_occupancy: Number(baseOccupancy) } : {}),
+    ...(maxOccupancy !== undefined ? { max_occupancy: Number(maxOccupancy) } : {}),
+    ...(extraBedRatePaise !== undefined ? { extra_bed_rate_paise: Math.round(Number(extraBedRatePaise)) } : {}),
+    ...(description !== undefined ? { description: String(description) } : {}),
+    ...(Array.isArray(amenities) ? { amenities: amenities.map(String) } : {}),
+    ...(Array.isArray(photos) ? { photos: photos.map(String) } : {}),
+    ...(isActive !== undefined ? { is_active: Boolean(isActive) } : {})
+  });
+
+  logAudit({
+    userId: req.user?.id,
+    action: "room_type:updated",
+    entityType: "room_type",
+    entityId: typeId,
+    beforeState,
+    afterState: updated,
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, roomType: updated });
+});
+
+// 1e. Create Individual Room: POST /api/v1/rooms (Owner / Manager)
+roomsRouter.post("/", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const { roomNumber, floor, roomTypeId, customRatePaise, amenities, photos } = req.body;
+  if (!roomNumber || !String(roomNumber).trim()) {
+    return res.status(400).json({ error: "roomNumber is required." });
+  }
+  if (!roomTypeId || !db.findRoomTypeById(String(roomTypeId))) {
+    return res.status(400).json({ error: "Valid roomTypeId is required." });
+  }
+  if (customRatePaise !== undefined && customRatePaise !== null && (!Number.isFinite(Number(customRatePaise)) || Number(customRatePaise) < 0)) {
+    return res.status(400).json({ error: "customRatePaise must be non-negative." });
+  }
+
+  try {
+    const room = db.createRoom({
+      room_number: String(roomNumber),
+      floor: Number(floor) || 1,
+      room_type_id: String(roomTypeId),
+      custom_rate_paise: customRatePaise != null ? Math.round(Number(customRatePaise)) : null,
+      amenities: Array.isArray(amenities) ? amenities.map(String) : [],
+      photos: Array.isArray(photos) ? photos.map(String) : []
+    });
+
+    logAudit({
+      userId: req.user?.id,
+      action: "room:created",
+      entityType: "room",
+      entityId: room.id,
+      afterState: room,
+      ipAddress: req.ip
+    });
+
+    res.status(201).json({ success: true, room });
+  } catch (err: any) {
+    res.status(409).json({ error: err.message });
+  }
+});
+
+// 1f. Update / Rename Room: PATCH /api/v1/rooms/:id (Owner / Manager)
+roomsRouter.patch("/:id", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const roomId = String(req.params.id);
+  const existing = db.findRoomById(roomId);
+  if (!existing) {
+    return res.status(404).json({ error: "Room not found." });
+  }
+
+  const { roomNumber, floor, roomTypeId, customRatePaise, amenities, photos } = req.body;
+  if (roomTypeId !== undefined && !db.findRoomTypeById(String(roomTypeId))) {
+    return res.status(400).json({ error: "Valid roomTypeId is required." });
+  }
+  if (customRatePaise !== undefined && customRatePaise !== null && (!Number.isFinite(Number(customRatePaise)) || Number(customRatePaise) < 0)) {
+    return res.status(400).json({ error: "customRatePaise must be non-negative." });
+  }
+
+  try {
+    const beforeState = { ...existing };
+    const updated = db.updateRoomDetails(roomId, {
+      ...(roomNumber !== undefined ? { room_number: String(roomNumber) } : {}),
+      ...(floor !== undefined ? { floor: Number(floor) } : {}),
+      ...(roomTypeId !== undefined ? { room_type_id: String(roomTypeId) } : {}),
+      ...(customRatePaise !== undefined ? { custom_rate_paise: customRatePaise === null ? null : Math.round(Number(customRatePaise)) } : {}),
+      ...(Array.isArray(amenities) ? { amenities: amenities.map(String) } : {}),
+      ...(Array.isArray(photos) ? { photos: photos.map(String) } : {})
+    });
+
+    logAudit({
+      userId: req.user?.id,
+      action: "room:updated",
+      entityType: "room",
+      entityId: roomId,
+      beforeState,
+      afterState: updated,
+      ipAddress: req.ip
+    });
+
+    res.json({ success: true, room: updated });
+  } catch (err: any) {
+    res.status(409).json({ error: err.message });
+  }
+});
+
+// 1g. Block Room for Maintenance: POST /api/v1/rooms/:id/block
+roomsRouter.post("/:id/block", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+  const roomId = String(req.params.id);
+  const reason = String(req.body?.reason || "").trim();
+  if (!reason) {
+    return res.status(400).json({ error: "Maintenance block reason is required." });
+  }
+
+  try {
+    const room = db.blockRoom(roomId, reason, req.user?.id);
+    logAudit({
+      userId: req.user?.id,
+      action: "room:blocked",
+      entityType: "room",
+      entityId: roomId,
+      afterState: { status: room.status, isBlocked: true, reason },
+      reason,
+      ipAddress: req.ip
+    });
+    res.json({ success: true, room });
+  } catch (err: any) {
+    const code = err.message === "Room not found." ? 404 : 400;
+    res.status(code).json({ error: err.message });
+  }
+});
+
+// 1h. Unblock Maintenance Room: POST /api/v1/rooms/:id/unblock
+roomsRouter.post("/:id/unblock", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+  const roomId = String(req.params.id);
+  const targetStatus = req.body?.targetStatus === "dirty" ? "dirty" : "available";
+
+  try {
+    const room = db.unblockRoom(roomId, targetStatus, req.user?.id);
+    logAudit({
+      userId: req.user?.id,
+      action: "room:unblocked",
+      entityType: "room",
+      entityId: roomId,
+      afterState: { status: room.status, isBlocked: false },
+      ipAddress: req.ip
+    });
+    res.json({ success: true, room });
+  } catch (err: any) {
+    const code = err.message === "Room not found." ? 404 : 400;
+    res.status(code).json({ error: err.message });
+  }
+});
+
+// 1i. Deactivate / Reactivate Room: POST /api/v1/rooms/:id/deactivate
+roomsRouter.post("/:id/deactivate", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const roomId = String(req.params.id);
+  const isActive = req.body?.isActive !== undefined ? Boolean(req.body.isActive) : false;
+  const reason = String(req.body?.reason || (isActive ? "Room reactivated" : "Room deactivated")).trim();
+
+  try {
+    const room = db.setRoomActive(roomId, isActive);
+    logAudit({
+      userId: req.user?.id,
+      action: isActive ? "room:reactivated" : "room:deactivated",
+      entityType: "room",
+      entityId: roomId,
+      afterState: { isActive: room.is_active },
+      reason,
+      ipAddress: req.ip
+    });
+    res.json({ success: true, room });
+  } catch (err: any) {
+    const code = err.message === "Room not found." ? 404 : 400;
+    res.status(code).json({ error: err.message });
+  }
 });
 
 // 2. Dashboard summary metrics (occupancy, pending check-ins, departures, revenue)
@@ -157,4 +442,39 @@ roomsRouter.patch("/room-types/:id/price", requireAuth, (req: Request, res: Resp
   }
 
   res.json({ success: true, message: `Online booking rate updated to ₹${targetPaise / 100}` });
+});
+
+// 6. Seed/Reset Property Rooms (Manager action)
+roomsRouter.post("/seed", requireAuth, async (req: Request, res: Response) => {
+  if (req.user?.role !== "manager" && req.user?.role !== "owner") {
+    return res.status(403).json({ error: "Only managers and owners can seed rooms inventory." });
+  }
+
+  // Reset rooms to default inventory status for available rooms
+  const defaultAvailable = ["103", "104", "106", "107", "201", "202", "203", "205", "206", "207", "208", "209"];
+  for (const num of defaultAvailable) {
+    const r = db.findRoomByNumber(num);
+    if (r) {
+      r.status = "available";
+    }
+  }
+  const availRoomIds = new Set(defaultAvailable.map(num => db.findRoomByNumber(num)?.id).filter(Boolean));
+  if ((db as any).data?.reservationRooms) {
+    (db as any).data.reservationRooms = (db as any).data.reservationRooms.filter((rr: any) => !availRoomIds.has(rr.room_id));
+  }
+  if ((db as any).data?.stays) {
+    (db as any).data.stays = (db as any).data.stays.filter((s: any) => !availRoomIds.has(s.room_id));
+  }
+  db.save();
+
+  await seedDatabase(db, { forceSeedUsers: true });
+  const rooms = db.getRooms();
+  logAudit({
+    userId: req.user?.id,
+    action: "room:seed",
+    entityType: "room",
+    reason: "Seeded property rooms inventory",
+    ipAddress: req.ip
+  });
+  res.json({ success: true, message: `Successfully seeded ${rooms.length} property rooms across 2 floors.`, count: rooms.length });
 });

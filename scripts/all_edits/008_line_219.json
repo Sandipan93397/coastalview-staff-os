@@ -1,0 +1,5 @@
+{
+  "lineIdx": 219,
+  "target": "export interface SystemSettingRecord {\n  key: string;\n  value: string;\n  description?: string | null;\n  updated_by?: string | null;\n  updated_at: string;\n}",
+  "replacement": "export interface SystemSettingRecord {\n  key: string;\n  value: string;\n  category?: string;\n  description?: string | null;\n  updated_by?: string | null;\n  updated_by_name?: string | null;\n  updated_at: string;\n}"
+}
