@@ -55,6 +55,22 @@ export function getActiveDeviceKeysForUser(userId: string): Set<string> {
 export function initFirebaseAdmin(): boolean {
   if (firebaseInitialized) return true;
 
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON && process.env.FIREBASE_SERVICE_ACCOUNT_JSON.trim() !== "") {
+    try {
+      const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON.trim();
+      const decoded = rawJson.startsWith("{") ? rawJson : Buffer.from(rawJson, "base64").toString("utf8");
+      const serviceAccount = JSON.parse(decoded);
+      if (!getApps().length) {
+        initializeApp({ credential: cert(serviceAccount) });
+      }
+      firebaseInitialized = true;
+      console.log("[Push] Firebase Admin successfully initialized using FIREBASE_SERVICE_ACCOUNT_JSON.");
+      return true;
+    } catch (err) {
+      console.error("[Push] Error initializing Firebase Admin from FIREBASE_SERVICE_ACCOUNT_JSON:", err);
+    }
+  }
+
   const keyCandidates = [
     path.resolve(process.cwd(), "secrets/firebase-service-account.json"),
     path.resolve(process.cwd(), "../../secrets/firebase-service-account.json"),

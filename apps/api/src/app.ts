@@ -39,6 +39,7 @@ import { routingRouter } from "./modules/routing/routing.router.js";
 import { expensesRouter } from "./modules/expenses/expenses.router.js";
 import { db } from "./db/client.js";
 import { checkPostgresHealth } from "./db/pg-health.js";
+import { requireAuth } from "./middleware/auth.js";
 
 export const app = express();
 
@@ -223,8 +224,8 @@ app.get("/ready", async (req, res) => {
   });
 });
 
-// Direct APK download with correct Android package MIME type
-app.get("/download/staff.apk", (req, res) => {
+// Direct APK download with correct Android package MIME type (login-protected)
+app.get("/download/staff.apk", requireAuth, (req, res) => {
   const candidates = [
     path.resolve(process.cwd(), "apps/staff-android/app/build/outputs/apk/release/app-release.apk"),
     path.resolve(process.cwd(), "../staff-android/app/build/outputs/apk/release/app-release.apk"),
