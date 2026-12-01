@@ -2,6 +2,7 @@ node_modules
 dist
 .env
 .env.local
+.env.windows.local
 coastal_view.dev.json
 apps/api/coastal_view.dev.json
 db/seeds/staff.local.json

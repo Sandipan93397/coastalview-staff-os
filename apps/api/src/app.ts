@@ -297,6 +297,21 @@ app.use("/api/v1/floors", floorsRouter);
 app.use("/api/v1/expenses", expensesRouter);
 app.use("/api/v1/routing", routingRouter);
 
+// Optional single-server static frontend serving (used for Windows Reception PC + Cloudflare Tunnel)
+if (process.env.SERVE_WEB_DIST === "true") {
+  const webDistDir = path.resolve(process.cwd(), "apps/web/dist");
+  const webIndexHtml = path.join(webDistDir, "index.html");
+  if (fs.existsSync(webIndexHtml)) {
+    app.use(express.static(webDistDir, { index: false }));
+    app.get("*", (req, res, next) => {
+      if (req.path.startsWith("/api") || req.path === "/health" || req.path === "/ready" || req.path.startsWith("/download")) {
+        return next();
+      }
+      return res.sendFile(webIndexHtml);
+    });
+  }
+}
+
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error("Unhandled error:", err);
   res.status(500).json({ error: "Internal server error" });
