@@ -297,14 +297,32 @@ app.use("/api/v1/floors", floorsRouter);
 app.use("/api/v1/expenses", expensesRouter);
 app.use("/api/v1/routing", routingRouter);
 
-// Optional single-server static frontend serving (used for Windows Reception PC + Cloudflare Tunnel)
-if (process.env.SERVE_WEB_DIST === "true") {
-  const webDistDir = path.resolve(process.cwd(), "apps/web/dist");
-  const webIndexHtml = path.join(webDistDir, "index.html");
-  if (fs.existsSync(webIndexHtml)) {
-    app.use(express.static(webDistDir, { index: false }));
+// Single-server static frontend serving (used on Hostinger Node.js & Windows Cloudflare Tunnel).
+// Disable explicitly with SERVE_WEB_DIST=false if Nginx serves static assets separately.
+if (config.NODE_ENV !== "test" && process.env.SERVE_WEB_DIST !== "false") {
+  const entryDir = process.argv[1] ? path.dirname(path.resolve(process.argv[1])) : process.cwd();
+  const webDistCandidates = [
+    path.resolve(process.cwd(), "apps/web/dist"),
+    path.resolve(entryDir, "../../web/dist"),
+    path.resolve(process.cwd(), "../web/dist")
+  ];
+  const webDistDir = webDistCandidates.find(dir => fs.existsSync(path.join(dir, "index.html")));
+  if (webDistDir) {
+    const webIndexHtml = path.join(webDistDir, "index.html");
+    app.use((req, res, next) => {
+      if (config.API_HOST && (req.hostname || "").toLowerCase() === config.API_HOST.toLowerCase()) {
+        return next();
+      }
+      return express.static(webDistDir, { index: false })(req, res, next);
+    });
     app.get("*", (req, res, next) => {
-      if (req.path.startsWith("/api") || req.path === "/health" || req.path === "/ready" || req.path.startsWith("/download")) {
+      if (
+        (config.API_HOST && (req.hostname || "").toLowerCase() === config.API_HOST.toLowerCase()) ||
+        req.path.startsWith("/api") ||
+        req.path === "/health" ||
+        req.path === "/ready" ||
+        req.path.startsWith("/download")
+      ) {
         return next();
       }
       return res.sendFile(webIndexHtml);
