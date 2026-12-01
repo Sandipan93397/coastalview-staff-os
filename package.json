@@ -9,6 +9,7 @@
   ],
   "main": "apps/api/dist/server.js",
   "scripts": {
+    "prebuild": "node scripts/ensure-build-tools.mjs",
     "build": "npm run build --workspaces",
     "build:prod": "node scripts/build-prod.mjs",
     "start": "node apps/api/dist/server.js",
@@ -24,9 +25,11 @@
     "db:backup": "node scripts/backup.js",
     "db:restore": "node scripts/restore.js"
   },
+  "dependencies": {
+    "typescript": "^5.7.3"
+  },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
-    "playwright": "^1.65.1",
-    "typescript": "^5.7.3"
+    "playwright": "^1.65.1"
   }
 }

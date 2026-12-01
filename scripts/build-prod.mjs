@@ -18,14 +18,7 @@ console.log(`[build:prod] Building Coastal View OS version ${buildVersion}...`);
 
 // PaaS builders (e.g. Hostinger) often set NODE_ENV=production during `npm install`,
 // which skips devDependencies (typescript, vite, @types/*). Ensure build tools exist before compiling.
-const tscBin = path.join(root, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
-if (!fs.existsSync(tscBin)) {
-  console.log("[build:prod] Build toolchain missing (devDependencies skipped); installing with --include=dev...");
-  execSync("npm install --include=dev --no-audit --no-fund", {
-    stdio: "inherit",
-    env: { ...process.env, NODE_ENV: "development" }
-  });
-}
+execSync("node scripts/ensure-build-tools.mjs", { stdio: "inherit" });
 
 execSync("npm run build --workspaces", {
   stdio: "inherit",
