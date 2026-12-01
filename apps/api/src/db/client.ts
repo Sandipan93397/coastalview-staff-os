@@ -9153,4 +9153,4 @@ export class MemoryDbClient {
 }
 
 export type LocalJsonDb = MemoryDbClient;
-export const db = new MemoryDbClient(config.NODE_ENV === "test" ? ":memory:" : config.DATA_FILE);
+export const db = new MemoryDbClient((config.NODE_ENV === "test" || config.NODE_ENV === "production") ? ":memory:" : config.DATA_FILE);
