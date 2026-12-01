@@ -19,8 +19,13 @@ interface UserItem {
   mobile: string | null;
   fullName: string;
   role: string;
+  leadCook?: boolean;
   isActive: boolean;
   mustChangePassword: boolean;
+  tempPasswordExpiresAt?: string | null;
+  totpEnabled?: boolean;
+  require2faSetup?: boolean;
+  isDemo?: boolean;
   hasPin: boolean;
   activeSessionsCount: number;
   lastLoginAt: string | null;
@@ -65,6 +70,7 @@ export const StaffManagementPage: React.FC = () => {
   // Modals
   const [createUserOpen, setCreateUserOpen] = useState(false);
   const [resetPassUser, setResetPassUser] = useState<UserItem | null>(null);
+  const [editProfileUser, setEditProfileUser] = useState<UserItem | null>(null);
   const [setPinUser, setSetPinUser] = useState<UserItem | null>(null);
   const [registerDeviceOpen, setRegisterDeviceOpen] = useState(false);
   const [newDeviceKey, setNewDeviceKey] = useState<string | null>(null);
@@ -74,13 +80,22 @@ export const StaffManagementPage: React.FC = () => {
   const [newEmail, setNewEmail] = useState("");
   const [newMobile, setNewMobile] = useState("");
   const [newFullName, setNewFullName] = useState("");
-  const [newRole, setNewRole] = useState("reception");
+  const [newRole, setNewRole] = useState("waiter");
+  const [newLeadCook, setNewLeadCook] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [newPin, setNewPin] = useState("");
   const [forcePasswordChange, setForcePasswordChange] = useState(true);
+  const [createdTempPassword, setCreatedTempPassword] = useState<{ username: string; password: string } | null>(null);
+
+  // Edit profile form state
+  const [editFullName, setEditFullName] = useState("");
+  const [editMobile, setEditMobile] = useState("");
+  const [editLeadCook, setEditLeadCook] = useState(false);
 
   // Reset Password form state
-  const [resetPasswordVal, setResetPasswordVal] = useState("");
+  const [generatedResetPass, setGeneratedResetPass] = useState<string | null>(null);
+  const [generatedResetExpiry, setGeneratedResetExpiry] = useState<string | null>(null);
+  const [resetLoading, setResetLoading] = useState(false);
 
   // Set PIN form state
   const [pinVal, setPinVal] = useState("");
@@ -133,11 +148,12 @@ export const StaffManagementPage: React.FC = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           username: newUsername,
-          email: newEmail,
-          mobile: newMobile,
+          email: newEmail || undefined,
+          mobile: newMobile || undefined,
           fullName: newFullName,
           role: newRole,
-          password: newPassword,
+          leadCook: newRole === "cook" ? newLeadCook : false,
+          password: newPassword || undefined,
           pin: newPin || undefined,
           forcePasswordChange
         })
@@ -149,17 +165,48 @@ export const StaffManagementPage: React.FC = () => {
         return;
       }
 
+      if (data.temporaryPassword) {
+        setCreatedTempPassword({ username: data.user.username, password: data.temporaryPassword });
+      }
       setCreateUserOpen(false);
       setNewUsername("");
       setNewEmail("");
       setNewMobile("");
       setNewFullName("");
+      setNewLeadCook(false);
       setNewPassword("");
       setNewPin("");
       showFeedback(`Staff account created for ${data.user.fullName}!`);
       loadData();
     } catch {
       setErrorMsg("Network error creating user.");
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editProfileUser) return;
+    setErrorMsg("");
+    try {
+      const res = await fetch(`/api/v1/users/${editProfileUser.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullName: editFullName,
+          mobile: editMobile,
+          ...(editProfileUser.role === "cook" ? { leadCook: editLeadCook } : {})
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || "Failed to update staff details");
+        return;
+      }
+      setEditProfileUser(null);
+      showFeedback(`Updated profile for ${data.user.fullName}.`);
+      loadData();
+    } catch {
+      setErrorMsg("Network error updating staff details.");
     }
   };
 
@@ -185,24 +232,28 @@ export const StaffManagementPage: React.FC = () => {
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resetPassUser) return;
+    setErrorMsg("");
+    setResetLoading(true);
 
     try {
       const res = await fetch(`/api/v1/users/${resetPassUser.id}/reset-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ newPassword: resetPasswordVal })
+        body: JSON.stringify({})
       });
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || "Failed to reset password");
         return;
       }
-      setResetPassUser(null);
-      setResetPasswordVal("");
-      showFeedback("Password reset successfully! Active sessions terminated.");
+      setGeneratedResetPass(data.temporaryPassword || null);
+      setGeneratedResetExpiry(data.tempPasswordExpiresAt || null);
+      showFeedback("Temporary password generated. Active sessions terminated.");
       loadData();
     } catch {
       setErrorMsg("Network error resetting password.");
+    } finally {
+      setResetLoading(false);
     }
   };
 
@@ -308,6 +359,27 @@ export const StaffManagementPage: React.FC = () => {
       </div>
 
       {/* Messages */}
+      {createdTempPassword && (
+        <div className="bg-amber-50 border border-amber-300 text-amber-950 p-3 rounded-lg text-xs space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="font-bold">One-Time Temporary Password for @{createdTempPassword.username} (valid 48h):</span>
+            <button type="button" onClick={() => setCreatedTempPassword(null)} className="text-[11px] underline cursor-pointer">
+              Dismiss
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <code className="bg-white px-2.5 py-1 rounded border border-amber-300 font-mono text-sm font-bold">{createdTempPassword.password}</code>
+            <Button
+              variant="muted"
+              size="sm"
+              type="button"
+              onClick={() => navigator.clipboard?.writeText(createdTempPassword.password)}
+            >
+              Copy
+            </Button>
+          </div>
+        </div>
+      )}
       {feedbackMsg && (
         <div className="bg-emerald-50 text-emerald-700 p-3 rounded-lg border border-emerald-200 text-xs font-semibold flex items-center gap-2">
           <CheckCircle2 size={16} />
@@ -367,17 +439,38 @@ export const StaffManagementPage: React.FC = () => {
                 {usersList.map((u) => (
                   <tr key={u.id} className="hover:bg-[#f3ece0]/30 transition-colors">
                     <td className="p-3">
-                      <div className="font-bold text-[#14307a]">{u.fullName}</div>
+                      <div className="font-bold text-[#14307a] flex items-center gap-1.5 flex-wrap">
+                        <span>{u.fullName}</span>
+                        {u.leadCook && (
+                          <span className="bg-orange-100 text-orange-800 px-1.5 py-0.5 rounded text-[9px] font-bold">
+                            Lead Cook
+                          </span>
+                        )}
+                        {u.isDemo && (
+                          <span className="bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded text-[9px] font-bold">
+                            Demo
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[10px] text-[#6b7468]">{u.email}</div>
                     </td>
                     <td className="p-3 font-mono">
                       <div>{u.username}</div>
-                      {u.mobile && <div className="text-[10px] text-[#6b7468]">{u.mobile}</div>}
+                      {u.mobile ? (
+                        <div className="text-[10px] text-[#6b7468]">{u.mobile}</div>
+                      ) : (
+                        <div className="text-[10px] text-amber-700">No mobile set</div>
+                      )}
                     </td>
                     <td className="p-3">
                       <span className="capitalize font-semibold bg-[#14307a]/10 text-[#14307a] px-2 py-0.5 rounded-full text-[10px]">
                         {u.role}
                       </span>
+                      {(u.role === "owner" || u.role === "manager") && (
+                        <span className={`block mt-1 text-[9px] font-semibold ${u.totpEnabled ? "text-emerald-700" : "text-amber-700"}`}>
+                          {u.totpEnabled ? "2FA Enrolled" : "2FA Pending"}
+                        </span>
+                      )}
                     </td>
                     <td className="p-3">
                       {u.isActive ? (
@@ -404,6 +497,21 @@ export const StaffManagementPage: React.FC = () => {
                       {u.lastLoginAt ? new Date(u.lastLoginAt).toLocaleString("en-IN") : "Never"}
                     </td>
                     <td className="p-3 text-right space-x-1 whitespace-nowrap">
+                      {(user?.role === "owner" || u.role !== "owner") && (
+                        <Button
+                          variant="muted"
+                          size="sm"
+                          onClick={() => {
+                            setEditProfileUser(u);
+                            setEditFullName(u.fullName);
+                            setEditMobile(u.mobile || "");
+                            setEditLeadCook(Boolean(u.leadCook));
+                          }}
+                          title="Edit mobile number or profile details"
+                        >
+                          Edit
+                        </Button>
+                      )}
                       {["waiter", "cook", "housekeeping"].includes(u.role) && (
                         <Button
                           variant="muted"
@@ -414,15 +522,21 @@ export const StaffManagementPage: React.FC = () => {
                           PIN
                         </Button>
                       )}
-                      <Button
-                        variant="muted"
-                        size="sm"
-                        onClick={() => { setResetPassUser(u); setResetPasswordVal(""); }}
-                        title="Reset staff password"
-                      >
-                        Reset Pass
-                      </Button>
-                      {u.id !== user?.id && (
+                      {u.role !== "owner" && (user?.role === "owner" || ["cook", "waiter", "housekeeping"].includes(u.role)) && (
+                        <Button
+                          variant="muted"
+                          size="sm"
+                          onClick={() => {
+                            setResetPassUser(u);
+                            setGeneratedResetPass(null);
+                            setGeneratedResetExpiry(null);
+                          }}
+                          title="Generate random 48h temporary password"
+                        >
+                          Reset Pass
+                        </Button>
+                      )}
+                      {u.id !== user?.id && (user?.role === "owner" || u.role !== "owner") && (
                         <Button
                           variant={u.isActive ? "destructive" : "navy"}
                           size="sm"
@@ -632,18 +746,17 @@ export const StaffManagementPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Email Address</label>
+              <label className="block font-semibold mb-1">Email Address (optional)</label>
               <input
                 type="email"
-                required
-                placeholder="e.g. rahul@coastalview.local"
+                placeholder="Defaults to username@coastalview.local"
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
                 className="w-full px-3 py-2 border border-[#e1d8c6] rounded-lg focus:outline-hidden"
               />
             </div>
             <div>
-              <label className="block font-semibold mb-1">Mobile Number</label>
+              <label className="block font-semibold mb-1">Mobile Number (optional)</label>
               <input
                 type="tel"
                 placeholder="e.g. 9830012345"
@@ -659,7 +772,6 @@ export const StaffManagementPage: React.FC = () => {
                 onChange={(e) => setNewRole(e.target.value)}
                 className="w-full px-3 py-2 border border-[#e1d8c6] rounded-lg focus:outline-hidden bg-white"
               >
-                <option value="reception">Reception (Front Desk)</option>
                 <option value="waiter">Waiter (POS & Orders)</option>
                 <option value="cook">Cook (Kitchen KDS)</option>
                 <option value="housekeeping">Housekeeping</option>
@@ -667,17 +779,27 @@ export const StaffManagementPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block font-semibold mb-1">Temporary Password</label>
+              <label className="block font-semibold mb-1">Temporary Password (leave blank to auto-generate)</label>
               <input
                 type="password"
-                required
-                placeholder="Min 10 chars, mixed case, numbers"
+                placeholder="Blank = random 16-char password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 className="w-full px-3 py-2 border border-[#e1d8c6] rounded-lg focus:outline-hidden"
               />
             </div>
           </div>
+
+          {newRole === "cook" && (
+            <label className="flex items-center gap-2 font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newLeadCook}
+                onChange={(e) => setNewLeadCook(e.target.checked)}
+              />
+              <span>Main / Lead Cook (equal-load tie-breaker, Sold Out toggle, ticket take-over)</span>
+            </label>
+          )}
 
           {["waiter", "cook", "housekeeping"].includes(newRole) && (
             <div>
@@ -716,35 +838,117 @@ export const StaffManagementPage: React.FC = () => {
         </form>
       </Dialog>
 
-      {/* Modal: Reset Password */}
+      {/* Modal: Reset Password (random 16-char temporary password shown once) */}
       <Dialog
         isOpen={Boolean(resetPassUser)}
-        onClose={() => setResetPassUser(null)}
+        onClose={() => {
+          setResetPassUser(null);
+          setGeneratedResetPass(null);
+          setGeneratedResetExpiry(null);
+        }}
         title={`Reset Password for ${resetPassUser?.fullName}`}
         maxWidth="sm"
       >
-        <form onSubmit={handleResetPassword} className="space-y-3 text-xs">
-          <div>
-            <label className="block font-semibold mb-1">New Temporary Password</label>
-            <input
-              type="password"
-              required
-              placeholder="Min 10 chars, upper, lower, number, symbol"
-              value={resetPasswordVal}
-              onChange={(e) => setResetPasswordVal(e.target.value)}
-              className="w-full px-3 py-2 border border-[#e1d8c6] rounded-lg focus:outline-hidden"
-            />
-            <p className="text-[11px] text-[#6b7468] mt-1">
-              User will be forced to change password on their next login. All current sessions will be terminated immediately.
-            </p>
+        {generatedResetPass ? (
+          <div className="space-y-3 text-xs">
+            <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-amber-950 space-y-2">
+              <p className="font-bold">Temporary Password Issued (Shown Once)</p>
+              <p className="text-[11px]">
+                All existing sessions for <b>@{resetPassUser?.username}</b> have been ended. Share this password directly with the staff member. It expires after 48 hours
+                {generatedResetExpiry ? ` (${new Date(generatedResetExpiry).toLocaleString("en-IN")})` : ""}.
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <code className="flex-1 bg-white px-3 py-2 rounded border border-amber-300 font-mono text-sm font-bold text-[#14307a] text-center">
+                  {generatedResetPass}
+                </code>
+                <Button
+                  variant="muted"
+                  size="sm"
+                  type="button"
+                  onClick={() => navigator.clipboard?.writeText(generatedResetPass)}
+                >
+                  Copy
+                </Button>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <Button
+                variant="navy"
+                type="button"
+                onClick={() => {
+                  setResetPassUser(null);
+                  setGeneratedResetPass(null);
+                  setGeneratedResetExpiry(null);
+                }}
+              >
+                Done
+              </Button>
+            </div>
           </div>
+        ) : (
+          <form onSubmit={handleResetPassword} className="space-y-3 text-xs">
+            <p className="text-[#1b2a22]">
+              Generate a new random 16-character temporary password for <b>{resetPassUser?.fullName}</b> (@{resetPassUser?.username})?
+            </p>
+            <p className="text-[11px] text-[#6b7468]">
+              This will immediately log them out of all devices. The temporary password will work only for setting a new permanent password and expires in 48 hours.
+            </p>
+            <div className="pt-2 flex justify-end gap-2 border-t border-[#e1d8c6]">
+              <Button variant="muted" type="button" onClick={() => setResetPassUser(null)}>
+                Cancel
+              </Button>
+              <Button variant="navy" type="submit" disabled={resetLoading}>
+                {resetLoading ? "Generating..." : "Issue Temporary Password & End Sessions"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
 
+      {/* Modal: Edit Profile / Mobile Number / Lead Cook */}
+      <Dialog
+        isOpen={Boolean(editProfileUser)}
+        onClose={() => setEditProfileUser(null)}
+        title={`Edit Details — ${editProfileUser?.fullName}`}
+        maxWidth="sm"
+      >
+        <form onSubmit={handleSaveProfile} className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold mb-1">Full Name</label>
+            <input
+              type="text"
+              required
+              value={editFullName}
+              onChange={(e) => setEditFullName(e.target.value)}
+              className="w-full px-3 py-2 border border-[#e1d8c6] rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold mb-1">Mobile Number (for voice-call fallback &amp; Android alarm app)</label>
+            <input
+              type="tel"
+              placeholder="e.g. +91 9830012345"
+              value={editMobile}
+              onChange={(e) => setEditMobile(e.target.value)}
+              className="w-full px-3 py-2 border border-[#e1d8c6] rounded-lg"
+            />
+          </div>
+          {editProfileUser?.role === "cook" && (
+            <label className="flex items-center gap-2 font-medium cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editLeadCook}
+                onChange={(e) => setEditLeadCook(e.target.checked)}
+              />
+              <span>Lead / Main Cook</span>
+            </label>
+          )}
           <div className="pt-2 flex justify-end gap-2 border-t border-[#e1d8c6]">
-            <Button variant="muted" type="button" onClick={() => setResetPassUser(null)}>
+            <Button variant="muted" type="button" onClick={() => setEditProfileUser(null)}>
               Cancel
             </Button>
             <Button variant="navy" type="submit">
-              Reset Password & Invalidate Sessions
+              Save Changes
             </Button>
           </div>
         </form>

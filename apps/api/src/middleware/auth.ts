@@ -1,15 +1,20 @@
 import { Request, Response, NextFunction } from "express";
 import crypto from "crypto";
-import { db } from "../db/client.js";
-import { RoleName } from "@coastal-view/shared";
+import { db, UserRecord } from "../db/client.js";
+import { PermissionCode, RoleName } from "@coastal-view/shared";
 
 export interface AuthenticatedUser {
   id: string;
+  username: string;
   email: string;
   fullName: string;
   role: RoleName;
+  leadCook: boolean;
   permissions: string[];
   sessionId: string;
+  mustChangePassword: boolean;
+  mustEnroll2FA: boolean;
+  totpEnabled: boolean;
 }
 
 declare global {
@@ -18,6 +23,24 @@ declare global {
       user?: AuthenticatedUser;
     }
   }
+}
+
+const RECEPTION_DELEGATED_PERMISSIONS = new Set<string>([
+  PermissionCode.CHECKIN_PERFORM,
+  PermissionCode.CHECKOUT_PERFORM,
+  PermissionCode.BILLING_SETTLE,
+  PermissionCode.INVOICE_GENERATE,
+  PermissionCode.ORDER_APPROVE,
+  PermissionCode.RESERVATIONS_MANAGE,
+  PermissionCode.ONLINE_BOOKINGS_MANAGE,
+  PermissionCode.GUESTS_MANAGE
+]);
+
+export function needs2faEnrollment(user: Pick<UserRecord, "totp_enabled" | "require_2fa_setup">, roleName: RoleName): boolean {
+  if (roleName !== "owner" && roleName !== "manager") return false;
+  if (user.totp_enabled) return false;
+  if (process.env.NODE_ENV === "test" && user.require_2fa_setup === false) return false;
+  return true;
 }
 
 export function getRoleTimeouts(role: RoleName): { idleMs: number; absoluteMs: number } {
@@ -35,6 +58,31 @@ export function getRoleTimeouts(role: RoleName): { idleMs: number; absoluteMs: n
       return { idleMs: 30 * 60 * 1000, absoluteMs: 12 * 60 * 60 * 1000 };
   }
 }
+
+function getEffectivePermissions(role: RoleName, roleId: string): string[] {
+  let permissions = db.getPermissionsForRole(roleId);
+  if (role === "manager") {
+    const raw = db.getSettingValue<any>("manager_has_reception_permissions", "true");
+    const enabled = !(raw === false || raw === "false");
+    if (!enabled) {
+      permissions = permissions.filter(p => !RECEPTION_DELEGATED_PERMISSIONS.has(p));
+    }
+  }
+  return permissions;
+}
+
+const PASSWORD_CHANGE_ONLY_PATHS = new Set<string>([
+  "/api/v1/auth/me",
+  "/api/v1/auth/change-password",
+  "/api/v1/auth/logout"
+]);
+
+const ENROLL_2FA_ONLY_PATHS = new Set<string>([
+  "/api/v1/auth/me",
+  "/api/v1/auth/logout",
+  "/api/v1/auth/2fa/setup",
+  "/api/v1/auth/2fa/verify-setup"
+]);
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const sessionToken = req.cookies?.coastal_session;
@@ -77,19 +125,43 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return res.status(401).json({ error: "Invalid role assigned" });
   }
 
-  const permissions = db.getPermissionsForRole(role.id);
+  const roleName = role.name as RoleName;
+  const mustChangePassword = Boolean(user.must_change_password);
+  const mustEnroll2FA = needs2faEnrollment(user, roleName);
+  const fullPath = `${req.baseUrl || ""}${req.path || ""}`.replace(/\/+$/, "") || "/";
+
+  if (mustChangePassword && !PASSWORD_CHANGE_ONLY_PATHS.has(fullPath)) {
+    return res.status(403).json({
+      error: "You must change your temporary password before opening any other screen.",
+      code: "MUST_CHANGE_PASSWORD"
+    });
+  }
+
+  if (!mustChangePassword && mustEnroll2FA && !ENROLL_2FA_ONLY_PATHS.has(fullPath)) {
+    return res.status(403).json({
+      error: "TOTP 2FA enrollment is required before accessing the system.",
+      code: "MUST_ENROLL_2FA"
+    });
+  }
+
+  const permissions = getEffectivePermissions(roleName, role.id);
 
   req.user = {
     id: user.id,
+    username: user.username,
     email: user.email,
     fullName: user.full_name,
-    role: role.name as RoleName,
+    role: roleName,
+    leadCook: Boolean(user.lead_cook),
     permissions,
-    sessionId: session.id
+    sessionId: session.id,
+    mustChangePassword,
+    mustEnroll2FA,
+    totpEnabled: Boolean(user.totp_enabled)
   };
 
   // Slide idle timeout window
-  const timeouts = getRoleTimeouts(role.name as RoleName);
+  const timeouts = getRoleTimeouts(roleName);
   session.idle_expires_at = new Date(now.getTime() + timeouts.idleMs).toISOString();
   session.last_active_at = nowIso;
   next();

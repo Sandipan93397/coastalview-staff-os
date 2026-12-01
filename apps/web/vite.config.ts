@@ -11,8 +11,13 @@ const proxy = {
   "/health": { target: apiTarget, changeOrigin: true }
 };
 
+const noCacheHeaders = {
+  "Cache-Control": "no-store, no-cache, must-revalidate",
+  Pragma: "no-cache"
+};
+
 export default defineConfig({
   plugins: [react()],
-  server: { host: "0.0.0.0", port: 5173, allowedHosts, proxy },
-  preview: { host: "0.0.0.0", port: 5173, allowedHosts, proxy }
+  server: { host: "0.0.0.0", port: 5173, allowedHosts, proxy, headers: noCacheHeaders },
+  preview: { host: "0.0.0.0", port: 5173, allowedHosts, proxy, headers: noCacheHeaders }
 });

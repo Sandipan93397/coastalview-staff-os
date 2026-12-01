@@ -15,8 +15,26 @@ export const housekeepingRouter = Router();
 
 // 1. GET /api/v1/housekeeping/tasks — Housekeeping Task Board
 // STRICT PRIVACY: Guest names, IDs and billing data are NEVER exposed.
-housekeepingRouter.get("/tasks", requireAuth, requireRole(["housekeeping", "manager", "owner", "reception"]), (_req: Request, res: Response) => {
-  const allTasks = db.getHousekeepingTasks();
+housekeepingRouter.get("/tasks", requireAuth, requireRole(["housekeeping", "manager", "owner", "reception"]), (req: Request, res: Response) => {
+  let allTasks = db.getHousekeepingTasks();
+  if (req.user?.role === "housekeeping") {
+    const uid = req.user.id;
+    allTasks = allTasks.filter((t: any) => {
+      if (t.accepted_by === uid) return true;
+      if (t.accepted_by && t.accepted_by !== uid) return false;
+      const activeOffers = (db.data.jobOffers || []).filter(
+        (jo: any) =>
+          jo.status === "offered" &&
+          (db.data.workQueue || []).some((wq: any) => wq.id === jo.job_id && wq.subject_id === t.id)
+      );
+      if (activeOffers.some((jo: any) => jo.user_id === uid)) return true;
+      const activeAlarms = db.getAlarms().filter(a => a.status === "active" && a.housekeeping_task_id === t.id);
+      if (activeAlarms.some(a => a.offered_to_user_id === uid || (a.escalation_level >= 2 && a.target_roles.includes("housekeeping")))) {
+        return true;
+      }
+      return activeOffers.length === 0 && activeAlarms.length === 0;
+    });
+  }
 
   // Priority sorting: emergency > priority > normal, then newest first
   const priorityWeight = { emergency: 3, priority: 2, normal: 1 };

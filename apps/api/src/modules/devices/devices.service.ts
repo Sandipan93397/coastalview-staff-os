@@ -3,6 +3,7 @@ import { getMessaging, Message } from "firebase-admin/messaging";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { db } from "../../db/client.js";
 
 export interface RegisteredDevice {
   id: string;
@@ -14,6 +15,9 @@ export interface RegisteredDevice {
   appVersionCode: number;
   deviceName: string;
   deviceCredential: string;
+  deviceKey?: string;
+  approved?: boolean;
+  status?: string;
   createdAt: string;
   lastHeartbeatAt: string;
   batteryLevel?: number;
@@ -21,10 +25,32 @@ export interface RegisteredDevice {
   alarmVolume?: number;
 }
 
-// In-memory registry persistent during server run
-const registeredDevices = new Map<string, RegisteredDevice>();
+export const MAX_DEVICES_PER_USER = 3;
 
 let firebaseInitialized = false;
+
+function getStore(): RegisteredDevice[] {
+  return db.getStaffPushDevices() as RegisteredDevice[];
+}
+
+function saveStore(list: RegisteredDevice[]) {
+  db.setStaffPushDevices(list);
+}
+
+export function getActiveDeviceKeysForUser(userId: string): Set<string> {
+  const keys = new Set<string>();
+  const nowIso = new Date().toISOString();
+  for (const s of db.getActiveUserSessions(userId, nowIso)) {
+    const key = s.device_key || s.device_id || (s.user_agent ? `ua:${s.user_agent}` : s.id);
+    keys.add(String(key));
+  }
+  for (const d of getStore()) {
+    if (d.userId === userId && d.approved !== false && d.status !== "revoked") {
+      keys.add(String(d.deviceKey || `push:${d.id}`));
+    }
+  }
+  return keys;
+}
 
 export function initFirebaseAdmin(): boolean {
   if (firebaseInitialized) return true;
@@ -67,28 +93,42 @@ export async function registerDevice(params: {
   appVersion?: string;
   appVersionCode?: number;
   deviceName?: string;
+  deviceKey?: string;
 }): Promise<{ deviceId: string; deviceCredential: string }> {
-  // Enforce max 3 active devices per account per Decision D3
-  const userDevices = Array.from(registeredDevices.values()).filter(d => d.userId === params.userId);
-  if (userDevices.length >= 3) {
-    userDevices.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-    const oldest = userDevices[0];
-    registeredDevices.delete(oldest.id);
-  }
-
-  let existing = Array.from(registeredDevices.values()).find(d => d.fcmToken === params.fcmToken);
+  const list = getStore();
   const now = new Date().toISOString();
   const deviceCredential = crypto.randomBytes(32).toString("hex");
 
+  const existing = list.find(d => d.fcmToken === params.fcmToken);
   if (existing) {
+    if (existing.userId !== params.userId) {
+      const targetActive = list.filter(d => d.userId === params.userId && d.approved !== false && d.status !== "revoked");
+      if (targetActive.length >= MAX_DEVICES_PER_USER) {
+        const err: any = new Error(`Device limit reached: each person may use at most ${MAX_DEVICES_PER_USER} devices.`);
+        err.statusCode = 403;
+        throw err;
+      }
+    }
     existing.userId = params.userId;
     existing.role = params.role;
     existing.appVersion = params.appVersion || existing.appVersion;
     existing.appVersionCode = params.appVersionCode || existing.appVersionCode;
     existing.deviceName = params.deviceName || existing.deviceName;
+    if (params.deviceKey) existing.deviceKey = params.deviceKey;
     existing.deviceCredential = deviceCredential;
     existing.lastHeartbeatAt = now;
+    existing.approved = true;
+    existing.status = "active";
+    saveStore(list);
     return { deviceId: existing.id, deviceCredential };
+  }
+
+  // Enforce max 3 active devices per user account
+  const userDevices = list.filter(d => d.userId === params.userId && d.approved !== false && d.status !== "revoked");
+  if (userDevices.length >= MAX_DEVICES_PER_USER) {
+    const err: any = new Error(`Device limit reached: each person may use at most ${MAX_DEVICES_PER_USER} devices.`);
+    err.statusCode = 403;
+    throw err;
   }
 
   const deviceId = crypto.randomUUID();
@@ -102,21 +142,36 @@ export async function registerDevice(params: {
     appVersionCode: params.appVersionCode || 1,
     deviceName: params.deviceName || "Android Phone",
     deviceCredential,
+    deviceKey: params.deviceKey,
+    approved: true,
     createdAt: now,
     lastHeartbeatAt: now
   };
 
-  registeredDevices.set(deviceId, newDevice);
+  list.push(newDevice);
+  saveStore(list);
   console.log(`[Push] Registered device ${deviceId} for user ${params.userId} (${params.role})`);
   return { deviceId, deviceCredential };
 }
 
 export function unregisterDevice(deviceId: string, userId?: string): boolean {
-  const device = registeredDevices.get(deviceId);
-  if (!device) return false;
-  if (userId && device.userId !== userId) return false;
-  registeredDevices.delete(deviceId);
+  const list = getStore();
+  const idx = list.findIndex(d => d.id === deviceId);
+  if (idx < 0) return false;
+  if (userId && list[idx].userId !== userId) return false;
+  list.splice(idx, 1);
+  saveStore(list);
   return true;
+}
+
+export function revokePushDevicesForUser(userId: string): number {
+  const list = getStore();
+  const before = list.length;
+  const remaining = list.filter(d => d.userId !== userId);
+  if (remaining.length !== before) {
+    saveStore(remaining);
+  }
+  return before - remaining.length;
 }
 
 export function recordHeartbeat(params: {
@@ -126,13 +181,14 @@ export function recordHeartbeat(params: {
   isCharging?: boolean;
   alarmVolume?: number;
 }): { success: boolean; status: "online" | "idle" | "offline"; deviceId?: string } {
+  const list = getStore();
   let device: RegisteredDevice | undefined;
 
   if (params.deviceId) {
-    device = registeredDevices.get(params.deviceId);
+    device = list.find(d => d.id === params.deviceId);
   }
   if (!device && params.fcmToken) {
-    device = Array.from(registeredDevices.values()).find(d => d.fcmToken === params.fcmToken);
+    device = list.find(d => d.fcmToken === params.fcmToken);
   }
 
   const now = new Date().toISOString();
@@ -142,6 +198,7 @@ export function recordHeartbeat(params: {
     if (typeof params.batteryLevel === "number") device.batteryLevel = params.batteryLevel;
     if (typeof params.isCharging === "boolean") device.isCharging = params.isCharging;
     if (typeof params.alarmVolume === "number") device.alarmVolume = params.alarmVolume;
+    saveStore(list);
     return { success: true, status: "online", deviceId: device.id };
   }
 
@@ -162,28 +219,28 @@ export function getDeviceStatus(device: RegisteredDevice): "online" | "idle" | "
 }
 
 export function getAllDevices(): (RegisteredDevice & { status: "online" | "idle" | "offline" })[] {
-  return Array.from(registeredDevices.values()).map(d => ({
+  return getStore().map(d => ({
     ...d,
     status: getDeviceStatus(d)
   }));
 }
 
 export function getDeviceById(id: string): RegisteredDevice | undefined {
-  return registeredDevices.get(id);
+  return getStore().find(d => d.id === id);
 }
 
 export async function sendTestPush(target: { deviceId?: string; fcmToken?: string }): Promise<{ success: boolean; messageId?: string; error?: string }> {
   initFirebaseAdmin();
+  const list = getStore();
 
   let token = target.fcmToken;
   if (!token && target.deviceId) {
-    const dev = registeredDevices.get(target.deviceId);
+    const dev = list.find(d => d.id === target.deviceId);
     token = dev?.fcmToken;
   }
 
   if (!token) {
-    const first = Array.from(registeredDevices.values())[0];
-    token = first?.fcmToken;
+    token = list[0]?.fcmToken;
   }
 
   if (!token) {
@@ -233,18 +290,20 @@ export async function sendAlarmPushToRoles(targetRoles: string[], alarmData: {
   payment?: string;
   verification?: string;
   ttl?: number;
+  collapseKey?: string;
 }): Promise<void> {
   initFirebaseAdmin();
   if (!firebaseInitialized) return;
 
   const roles = targetRoles.length ? targetRoles : ["waiter", "cook", "manager", "housekeeping"];
-  const devices = Array.from(registeredDevices.values()).filter(d => 
-    roles.includes(d.role) || d.role === "manager" || d.role === "owner"
+  const devices = getStore().filter(d =>
+    d.approved !== false && (roles.includes(d.role) || d.role === "manager" || d.role === "owner")
   );
 
   const tokens = Array.from(new Set(devices.map(d => d.fcmToken)));
   if (!tokens.length) return;
 
+  const ttlSec = Math.max(15, Math.min(300, alarmData.ttl || 60));
   for (const token of tokens) {
     const message: Message = {
       token,
@@ -257,11 +316,13 @@ export async function sendAlarmPushToRoles(targetRoles: string[], alarmData: {
         summary: alarmData.summary || "Urgent alarm requires action",
         payment: alarmData.payment || "Pending",
         verification: alarmData.verification || "verified",
-        ttl: (alarmData.ttl || 300).toString(),
+        ttl: ttlSec.toString(),
         timestamp: Date.now().toString()
       },
       android: {
-        priority: "high"
+        priority: "high",
+        ttl: ttlSec * 1000,
+        collapseKey: alarmData.collapseKey || `alarm_${alarmData.id}`
       }
     };
     getMessaging().send(message).catch(err => {
@@ -279,15 +340,17 @@ export async function sendAlarmPushToUsers(userIds: string[], alarmData: {
   payment?: string;
   verification?: string;
   ttl?: number;
+  collapseKey?: string;
 }): Promise<void> {
   initFirebaseAdmin();
   if (!firebaseInitialized || !userIds.length) return;
 
   const userSet = new Set(userIds);
-  const devices = Array.from(registeredDevices.values()).filter(d => userSet.has(d.userId));
+  const devices = getStore().filter(d => d.approved !== false && userSet.has(d.userId));
   const tokens = Array.from(new Set(devices.map(d => d.fcmToken)));
   if (!tokens.length) return;
 
+  const ttlSec = Math.max(15, Math.min(300, alarmData.ttl || 60));
   for (const token of tokens) {
     const message: Message = {
       token,
@@ -300,11 +363,13 @@ export async function sendAlarmPushToUsers(userIds: string[], alarmData: {
         summary: alarmData.summary || "Urgent alarm requires action",
         payment: alarmData.payment || "Pending",
         verification: alarmData.verification || "verified",
-        ttl: (alarmData.ttl || 300).toString(),
+        ttl: ttlSec.toString(),
         timestamp: Date.now().toString()
       },
       android: {
-        priority: "high"
+        priority: "high",
+        ttl: ttlSec * 1000,
+        collapseKey: alarmData.collapseKey || `alarm_${alarmData.id}`
       }
     };
     getMessaging().send(message).catch(err => {
@@ -318,7 +383,7 @@ export async function sendCancelAlarmPush(alarmId: string, claimedBy?: string, t
   if (!firebaseInitialized) return;
 
   const targetSet = targetUserIds && targetUserIds.length ? new Set(targetUserIds) : null;
-  const devices = Array.from(registeredDevices.values()).filter(d => !targetSet || targetSet.has(d.userId));
+  const devices = getStore().filter(d => !targetSet || targetSet.has(d.userId));
   const tokens = Array.from(new Set(devices.map(d => d.fcmToken)));
   for (const token of tokens) {
     const message: Message = {

@@ -1,9 +1,23 @@
 import { Router, Request, Response } from "express";
+import crypto from "crypto";
 import { db, AlarmRecord } from "../../db/client.js";
-import { requireAuth, requirePermission } from "../../middleware/auth.js";
+import { requireAuth, requirePermission, requireRole, needs2faEnrollment } from "../../middleware/auth.js";
 import { logAudit } from "../../modules/audit/audit.service.js";
-import { sendAlarmPushToRoles, sendCancelAlarmPush } from "../devices/devices.service.js";
+import { sendAlarmPushToUsers, sendCancelAlarmPush } from "../devices/devices.service.js";
 import { setRoutingAlarmBroadcaster, acceptOffer } from "../routing/routing.service.js";
+import { getRoutingSettings } from "../routing/routing.settings.js";
+import {
+  addSseClient,
+  removeSseClient,
+  broadcastAlarmEvent as sseBroadcastAlarmEvent,
+  SSEClient
+} from "./alarm-broadcaster.js";
+import {
+  applyBurstAndDecisionFilter,
+  buildAlarmLog,
+  recordRingStartForUser,
+  shouldRingAlarmForUser
+} from "./alarm-rules.service.js";
 import {
   PermissionCode,
   AlarmDTO,
@@ -13,29 +27,8 @@ import {
 
 export const alarmsRouter = Router();
 
-// In-memory SSE client set for real-time broadcasts
-interface SSEClient {
-  id: string;
-  res: Response;
-  role?: string;
-  userId?: string;
-}
-
-const activeSseClients = new Set<SSEClient>();
-
 export function broadcastAlarmEvent(payload: AlarmEventPayload) {
-  const data = `data: ${JSON.stringify(payload)}\n\n`;
-  const targetSet = payload.targetUserIds && payload.targetUserIds.length > 0 ? new Set(payload.targetUserIds) : null;
-  for (const client of activeSseClients) {
-    if (targetSet && client.userId && !targetSet.has(client.userId)) {
-      continue;
-    }
-    try {
-      client.res.write(data);
-    } catch {
-      activeSseClients.delete(client);
-    }
-  }
+  sseBroadcastAlarmEvent(payload);
 }
 
 setRoutingAlarmBroadcaster(broadcastAlarmEvent);
@@ -53,6 +46,7 @@ export function mapAlarmToDTO(alarm: AlarmRecord): AlarmDTO {
     tableNumber: alarm.table_number || undefined,
     targetType: alarm.target_type as any,
     placedBy: alarm.placed_by || undefined,
+    triggeredBy: alarm.triggered_by || undefined,
     orderId: alarm.order_id || undefined,
     kotId: alarm.kot_id || undefined,
     itemsSummary: alarm.items_summary || undefined,
@@ -63,66 +57,111 @@ export function mapAlarmToDTO(alarm: AlarmRecord): AlarmDTO {
     resolvedBy: alarm.resolved_by || undefined,
     resolvedAt: alarm.resolved_at || undefined,
     escalationLevel: alarm.escalation_level,
+    offeredToUserId: alarm.offered_to_user_id || undefined,
+    offerId: alarm.offer_id || undefined,
+    expiresAt: alarm.expires_at || undefined,
+    idempotencyKey: alarm.idempotency_key || undefined,
+    seenBy: alarm.seen_by || undefined,
+    seenAt: alarm.seen_at || undefined,
+    snoozeUntil: alarm.snooze_until || undefined,
+    decisionReason: alarm.decision_reason || undefined,
+    jobStateAtTrigger: alarm.job_state_at_trigger || undefined,
+    isTest: Boolean(alarm.is_test),
     createdAt: alarm.created_at
   };
+}
+
+function resolveSessionUser(req: Request): { userId?: string; role?: string } {
+  if (req.user) return { userId: req.user.id, role: req.user.role };
+  const token = req.cookies?.coastal_session;
+  if (!token) return {};
+  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const session = db.findSessionByTokenHash(tokenHash);
+  if (!session) return {};
+  const user = db.findUserById(session.user_id);
+  if (!user || !user.is_active) return {};
+  const role = db.findRoleById(user.role_id);
+  if (!role || user.must_change_password || needs2faEnrollment(user, role.name as any)) {
+    return {};
+  }
+  return { userId: user.id, role: role.name };
 }
 
 // 1. Real-time Server-Sent Events (SSE) Stream
 alarmsRouter.get("/stream", (req: Request, res: Response) => {
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders();
 
+  const resolved = resolveSessionUser(req);
   const clientId = "sse_" + Math.random().toString(36).substring(2, 9);
   const client: SSEClient = {
     id: clientId,
     res,
-    userId: req.user?.id,
-    role: req.user?.role
+    userId: resolved.userId,
+    role: resolved.role
   };
 
-  activeSseClients.add(client);
+  addSseClient(client);
 
   // Send initial handshake
-  res.write(`data: ${JSON.stringify({ type: "connected", clientId, timestamp: new Date().toISOString() })}\n\n`);
+  res.write(
+    `data: ${JSON.stringify({
+      type: "connected",
+      clientId,
+      userId: resolved.userId || null,
+      timestamp: new Date().toISOString()
+    })}\n\n`
+  );
 
-  req.on("close", () => {
-    activeSseClients.delete(client);
-  });
-  req.on("error", () => {
-    activeSseClients.delete(client);
-  });
-  res.on("error", () => {
-    activeSseClients.delete(client);
-  });
+  // Keepalive ping every 20s so reverse proxies & mobile networks keep SSE healthy
+  const keepalive = setInterval(() => {
+    try {
+      res.write(`: keepalive ${Date.now()}\n\n`);
+    } catch {
+      clearInterval(keepalive);
+      removeSseClient(client);
+    }
+  }, 20_000);
+  if (keepalive.unref) keepalive.unref();
+
+  const cleanup = () => {
+    clearInterval(keepalive);
+    removeSseClient(client);
+  };
+
+  req.on("close", cleanup);
+  req.on("error", cleanup);
+  res.on("error", cleanup);
 });
 
-// 2. Active Alarms List with Role, Shift and Escalation Filters
+// 2. Active Alarms List — Server-Enforced Single Decision Function + Burst Control
 alarmsRouter.get("/active", requireAuth, requirePermission(PermissionCode.ALARM_VIEW), (req: Request, res: Response) => {
   const allAlarms = db.getAlarms();
   const user = req.user!;
   const userRole = user.role || "";
+  const nowMs = Date.now();
 
-  // Shift on/off check for frontline staff
+  // Check on-duty / availability status
   if (["waiter", "cook", "housekeeping"].includes(userRole)) {
+    const st = db.data.staffStatuses?.find(s => s.user_id === user.id);
     const shift = db.getStaffShift(user.id);
-    if (shift && !shift.on_duty) {
+    const onDuty = st ? st.on_duty : (shift ? shift.on_duty : true);
+    if (!onDuty) {
       return res.json({ alarms: [], count: 0, offDuty: true });
     }
   }
 
-  // Check and run escalation logic for ready_for_pickup alarms
-  const nowMs = Date.now();
+  // Run escalation check for ready_for_pickup alarms
   for (const a of allAlarms) {
-    if (a.status === "active" && a.alarm_type === "ready_for_pickup") {
+    if (a.status === "active" && a.alarm_type === "ready_for_pickup" && !a.offer_id) {
       const elapsedSeconds = (nowMs - new Date(a.created_at).getTime()) / 1000;
       const placingWaiterShift = a.placed_by ? db.getStaffShift(a.placed_by) : null;
       const isPlacingWaiterOffDuty = placingWaiterShift ? !placingWaiterShift.on_duty : false;
 
       if (elapsedSeconds >= 180) {
-        // After 3 minutes -> escalate to manager
         if (a.escalation_level < 3) {
           a.escalation_level = 3;
           a.urgency = "critical";
@@ -130,7 +169,6 @@ alarmsRouter.get("/active", requireAuth, requirePermission(PermissionCode.ALARM_
           if (!a.target_roles.includes("owner")) a.target_roles.push("owner");
         }
       } else if (elapsedSeconds >= 60 || isPlacingWaiterOffDuty) {
-        // After 60 seconds or if placing waiter is off duty -> escalate to all on-duty waiters
         if (a.escalation_level < 2) {
           a.escalation_level = 2;
           a.placed_by = null;
@@ -140,62 +178,102 @@ alarmsRouter.get("/active", requireAuth, requirePermission(PermissionCode.ALARM_
     }
   }
 
-  // Filter active alarms: Managers/Owners see all; other staff see alarms targeting their role (or specifically offered to them)
-  const activeAlarms = allAlarms.filter(a => {
-    if (a.status !== "active") return false;
-    if (["owner", "manager"].includes(userRole)) return true;
-    if (a.offered_to_user_id) {
-      return a.offered_to_user_id === user.id;
-    }
-    if (!a.target_roles.includes(userRole)) return false;
-    // If it's a ready_for_pickup alarm with escalation_level === 1 and has placed_by set, only show to placing waiter
-    if (a.alarm_type === "ready_for_pickup" && a.escalation_level === 1 && a.placed_by && a.placed_by !== user.id) {
-      return false;
-    }
-    return true;
-  });
+  const { visibleAlarms } = applyBurstAndDecisionFilter(allAlarms, user.id, db, nowMs);
 
   res.json({
-    alarms: activeAlarms.map(mapAlarmToDTO),
-    count: activeAlarms.length,
+    alarms: visibleAlarms.map(a => ({
+      ...mapAlarmToDTO(a),
+      deliveryMode: a.deliveryMode,
+      burstCount: a.burstCount
+    })),
+    count: visibleAlarms.length,
     offDuty: false
   });
 });
 
-// 2b. Trigger Escalation Check (For timers and test simulations)
-alarmsRouter.post("/check-escalations", requireAuth, (req: Request, res: Response) => {
-  const allAlarms = db.getAlarms();
+// 2b. Device-time verification before starting loud ring on Android
+alarmsRouter.get("/:id/verify", requireAuth, (req: Request, res: Response) => {
+  const alarmId = String(req.params.id);
+  const alarm = db.findAlarmById(alarmId);
+  if (!alarm) {
+    return res.json({ allowRing: false, reason: "alarm_not_found", deliveryMode: "silent" });
+  }
   const nowMs = Date.now();
-  const simulatedSeconds = Number(req.body?.simulatedSeconds || 0);
-  const escalated: AlarmDTO[] = [];
+  const decision = shouldRingAlarmForUser(alarm, req.user!.id, db, nowMs, {
+    checkCooldown: true,
+    isDevicePlayback: true
+  });
+  if (decision.allow && (decision.deliveryMode === "ring_critical" || decision.deliveryMode === "ring_urgent")) {
+    recordRingStartForUser(req.user!.id, nowMs);
+  }
+  res.json({
+    allowRing: decision.allow,
+    reason: decision.reason,
+    deliveryMode: decision.deliveryMode,
+    jobState: decision.jobState,
+    alarm: decision.allow ? mapAlarmToDTO(alarm) : undefined
+  });
+});
 
-  for (const a of allAlarms) {
-    if (a.status === "active" && a.alarm_type === "ready_for_pickup") {
-      const realElapsed = (nowMs - new Date(a.created_at).getTime()) / 1000;
-      const elapsedSeconds = realElapsed + simulatedSeconds;
-      const placingWaiterShift = a.placed_by ? db.getStaffShift(a.placed_by) : null;
-      const isPlacingWaiterOffDuty = placingWaiterShift ? !placingWaiterShift.on_duty : false;
+// 2c. Alarm Log Screen Data (Owner & Manager only)
+alarmsRouter.get("/log", requireAuth, requireRole(["owner", "manager"]), (_req: Request, res: Response) => {
+  const log = buildAlarmLog(db, Date.now());
+  res.json({ success: true, ...log });
+});
 
-      if (elapsedSeconds >= 180) {
-        if (a.escalation_level < 3) {
-          a.escalation_level = 3;
-          a.urgency = "critical";
-          if (!a.target_roles.includes("manager")) a.target_roles.push("manager");
-          if (!a.target_roles.includes("owner")) a.target_roles.push("owner");
-          escalated.push(mapAlarmToDTO(a));
-        }
-      } else if (elapsedSeconds >= 60 || isPlacingWaiterOffDuty) {
-        if (a.escalation_level < 2) {
-          a.escalation_level = 2;
-          a.placed_by = null;
-          if (!a.target_roles.includes("waiter")) a.target_roles.push("waiter");
-          escalated.push(mapAlarmToDTO(a));
-        }
-      }
-    }
+// 2d. Mark Alarm Seen (Silences ring temporarily, keeps job open & re-reminds after 60s)
+alarmsRouter.post("/:id/seen", requireAuth, (req: Request, res: Response) => {
+  const alarmId = String(req.params.id);
+  const userId = req.user!.id;
+  const alarm = db.findAlarmById(alarmId);
+  if (!alarm) {
+    return res.status(404).json({ error: "Alarm not found" });
   }
 
-  res.json({ success: true, count: escalated.length, escalated });
+  const settings = getRoutingSettings(db);
+  const reminderSec = settings.alarmRules?.seenReminderSec ?? 60;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const snoozeUntil = new Date(nowMs + reminderSec * 1000).toISOString();
+
+  if (!alarm.seen_by) alarm.seen_by = [];
+  if (!alarm.seen_by.includes(userId)) alarm.seen_by.push(userId);
+  alarm.seen_at = nowIso;
+  alarm.snooze_until = snoozeUntil;
+  if (!alarm.snooze_until_by_user) alarm.snooze_until_by_user = {};
+  alarm.snooze_until_by_user[userId] = snoozeUntil;
+  (alarm as any).seen_reminded = false;
+  alarm.updated_at = nowIso;
+
+  db.data.alarmEvents.push({
+    id: "aev_" + crypto.randomUUID(),
+    alarm_id: alarm.id,
+    event_type: "seen",
+    actor_id: userId,
+    payload: { snoozeUntil, reminderSec },
+    created_at: nowIso
+  });
+  db.save();
+
+  logAudit({
+    userId,
+    action: "alarm:seen",
+    entityType: "alarm",
+    entityId: alarm.id,
+    afterState: { snoozeUntil, reminderSec },
+    ipAddress: req.ip
+  });
+
+  const dto = mapAlarmToDTO(alarm);
+  broadcastAlarmEvent({
+    type: "alarm_seen",
+    alarm: dto,
+    targetUserIds: [userId],
+    message: `Alarm snoozed for ${reminderSec}s by ${req.user!.fullName}`
+  });
+  sendCancelAlarmPush(alarm.id, `Seen by ${req.user!.fullName}`, [userId]).catch(() => {});
+
+  res.json({ success: true, alarm: dto, snoozeUntil, reminderSec });
 });
 
 // 3. Trigger / Create Alarm
@@ -205,8 +283,15 @@ alarmsRouter.post("/", requireAuth, requirePermission(PermissionCode.ALARM_CREAT
   if (!payload.title || !payload.category) {
     return res.status(400).json({ error: "Alarm title and category are required." });
   }
+  if (payload.isTest) {
+    return res.status(400).json({ error: "Test alarms are strictly local to the phone and must not be stored on the server." });
+  }
 
-  const alarm = db.createAlarm(payload);
+  const alarm = db.createAlarm({
+    ...payload,
+    triggeredBy: payload.triggeredBy || req.user?.id,
+    decisionReason: payload.decisionReason || "manual_or_api_alarm"
+  });
   const dto = mapAlarmToDTO(alarm);
 
   logAudit({
@@ -218,23 +303,33 @@ alarmsRouter.post("/", requireAuth, requirePermission(PermissionCode.ALARM_CREAT
     ipAddress: req.ip
   });
 
-  // Broadcast to all connected clients
-  broadcastAlarmEvent({
-    type: "alarm_created",
-    alarm: dto,
-    message: `New alarm: ${alarm.title}`
-  });
+  // Server-enforced recipient filter before broadcasting or pushing
+  const nowMs = Date.now();
+  const eligibleUsers = db.getUsers()
+    .filter(u => u.is_active !== false)
+    .filter(u => shouldRingAlarmForUser(alarm, u.id, db, nowMs, { isDevicePlayback: false }).allow)
+    .map(u => u.id);
 
-  // Fan out high-priority push alarm to target staff phones
-  sendAlarmPushToRoles(alarm.target_roles, {
-    id: alarm.id,
-    category: alarm.category,
-    roomNumber: alarm.room_number || undefined,
-    guestName: alarm.placed_by || undefined,
-    summary: alarm.items_summary || alarm.title || alarm.description,
-    payment: "Pending",
-    verification: "verified"
-  });
+  if (eligibleUsers.length > 0) {
+    broadcastAlarmEvent({
+      type: "alarm_created",
+      alarm: dto,
+      targetUserIds: eligibleUsers,
+      message: `New alarm: ${alarm.title}`
+    });
+
+    sendAlarmPushToUsers(eligibleUsers, {
+      id: alarm.id,
+      category: alarm.category,
+      roomNumber: alarm.room_number || undefined,
+      guestName: alarm.placed_by || undefined,
+      summary: alarm.items_summary || alarm.title || alarm.description,
+      payment: "Pending",
+      verification: "verified",
+      ttl: 120,
+      collapseKey: `alarm_${alarm.id}`
+    }).catch(() => {});
+  }
 
   res.status(201).json({ success: true, alarm: dto });
 });
@@ -283,7 +378,6 @@ alarmsRouter.post("/:id/claim", requireAuth, requirePermission(PermissionCode.AL
     ipAddress: req.ip
   });
 
-  // Broadcast claim and silence command to ALL connected stations
   broadcastAlarmEvent({
     type: "alarm_claimed",
     alarm: dto,
@@ -295,7 +389,6 @@ alarmsRouter.post("/:id/claim", requireAuth, requirePermission(PermissionCode.AL
     message: `Silenced! Owned by ${userName}`
   });
 
-  // Stop ringing on all other phones immediately
   sendCancelAlarmPush(alarmId, userName);
 
   res.json({
@@ -332,7 +425,6 @@ alarmsRouter.post("/:id/resolve", requireAuth, requirePermission(PermissionCode.
     message: `Alarm ${dto.title} resolved.`
   });
 
-  // Stop ringing on any phone that might still have this alarm
   sendCancelAlarmPush(alarmId);
 
   res.json({ success: true, alarm: dto });
@@ -354,6 +446,7 @@ alarmsRouter.post("/resolve-all", requireAuth, requirePermission(PermissionCode.
         alarm: dto,
         message: `Alarm ${dto.title} resolved.`
       });
+      sendCancelAlarmPush(a.id);
     }
   }
 
@@ -369,16 +462,25 @@ alarmsRouter.post("/resolve-all", requireAuth, requirePermission(PermissionCode.
 });
 
 // 6. Check Escalations (Can be triggered manually or via cron/timer)
-alarmsRouter.post("/check-escalations", requireAuth, (req: Request, res: Response) => {
+alarmsRouter.post("/check-escalations", requireAuth, (_req: Request, res: Response) => {
+  const nowMs = Date.now();
   const escalated = db.escalateAlarms();
 
   for (const alarm of escalated) {
     const dto = mapAlarmToDTO(alarm);
-    broadcastAlarmEvent({
-      type: "alarm_escalated",
-      alarm: dto,
-      message: `Tier ${dto.escalationLevel} Escalation: ${dto.title}`
-    });
+    const eligibleUsers = db.getUsers()
+      .filter(u => u.is_active !== false)
+      .filter(u => shouldRingAlarmForUser(alarm, u.id, db, nowMs, { isDevicePlayback: false }).allow)
+      .map(u => u.id);
+
+    if (eligibleUsers.length > 0) {
+      broadcastAlarmEvent({
+        type: "alarm_escalated",
+        alarm: dto,
+        targetUserIds: eligibleUsers,
+        message: `Tier ${dto.escalationLevel} Escalation: ${dto.title}`
+      });
+    }
   }
 
   res.json({
@@ -388,19 +490,29 @@ alarmsRouter.post("/check-escalations", requireAuth, (req: Request, res: Respons
   });
 });
 
-// Background timer to check escalations every 15 seconds
-setInterval(() => {
+// Background timer to check escalations every 15 seconds (server-filtered!)
+const escalationInterval = setInterval(() => {
   try {
     const escalated = db.escalateAlarms();
+    const nowMs = Date.now();
     for (const alarm of escalated) {
       const dto = mapAlarmToDTO(alarm);
-      broadcastAlarmEvent({
-        type: "alarm_escalated",
-        alarm: dto,
-        message: `Tier ${dto.escalationLevel} Escalation: ${dto.title}`
-      });
+      const eligibleUsers = db.getUsers()
+        .filter(u => u.is_active !== false)
+        .filter(u => shouldRingAlarmForUser(alarm, u.id, db, nowMs, { isDevicePlayback: false }).allow)
+        .map(u => u.id);
+
+      if (eligibleUsers.length > 0) {
+        broadcastAlarmEvent({
+          type: "alarm_escalated",
+          alarm: dto,
+          targetUserIds: eligibleUsers,
+          message: `Tier ${dto.escalationLevel} Escalation: ${dto.title}`
+        });
+      }
     }
   } catch {
     // silent catch for background timer
   }
 }, 15000);
+if (escalationInterval.unref) escalationInterval.unref();

@@ -19,9 +19,16 @@ import { logAudit } from "../audit/audit.service.js";
 import { sendAlarmPushToUsers, sendCancelAlarmPush, getAllDevices } from "../devices/devices.service.js";
 import { getRoutingSettings, isOwnerInQuietHours } from "./routing.settings.js";
 import { routingDispatcher } from "./routing.pgboss.js";
+import { broadcastAlarmEvent as defaultSseBroadcast } from "../alarms/alarm-broadcaster.js";
+import {
+  shouldRingAlarmForUser,
+  findExistingAlarmByIdempotencyKey
+} from "../alarms/alarm-rules.service.js";
+import { getCookBoardState, reconcileKitchenState } from "../kitchen/kitchen.service.js";
 
 type AlarmBroadcaster = (payload: AlarmEventPayload) => void;
 let alarmBroadcaster: AlarmBroadcaster | null = null;
+let lastReconcileAtMs = 0;
 
 export function setRoutingAlarmBroadcaster(fn: AlarmBroadcaster) {
   alarmBroadcaster = fn;
@@ -30,6 +37,8 @@ export function setRoutingAlarmBroadcaster(fn: AlarmBroadcaster) {
 function emitAlarmEvent(payload: AlarmEventPayload) {
   if (alarmBroadcaster) {
     alarmBroadcaster(payload);
+  } else {
+    defaultSseBroadcast(payload);
   }
 }
 
@@ -195,8 +204,15 @@ function createManagerAlert(
   description: string,
   urgency: "low" | "medium" | "high" | "critical",
   includeOwner: boolean,
-  customDb: LocalJsonDb
+  customDb: LocalJsonDb,
+  nowMs: number = Date.now(),
+  idempotencyKey?: string
 ): AlarmRecord {
+  if (idempotencyKey) {
+    const existing = findExistingAlarmByIdempotencyKey(idempotencyKey, customDb);
+    if (existing) return existing;
+  }
+
   const targetRoles = includeOwner ? ["manager", "owner"] : ["manager"];
   const alarm = customDb.createAlarm({
     title,
@@ -204,26 +220,37 @@ function createManagerAlert(
     category: urgency === "critical" ? "emergency" : "front_desk",
     alarmType: urgency === "critical" ? "emergency" : "front_desk",
     urgency,
-    targetRoles
+    targetRoles,
+    idempotencyKey,
+    decisionReason: includeOwner ? "manager_and_owner_escalation" : "manager_queue_alert",
+    jobStateAtTrigger: "queued"
   });
 
-  const targetUsers = customDb.getUsers()
+  const candidateUsers = customDb.getUsers()
     .filter(u => u.is_active !== false && targetRoles.includes(getUserRoleName(u.id, customDb)))
     .map(u => u.id);
 
-  emitAlarmEvent({
-    type: urgency === "critical" ? "alarm_escalated" : "alarm_created",
-    alarm: mapAlarmRecordToDTO(alarm),
-    targetUserIds: targetUsers,
-    message: title
-  });
+  // Enforce server alarm rules + quiet hours (owner only, non-urgent only) at send time
+  const allowedUsers = candidateUsers.filter(uid =>
+    shouldRingAlarmForUser(alarm, uid, customDb, nowMs, { isDevicePlayback: false }).allow
+  );
 
-  sendAlarmPushToUsers(targetUsers, {
-    id: alarm.id,
-    category: alarm.category,
-    summary: `${title} — ${description}`,
-    ttl: 120
-  }).catch(() => {});
+  if (allowedUsers.length > 0) {
+    emitAlarmEvent({
+      type: urgency === "critical" ? "alarm_escalated" : "alarm_created",
+      alarm: mapAlarmRecordToDTO(alarm),
+      targetUserIds: allowedUsers,
+      message: title
+    });
+
+    sendAlarmPushToUsers(allowedUsers, {
+      id: alarm.id,
+      category: alarm.category,
+      summary: `${title} — ${description}`,
+      ttl: 120,
+      collapseKey: `mgr_${alarm.id}`
+    }).catch(() => {});
+  }
 
   return alarm;
 }
@@ -338,7 +365,7 @@ function selectCandidate(
     u => getUserRoleName(u.id, customDb) === job.target_role && !excludeUserIds.has(u.id)
   );
 
-  const eligible: { userId: string; load: number; idleMs: number; assignedMs: number }[] = [];
+  const eligible: { userId: string; load: number; isLeadCook: boolean; idleMs: number; assignedMs: number }[] = [];
 
   for (const u of roleUsers) {
     const st = getOrInitStaffStatus(u.id, customDb);
@@ -362,6 +389,7 @@ function selectCandidate(
     eligible.push({
       userId: u.id,
       load: effectiveLoad,
+      isLeadCook: Boolean(u.lead_cook),
       idleMs: st.last_job_finished_at ? new Date(st.last_job_finished_at).getTime() : 0,
       assignedMs: st.last_assigned_at ? new Date(st.last_assigned_at).getTime() : 0
     });
@@ -371,6 +399,9 @@ function selectCandidate(
 
   eligible.sort((a, b) => {
     if (Math.abs(a.load - b.load) > 1e-6) return a.load - b.load;
+    if (job.target_role === "cook" && settings.preferLeadCookOnEqualLoad !== false && a.isLeadCook !== b.isLeadCook) {
+      return a.isLeadCook ? -1 : 1;
+    }
     if (a.idleMs !== b.idleMs) return a.idleMs - b.idleMs;
     return a.assignedMs - b.assignedMs;
   });
@@ -394,9 +425,19 @@ function createOfferForCandidate(
   const timeoutSec = getOfferTimeoutSec(job.job_type as RoutingJobType, candidateRole, isPreferredOwner, customDb);
   const expiresIso = new Date(nowMs + timeoutSec * 1000).toISOString();
   const offerId = "off_" + crypto.randomUUID();
+  const idempotencyKey = `${job.id}:${job.current_step}:${candidateUserId}`;
+
+  // Idempotency key guard: never create a second alarm for the same job + step + recipient
+  const existingAlarm = findExistingAlarmByIdempotencyKey(idempotencyKey, customDb);
+  if (existingAlarm) {
+    const existingOffer = customDb.data.jobOffers!.find(
+      o => o.job_id === job.id && o.step === job.current_step && o.user_id === candidateUserId
+    );
+    if (existingOffer) return existingOffer;
+  }
 
   const meta = job.metadata || {};
-  const alarm = customDb.createAlarm({
+  const alarm = existingAlarm || customDb.createAlarm({
     title: meta.title || `New ${job.job_type} job`,
     description: meta.description || `Assigned offer for ${job.subject_id}`,
     category: meta.category || (job.target_role === "housekeeping" ? "housekeeping" : job.target_role === "manager" ? "front_desk" : "order"),
@@ -410,9 +451,13 @@ function createOfferForCandidate(
     tableNumber: meta.tableNumber,
     targetType: meta.targetType,
     placedBy: meta.placedBy,
+    triggeredBy: meta.triggeredBy,
     orderId: meta.orderId,
     kotId: meta.kotId,
-    itemsSummary: meta.itemsSummary
+    itemsSummary: meta.itemsSummary,
+    idempotencyKey,
+    decisionReason: `offered_to_${candidateRole}`,
+    jobStateAtTrigger: job.status
   });
 
   const offer: JobOfferRecord = {
@@ -432,49 +477,58 @@ function createOfferForCandidate(
   job.status = "offered";
   job.updated_at = nowIso;
 
-  // Record delivery & push ONLY to offered user's devices
-  const userDevices = getAllDevices().filter(d => d.userId === candidateUserId);
-  for (const dev of userDevices) {
+  // Re-verify alarm decision rules at send time before SSE/FCM delivery
+  const sendDecision = shouldRingAlarmForUser(alarm, candidateUserId, customDb, nowMs, { isDevicePlayback: false });
+  if (sendDecision.allow) {
+    const userDevices = getAllDevices().filter(d => d.userId === candidateUserId);
+    for (const dev of userDevices) {
+      customDb.data.alarmDeliveries!.push({
+        id: "adel_" + crypto.randomUUID(),
+        alarm_id: alarm.id,
+        offer_id: offerId,
+        user_id: candidateUserId,
+        device_id: dev.id,
+        channel: "fcm",
+        delivered_at: nowIso,
+        cancelled_at: null
+      });
+    }
     customDb.data.alarmDeliveries!.push({
       id: "adel_" + crypto.randomUUID(),
       alarm_id: alarm.id,
       offer_id: offerId,
       user_id: candidateUserId,
-      device_id: dev.id,
-      channel: "fcm",
+      device_id: null,
+      channel: "sse",
       delivered_at: nowIso,
       cancelled_at: null
     });
+
+    // Target ONLY the offered recipient (do not ring managers/owners on normal offers!)
+    emitAlarmEvent({
+      type: "alarm_created",
+      alarm: mapAlarmRecordToDTO(alarm),
+      targetUserIds: [candidateUserId],
+      message: alarm.title
+    });
+
+    sendAlarmPushToUsers([candidateUserId], {
+      id: alarm.id,
+      category: alarm.category,
+      roomNumber: alarm.room_number || undefined,
+      summary: alarm.items_summary || alarm.title,
+      ttl: timeoutSec,
+      collapseKey: `job_${job.id}`
+    }).catch(() => {});
   }
-  customDb.data.alarmDeliveries!.push({
-    id: "adel_" + crypto.randomUUID(),
-    alarm_id: alarm.id,
-    offer_id: offerId,
-    user_id: candidateUserId,
-    device_id: null,
-    channel: "sse",
-    delivered_at: nowIso,
-    cancelled_at: null
-  });
 
-  const managerOwnerIds = customDb.getUsers()
-    .filter(u => ["manager", "owner"].includes(getUserRoleName(u.id, customDb)))
-    .map(u => u.id);
-
-  emitAlarmEvent({
-    type: "alarm_created",
-    alarm: mapAlarmRecordToDTO(alarm),
-    targetUserIds: Array.from(new Set([candidateUserId, ...managerOwnerIds])),
-    message: alarm.title
-  });
-
-  sendAlarmPushToUsers([candidateUserId], {
-    id: alarm.id,
-    category: alarm.category,
-    roomNumber: alarm.room_number || undefined,
-    summary: alarm.items_summary || alarm.title,
-    ttl: timeoutSec
-  }).catch(() => {});
+  if (job.job_type === "kitchen_ticket") {
+    emitAlarmEvent({
+      type: "kitchen_updated",
+      alarm: mapAlarmRecordToDTO(alarm),
+      message: "Kitchen offer updated"
+    });
+  }
 
   logAudit(
     {
@@ -561,6 +615,22 @@ export async function dispatchJobLocked(
       }).catch(() => {});
       customDb.save();
       return { offered: true };
+    }
+
+    // Never offer/ring a kitchen_ticket backed by a real OrderRecord whose KotRecord is missing (cook could not see it on KDS)
+    if (freshJob.job_type === "kitchen_ticket") {
+      const kotId = freshJob.metadata?.kotId || (freshJob.subject_id.startsWith("kot_") ? freshJob.subject_id : undefined);
+      const orderId = freshJob.metadata?.orderId || (freshJob.subject_id.startsWith("ord_") ? freshJob.subject_id : undefined);
+      const linkedOrder = orderId ? customDb.findOrderById(orderId) : undefined;
+      const linkedKot =
+        (kotId && customDb.findKotById(kotId)) ||
+        (orderId && customDb.getKots().find(k => k.order_id === orderId));
+      if (linkedOrder && !linkedKot) {
+        freshJob.status = "queued";
+        freshJob.updated_at = new Date(nowMs).toISOString();
+        customDb.save();
+        return { offered: false, queued: true };
+      }
     }
 
     const excluded = getRejectedOrExpiredUserIdsForJob(freshJob.id, customDb);
@@ -775,6 +845,21 @@ export async function acceptOffer(
       sendCancelAlarmPush(alarm.id, userName).catch(() => {});
     }
 
+    // Sync KOT status when accepting a kitchen_ticket offer from any UI (StatusBar or KDS)
+    if (job.job_type === "kitchen_ticket") {
+      const kot = customDb.findKotById(job.subject_id) ||
+        (job.metadata?.kotId ? customDb.findKotById(job.metadata.kotId) : undefined) ||
+        customDb.getKots().find(k => k.order_id === job.subject_id || k.order_id === job.metadata?.orderId);
+      if (kot && kot.status === "new") {
+        customDb.acceptKot(kot.id, userId, userName);
+      }
+      emitAlarmEvent({
+        type: "kitchen_updated",
+        alarm: alarm ? mapAlarmRecordToDTO(alarm) : ({} as any),
+        message: `Accepted by Chef ${userName}`
+      });
+    }
+
     const assignment: JobAssignmentRecord = {
       id: "asgn_" + crypto.randomUUID(),
       job_id: job.id,
@@ -879,6 +964,13 @@ export async function rejectOffer(
 
   if (shouldRedispatch) {
     await dispatchJobLocked(job.id, customDb, nowMs);
+    if (job.job_type === "kitchen_ticket") {
+      emitAlarmEvent({
+        type: "kitchen_updated",
+        alarm: ({ id: "kds_" + job.id } as any),
+        message: "Offer rejected and re-dispatched"
+      });
+    }
   }
   return { success: true };
 }
@@ -1010,6 +1102,9 @@ export async function setStaffShiftStatus(
       customDb
     );
     customDb.save();
+    if (role === "cook") {
+      reconcileKitchenState(customDb, nowMs);
+    }
     await drainQueueForRole(role, customDb, nowMs);
   } else {
     st.status = "OFF_DUTY";
@@ -1043,12 +1138,23 @@ export async function setStaffShiftStatus(
         `Open jobs are being re-dispatched automatically.`,
         "high",
         false,
-        customDb
+        customDb,
+        nowMs
       );
       for (const a of openAssignments) {
         a.status = "released";
         a.finished_at = nowIso;
         a.reassigned_reason = "staff_ended_shift";
+        if (a.job_type === "kitchen_ticket") {
+          const kot = customDb.findKotById(a.subject_id) || customDb.getKots().find(k => k.order_id === a.subject_id);
+          if (kot && kot.status === "preparing") {
+            kot.status = "new";
+            kot.accepted_by = null;
+            kot.accepted_by_name = null;
+            kot.accepted_at = null;
+            kot.updated_at = nowIso;
+          }
+        }
         const job = customDb.data.workQueue!.find(j => j.id === a.job_id);
         if (job) {
           job.status = "queued";
@@ -1152,6 +1258,9 @@ export async function setStaffAvailabilityStatus(
   if (status === "AVAILABLE") {
     recomputeStaffLoad(userId, customDb);
     customDb.save();
+    if (role === "cook") {
+      reconcileKitchenState(customDb, nowMs);
+    }
     await drainQueueForRole(role, customDb, nowMs);
   }
 
@@ -1198,6 +1307,24 @@ export async function reassignAssignment(
   };
   customDb.data.jobAssignments!.push(nextAssignment);
 
+  if (existing.job_type === "kitchen_ticket") {
+    const kot = customDb.findKotById(existing.subject_id) || customDb.getKots().find(k => k.order_id === existing.subject_id);
+    if (kot) {
+      kot.accepted_by = targetUserId;
+      kot.accepted_by_name = targetUser.full_name;
+      if (kot.status === "new") {
+        kot.status = "preparing";
+        kot.accepted_at = nowIso;
+      }
+      kot.updated_at = nowIso;
+    }
+    emitAlarmEvent({
+      type: "kitchen_updated",
+      alarm: ({ id: "reassign_" + existing.id } as any),
+      message: `Ticket reassigned to ${targetUser.full_name}`
+    });
+  }
+
   recomputeStaffLoad(prevUserId, customDb);
   recomputeStaffLoad(targetUserId, customDb);
 
@@ -1242,6 +1369,22 @@ export async function releaseAssignmentToQueue(
     job.status = "queued";
     job.current_step += 1;
     job.updated_at = nowIso;
+  }
+
+  if (existing.job_type === "kitchen_ticket") {
+    const kot = customDb.findKotById(existing.subject_id) || customDb.getKots().find(k => k.order_id === existing.subject_id);
+    if (kot && kot.status === "preparing") {
+      kot.status = "new";
+      kot.accepted_by = null;
+      kot.accepted_by_name = null;
+      kot.accepted_at = null;
+      kot.updated_at = nowIso;
+    }
+    emitAlarmEvent({
+      type: "kitchen_updated",
+      alarm: ({ id: "release_" + existing.id } as any),
+      message: "Ticket released back to queue"
+    });
   }
 
   recomputeStaffLoad(prevUserId, customDb);
@@ -1363,6 +1506,16 @@ export async function tickDispatcher(
           a.status = "released";
           a.finished_at = nowIso;
           a.reassigned_reason = "staff_unreachable";
+          if (a.job_type === "kitchen_ticket") {
+            const kot = customDb.findKotById(a.subject_id) || customDb.getKots().find(k => k.order_id === a.subject_id);
+            if (kot && kot.status === "preparing") {
+              kot.status = "new";
+              kot.accepted_by = null;
+              kot.accepted_by_name = null;
+              kot.accepted_at = null;
+              kot.updated_at = nowIso;
+            }
+          }
           const job = customDb.data.workQueue!.find(j => j.id === a.job_id);
           if (job) {
             job.status = "queued";
@@ -1441,7 +1594,9 @@ export async function tickDispatcher(
           `Job has been waiting ${Math.round(ageSec)}s in queue.`,
           job.job_type === "ready_for_pickup" ? "high" : "medium",
           false,
-          customDb
+          customDb,
+          nowMs,
+          `${job.id}:mgr_alert`
         );
         logAudit(
           {
@@ -1463,7 +1618,9 @@ export async function tickDispatcher(
           `${job.metadata?.title || job.subject_id} has waited 3+ minutes.`,
           "critical",
           true,
-          customDb
+          customDb,
+          nowMs,
+          `${job.id}:owner_esc`
         );
         logAudit(
           {
@@ -1492,7 +1649,9 @@ export async function tickDispatcher(
         `No Manager or Owner responded within ${settings.voiceCallFallbackSec}s. Initiating voice call fallback.`,
         "critical",
         true,
-        customDb
+        customDb,
+        nowMs,
+        `${job.id}:voice_fb`
       );
       logAudit(
         {
@@ -1506,6 +1665,57 @@ export async function tickDispatcher(
         customDb
       );
     }
+  }
+
+  // 5. Enforce Max Ring Duration (120s critical -> silent persistent + escalate) & Seen Snooze re-reminders
+  const maxCriticalRingMs = (settings.alarmRules?.maxCriticalRingSec ?? 120) * 1000;
+  for (const alarm of customDb.getAlarms()) {
+    if (alarm.status !== "active" || alarm.is_test) continue;
+
+    // Max ring duration check
+    const alarmAgeMs = nowMs - new Date(alarm.created_at).getTime();
+    if (alarm.urgency === "critical" && alarmAgeMs >= maxCriticalRingMs && !(alarm as any).max_ring_silenced) {
+      (alarm as any).max_ring_silenced = true;
+      alarm.updated_at = nowIso;
+      const targets = alarm.offered_to_user_id ? [alarm.offered_to_user_id] : undefined;
+      emitAlarmEvent({
+        type: "alarm_silenced",
+        alarm: mapAlarmRecordToDTO(alarm),
+        targetUserIds: targets,
+        message: "Max ring duration reached; switched to silent persistent alert"
+      });
+      sendCancelAlarmPush(alarm.id, "Max ring duration reached", targets).catch(() => {});
+    }
+
+    // Seen snooze reminder check
+    if (alarm.snooze_until && new Date(alarm.snooze_until).getTime() <= nowMs && !(alarm as any).seen_reminded) {
+      (alarm as any).seen_reminded = true;
+      alarm.snooze_until = null;
+      alarm.snooze_until_by_user = {};
+      alarm.updated_at = nowIso;
+      const targets = alarm.offered_to_user_id
+        ? [alarm.offered_to_user_id]
+        : customDb.getUsers()
+            .filter(u => u.is_active !== false && alarm.target_roles.includes(getUserRoleName(u.id, customDb)))
+            .map(u => u.id);
+      const allowed = targets.filter(uid =>
+        shouldRingAlarmForUser(alarm, uid, customDb, nowMs, { isDevicePlayback: false }).allow
+      );
+      if (allowed.length > 0) {
+        emitAlarmEvent({
+          type: "alarm_created",
+          alarm: mapAlarmRecordToDTO(alarm),
+          targetUserIds: allowed,
+          message: `Reminder: ${alarm.title}`
+        });
+      }
+    }
+  }
+
+  // 6. Periodic kitchen reconciliation (every 60 seconds)
+  if (Math.abs(nowMs - lastReconcileAtMs) >= 60_000) {
+    lastReconcileAtMs = nowMs;
+    reconcileKitchenState(customDb, nowMs);
   }
 
   customDb.save();
@@ -1659,6 +1869,50 @@ export function getMyRoutingState(userId: string, customDb: LocalJsonDb = db, no
   activeOffers: JobOfferDTO[];
 } {
   ensureCollections(customDb);
+  const role = getUserRoleName(userId, customDb);
+  if (role === "cook") {
+    const board = getCookBoardState(userId, customDb, nowMs);
+    const activeJobs: JobAssignmentDTO[] = board.load.items.map(item => ({
+      id: item.assignmentId || item.kotId || item.orderId || "job",
+      jobId: item.kotId || item.orderId || "",
+      jobType: "kitchen_ticket",
+      subjectType: "kot",
+      subjectId: item.kotId || item.orderId || "",
+      userId,
+      weight: item.weight,
+      status: "active",
+      acceptedAt: item.acceptedAt || board.serverTime,
+      finishedAt: null,
+      title: item.title
+    }));
+    const activeOffers: JobOfferDTO[] = customDb.data.jobOffers!
+      .filter(o => o.user_id === userId && o.status === "offered")
+      .map(o => ({
+        id: o.id,
+        jobId: o.job_id,
+        step: o.step,
+        userId: o.user_id,
+        alarmId: o.alarm_id,
+        status: o.status,
+        offeredAt: o.offered_at,
+        expiresAt: o.expires_at
+      }));
+    return {
+      status: board.status,
+      load: {
+        userId: board.load.userId,
+        role: board.load.role,
+        currentLoad: board.load.currentLoad,
+        capacity: board.load.capacity,
+        isCarryingOrder: false,
+        activeJobCount: board.load.activeJobCount,
+        updatedAt: board.load.updatedAt
+      },
+      activeJobs,
+      activeOffers
+    };
+  }
+
   const st = getOrInitStaffStatus(userId, customDb);
   const loadRec = recomputeStaffLoad(userId, customDb);
   const unreachable = isStaffUnreachable(st, customDb, nowMs);

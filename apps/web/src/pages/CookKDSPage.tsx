@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "../context/AuthContext";
+import { useAlarm } from "../context/AlarmContext";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { StaffStatusBar } from "../components/routing/StaffStatusBar";
-import { KotDTO } from "@coastal-view/shared";
+import { CookBoardResponseDTO, KotDTO } from "@coastal-view/shared";
 import {
   Flame,
   CheckCircle,
@@ -12,173 +13,221 @@ import {
   VolumeX,
   LogOut,
   X,
-  Sparkles
+  Sparkles,
+  RefreshCw,
+  Clock,
+  Wifi,
+  WifiOff,
+  Eye,
+  Ban
 } from "lucide-react";
+
+type BoardFilter = "mine" | "all";
 
 export const CookKDSPage: React.FC = () => {
   const { user, logout } = useAuth();
+  const {
+    sseStatus,
+    lastSyncAt,
+    activeAlarms,
+    seenAlarm,
+    subscribeKitchenUpdates,
+    resyncAll
+  } = useAlarm();
 
-  // Shift & Audio State
-  const [isOnDuty, setIsOnDuty] = useState(true);
+  const [board, setBoard] = useState<CookBoardResponseDTO | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [filterMode, setFilterMode] = useState<BoardFilter>("mine");
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [audioUnlocked, setAudioUnlocked] = useState(WebAlarmAudio.isAudioUnlocked());
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [showLoadModal, setShowLoadModal] = useState(false);
 
-  // KOT Tickets
-  const [kots, setKots] = useState<KotDTO[]>([]);
-
-  // Reject Item Modal State
+  // Reject Offer / Item Modal State
   const [rejectModalKot, setRejectModalKot] = useState<KotDTO | null>(null);
+  const [rejectReason, setRejectReason] = useState<"out_of_stock" | "too_busy" | "other">("too_busy");
   const [selectedItemId, setSelectedItemId] = useState<string>("");
-  const [rejectReason, setRejectReason] = useState<string>("");
+  const [rejectDetails, setRejectDetails] = useState<string>("");
+
+  // Lead Cook / Manager Sold-Out Menu Control
+  const canManageKitchenExtras = Boolean(user?.leadCook || user?.role === "owner" || user?.role === "manager");
+  const [soldOutModalOpen, setSoldOutModalOpen] = useState(false);
+  const [soldOutItems, setSoldOutItems] = useState<{ id: string; name: string; categoryName: string; isSoldOut: boolean }[]>([]);
+  const [soldOutQuery, setSoldOutQuery] = useState("");
+  const [togglingSoldOutId, setTogglingSoldOutId] = useState<string | null>(null);
   const [rejectLoading, setRejectLoading] = useState(false);
   const [rejectError, setRejectError] = useState("");
 
-  // Toast
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  // Pull-to-refresh touch tracking
+  const pullStartYRef = useRef<number | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // 1. Fetch live tickets
-  const fetchTickets = async () => {
+  const fetchBoard = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true);
     try {
-      // Shift
-      const shiftRes = await fetch("/api/v1/staff/shift");
-      if (shiftRes.ok) {
-        const data = await shiftRes.json();
-        setIsOnDuty(data.shift?.on_duty ?? true);
+      const res = await fetch("/api/v1/kitchen/board", { cache: "no-store" });
+      if (res.ok) {
+        const data: CookBoardResponseDTO = await res.json();
+        setBoard(data);
       }
+    } catch {
+      // keep existing board state while offline
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-      // KOTs
-      const res = await fetch("/api/v1/kitchen/kots");
+  const runReconcileAndRefresh = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/kitchen/reconcile", { method: "POST" });
       if (res.ok) {
         const data = await res.json();
-        setKots(data.kots || []);
+        if (data.board) {
+          setBoard(data.board);
+          setLoading(false);
+          return;
+        }
       }
-    } catch (err) {
-      console.warn("Failed to fetch KDS tickets:", err);
+    } catch {
+      // fallback to normal fetch
+    }
+    await fetchBoard();
+  }, [fetchBoard]);
+
+  // Initial reconcile + load + SSE subscription + 30s safety-net poll + 1s timer tick
+  useEffect(() => {
+    runReconcileAndRefresh();
+    const unsubscribe = subscribeKitchenUpdates(() => {
+      fetchBoard();
+    });
+    const safetyPoll = setInterval(() => {
+      fetchBoard();
+    }, 30_000);
+    const clockTick = setInterval(() => {
+      setNowTick(Date.now());
+    }, 1000);
+
+    return () => {
+      unsubscribe();
+      clearInterval(safetyPoll);
+      clearInterval(clockTick);
+    };
+  }, [fetchBoard, runReconcileAndRefresh, subscribeKitchenUpdates]);
+
+  const handlePullRefresh = async () => {
+    await resyncAll();
+    await fetchBoard(true);
+  };
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (window.scrollY <= 5) {
+      pullStartYRef.current = e.touches[0]?.clientY ?? null;
+    } else {
+      pullStartYRef.current = null;
     }
   };
 
-  useEffect(() => {
-    fetchTickets();
-    const interval = setInterval(fetchTickets, 3000);
-    return () => clearInterval(interval);
-  }, []);
-
-  // 2. Looping Kitchen Alarm on New Tickets
-  useEffect(() => {
-    const hasNewTickets = kots.some(k => k.status === "new");
-    if (hasNewTickets && isOnDuty) {
-      WebAlarmAudio.startAlarm(true);
-    } else {
-      WebAlarmAudio.stopAlarm();
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (pullStartYRef.current === null) return;
+    const endY = e.changedTouches[0]?.clientY ?? 0;
+    if (endY - pullStartYRef.current > 75) {
+      handlePullRefresh();
     }
-  }, [kots, isOnDuty]);
+    pullStartYRef.current = null;
+  };
 
-  // 3. Audio Unlock
   const handleUnlockAudio = async () => {
     const ok = await WebAlarmAudio.unlockAudio();
     setAudioUnlocked(ok);
-    if (ok) {
-      showToast("Kitchen audio chime enabled!");
-    }
+    if (ok) showToast("Kitchen audio buzzer enabled!");
   };
 
-  // 4. Shift Toggle
   const handleToggleShift = async () => {
+    if (!board) return;
     try {
-      const res = await fetch("/api/v1/staff/shift/toggle", { method: "POST" });
+      const nextOnDuty = !board.status.onDuty;
+      const res = await fetch("/api/v1/routing/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ onDuty: nextOnDuty })
+      });
       if (res.ok) {
-        const data = await res.json();
-        setIsOnDuty(data.shift.on_duty);
-        showToast(data.shift.on_duty ? "Chef Station: ON DUTY" : "Chef Station: OFF DUTY");
+        await runReconcileAndRefresh();
+        showToast(nextOnDuty ? "Station: ON DUTY" : "Station: OFF DUTY");
       }
     } catch {
-      showToast("Failed to toggle shift");
+      showToast("Failed to toggle duty");
     }
   };
 
-  // 5. Accept & Start Cooking (Atomic Claim)
   const handleAcceptTicket = async (kotId: string) => {
     try {
       const res = await fetch(`/api/v1/kitchen/kots/${kotId}/accept`, { method: "POST" });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        alert(data.error || "Claim failed. Already accepted by another cook.");
-        fetchTickets();
+        showToast(data.error || "Already taken");
+        await fetchBoard();
         return;
       }
-      showToast("Order accepted! Cooking timer running.");
-      fetchTickets();
+      if (data.board) setBoard(data.board);
+      else await fetchBoard();
+      showToast("Accepted! Cooking timer started.");
     } catch {
-      alert("Error accepting ticket.");
+      showToast("Connection failed");
     }
   };
 
-  // 6. Mark Ready
-  const handleMarkReady = async (kotId: string) => {
-    try {
-      const res = await fetch(`/api/v1/kitchen/kots/${kotId}/ready`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) {
-        alert(data.error || "Failed to mark ready.");
-        return;
-      }
-      showToast("Order ready! Waiter pickup alert dispatched.");
-      fetchTickets();
-    } catch {
-      alert("Error marking ticket ready.");
-    }
+  const openRejectModal = (kot: KotDTO) => {
+    setRejectModalKot(kot);
+    setRejectReason("too_busy");
+    setSelectedItemId(kot.items[0]?.menuItemId || "");
+    setRejectDetails("");
+    setRejectError("");
   };
 
-  // 7. Running Late
-  const handleRunningLate = async (kotId: string, minutes: number = 10) => {
-    try {
-      const res = await fetch(`/api/v1/kitchen/kots/${kotId}/running-late`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ minutes })
-      });
-      if (res.ok) {
-        showToast(`Added +${minutes}m prep time. Waiter notified.`);
-        fetchTickets();
-      }
-    } catch {
-      showToast("Failed to delay ticket.");
-    }
-  };
-
-  // 8. Reject Item (Out of Stock) Submit
-  const handleRejectItemSubmit = async (e: React.FormEvent) => {
+  const handleRejectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rejectModalKot || !selectedItemId || !rejectReason.trim()) return;
+    if (!rejectModalKot) return;
+    if (rejectReason === "out_of_stock" && !selectedItemId) {
+      setRejectError("Please select the out-of-stock item.");
+      return;
+    }
+    if (rejectReason === "other" && !rejectDetails.trim()) {
+      setRejectError("Please enter a reason.");
+      return;
+    }
+
     setRejectLoading(true);
     setRejectError("");
-
     try {
-      const res = await fetch(`/api/v1/kitchen/kots/${rejectModalKot.id}/reject-item`, {
+      const res = await fetch(`/api/v1/kitchen/kots/${rejectModalKot.id}/reject`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          menuItemId: selectedItemId,
-          reason: rejectReason
+          reason: rejectReason,
+          details: rejectDetails.trim() || undefined,
+          menuItemId: rejectReason === "out_of_stock" ? selectedItemId : undefined
         })
       });
-
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setRejectError(data.error || "Failed to reject item");
-        setRejectLoading(false);
+        setRejectError(data.error || "Failed to reject order");
         return;
       }
-
-      showToast("Item marked Sold Out & Waiter alerted!");
       setRejectModalKot(null);
-      setSelectedItemId("");
-      setRejectReason("");
-      fetchTickets();
+      if (data.board) setBoard(data.board);
+      else await fetchBoard();
+      showToast(
+        rejectReason === "out_of_stock"
+          ? "Item marked Sold Out & passed to next cook"
+          : "Order passed to next available cook"
+      );
     } catch {
       setRejectError("Connection failed");
     } finally {
@@ -186,15 +235,113 @@ export const CookKDSPage: React.FC = () => {
     }
   };
 
-  // Columns partition
-  const newTickets = kots.filter(k => k.status === "new");
-  const preparingTickets = kots.filter(k => k.status === "preparing");
-  const readyTickets = kots.filter(k => k.status === "ready");
-
-  // Timer helper
-  const getElapsedSeconds = (createdAt: string) => {
-    return Math.floor((Date.now() - new Date(createdAt).getTime()) / 1000);
+  const handleToggleItemCheck = async (kotId: string, idx: number, checked: boolean) => {
+    try {
+      const res = await fetch(`/api/v1/kitchen/kots/${kotId}/items/${idx}/toggle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ checked })
+      });
+      if (res.ok) {
+        await fetchBoard();
+      }
+    } catch {
+      // ignore transient
+    }
   };
+
+  const handleMarkReady = async (kotId: string) => {
+    try {
+      const res = await fetch(`/api/v1/kitchen/kots/${kotId}/ready`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Failed to mark ready");
+        return;
+      }
+      if (data.board) setBoard(data.board);
+      else await fetchBoard();
+      showToast("Order ready! Waiter notified.");
+    } catch {
+      showToast("Error marking ticket ready");
+    }
+  };
+
+  const handleRunningLate = async (kotId: string, minutes = 10) => {
+    try {
+      const res = await fetch(`/api/v1/kitchen/kots/${kotId}/running-late`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ minutes })
+      });
+      if (res.ok) {
+        showToast(`Added +${minutes}m prep time`);
+        await fetchBoard();
+      }
+    } catch {
+      showToast("Failed to add delay");
+    }
+  };
+
+  const handleTakeOver = async (kotId: string) => {
+    try {
+      const res = await fetch(`/api/v1/kitchen/kots/${kotId}/take-over`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Cook take-over from KDS" })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (data.board) setBoard(data.board);
+        else await fetchBoard();
+        showToast("Ticket taken over!");
+      } else {
+        showToast(data.error || "Not permitted to take over");
+      }
+    } catch {
+      showToast("Failed to take over ticket");
+    }
+  };
+
+  const openSoldOutDrawer = async () => {
+    setSoldOutModalOpen(true);
+    try {
+      const res = await fetch("/api/v1/orders/menu");
+      if (res.ok) {
+        const data = await res.json();
+        setSoldOutItems(
+          (data.items || []).map((it: any) => ({
+            id: it.id,
+            name: it.name,
+            categoryName: it.categoryName || "Menu",
+            isSoldOut: Boolean(it.isSoldOut)
+          }))
+        );
+      }
+    } catch {
+      showToast("Failed to load menu items");
+    }
+  };
+
+  const handleToggleSoldOut = async (itemId: string) => {
+    setTogglingSoldOutId(itemId);
+    try {
+      const res = await fetch(`/api/v1/orders/menu/${itemId}/toggle-sold-out`, { method: "PATCH" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Failed to update sold-out status");
+        return;
+      }
+      setSoldOutItems(prev => prev.map(it => (it.id === itemId ? { ...it, isSoldOut: Boolean(data.isSoldOut) } : it)));
+      showToast(data.isSoldOut ? "Item marked Sold Out" : "Item marked Available");
+    } catch {
+      showToast("Connection failed");
+    } finally {
+      setTogglingSoldOutId(null);
+    }
+  };
+
+  const getElapsedSeconds = (iso: string) =>
+    Math.max(0, Math.floor((nowTick - new Date(iso).getTime()) / 1000));
 
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -202,451 +349,686 @@ export const CookKDSPage: React.FC = () => {
     return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
   };
 
+  const getTargetLabel = (t: KotDTO) =>
+    t.tableNumber ? `TABLE ${t.tableNumber}` : t.roomNumber ? `ROOM ${t.roomNumber}` : "TAKEAWAY";
+
+  const incomingForYou = board?.incomingForYou || [];
+  const preparingMine = board?.preparingMine || [];
+  const readyForPickup = board?.readyForPickup || [];
+  const allKitchenOthers = (board?.allKitchen || []).filter(
+    k => !k.offeredToMe && !k.assignedToMe
+  );
+
+  const amberMin = board?.timerThresholds?.amberMinutes ?? 10;
+  const redMin = board?.timerThresholds?.redMinutes ?? 20;
+  const isTrulyEmpty =
+    !loading &&
+    sseStatus === "live" &&
+    incomingForYou.length === 0 &&
+    preparingMine.length === 0 &&
+    readyForPickup.length === 0 &&
+    (filterMode === "mine" || allKitchenOthers.length === 0);
+
+  const matchingKitchenAlarm = activeAlarms.find(
+    a => a.alarmType === "order_for_kitchen" || incomingForYou.some(k => k.id === a.kotId)
+  );
+
   return (
-    <div className="min-h-screen bg-gray-950 text-white font-sans flex flex-col selection:bg-orange-500 selection:text-white">
-      {/* Sound Warning Banner */}
+    <div
+      className="min-h-screen w-full max-w-full overflow-x-hidden bg-gray-950 text-white font-sans flex flex-col selection:bg-orange-500 selection:text-white"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      data-testid="cook-kds-page"
+    >
+      {/* Sound Unlock Banner */}
       {!audioUnlocked && (
-        <div
+        <button
+          type="button"
           onClick={handleUnlockAudio}
-          className="bg-orange-600 hover:bg-orange-700 text-white text-xs px-4 py-2 font-bold flex items-center justify-between cursor-pointer shadow-lg"
+          className="w-full bg-orange-600 hover:bg-orange-700 text-white text-xs px-3 py-2 font-bold flex items-center justify-between gap-2 text-left cursor-pointer"
         >
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={18} className="animate-pulse" />
-            <span>Kitchen audio buzzer is blocked by browser. Tap to enable live kitchen alerts.</span>
-          </div>
-          <button className="bg-white text-orange-950 px-3 py-1 rounded-full text-xs font-black uppercase">
-            Enable Chime
-          </button>
-        </div>
+          <span className="flex items-center gap-2 min-w-0">
+            <AlertTriangle size={16} className="shrink-0 animate-pulse" />
+            <span className="truncate">Tap to enable kitchen sound buzzer</span>
+          </span>
+          <span className="bg-white text-orange-950 px-2.5 py-1 rounded-full text-[11px] font-black uppercase shrink-0">
+            Enable
+          </span>
+        </button>
       )}
 
-      {/* Top Header */}
-      <div className="px-6 pt-3">
-        <StaffStatusBar onStatusChange={(onDuty) => setIsOnDuty(onDuty)} />
-      </div>
-      <header className="bg-gray-900 border-b border-gray-800 px-6 py-4 flex items-center justify-between shadow-xl">
-        <div className="flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-orange-600/20 text-orange-400 border border-orange-500/30 flex items-center justify-center font-black">
-            <Flame size={28} />
+      {/* Compact Single-Line Header (360px safe, zero wrap/clip) */}
+      <header className="bg-gray-900 border-b border-gray-800 px-3 py-2.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-orange-600/20 text-orange-400 border border-orange-500/30 flex items-center justify-center shrink-0">
+            <Flame size={20} />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-black tracking-tight text-white">Kitchen Display System</h1>
-              <span className="text-xs bg-orange-600 text-white font-black px-2.5 py-0.5 rounded-full uppercase">
-                Chef Station
-              </span>
-            </div>
-            <p className="text-xs text-gray-400">
-              Logged in: <span className="font-bold text-gray-200">{user?.fullName || "Chef"}</span>
+          <div className="min-w-0">
+            <h1 className="text-base font-black tracking-tight text-white leading-tight truncate">
+              Kitchen
+            </h1>
+            <p className="text-xs text-gray-400 truncate">
+              {board?.cookName || user?.fullName || "Chef"}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          {/* Shift Switch */}
+        <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
           <button
+            type="button"
             onClick={handleToggleShift}
-            className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-black transition-all ${
-              isOnDuty
-                ? "bg-emerald-600 text-white ring-2 ring-emerald-500/50"
-                : "bg-gray-800 text-gray-400 hover:bg-gray-700"
+            data-testid="header-duty-btn"
+            className={`px-2.5 py-1.5 min-h-[38px] rounded-xl text-xs font-black whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
+              board?.status.onDuty !== false
+                ? "bg-emerald-600 text-white"
+                : "bg-gray-800 text-gray-300 border border-gray-700"
             }`}
           >
-            <div className={`w-2.5 h-2.5 rounded-full ${isOnDuty ? "bg-white animate-pulse" : "bg-gray-500"}`} />
-            {isOnDuty ? "On Duty" : "Off Duty"}
+            <span
+              className={`w-2 h-2 rounded-full ${
+                board?.status.onDuty !== false ? "bg-white animate-pulse" : "bg-gray-500"
+              }`}
+            />
+            <span>{board?.status.onDuty !== false ? "On Duty" : "Off Duty"}</span>
           </button>
 
-          {/* Audio toggle */}
           <button
+            type="button"
             onClick={handleUnlockAudio}
-            className={`p-2.5 rounded-2xl border transition-colors ${
+            aria-label="Toggle Sound"
+            className={`p-2 min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center cursor-pointer ${
               audioUnlocked
-                ? "border-orange-500/40 text-orange-400 bg-orange-500/10"
-                : "border-gray-800 text-gray-500 hover:bg-gray-800"
+                ? "border-orange-500/50 text-orange-400 bg-orange-500/10"
+                : "border-gray-700 text-gray-400 bg-gray-800"
             }`}
-            title="Audio Buzzer"
           >
-            {audioUnlocked ? <Volume2 size={20} /> : <VolumeX size={20} />}
+            {audioUnlocked ? <Volume2 size={18} /> : <VolumeX size={18} />}
           </button>
 
-          {/* Logout */}
           <button
+            type="button"
             onClick={() => logout()}
-            className="p-2.5 rounded-2xl border border-gray-800 text-gray-400 hover:text-red-400 hover:bg-gray-800 transition-colors"
-            title="Sign Out"
+            aria-label="Sign Out"
+            className="p-2 min-h-[38px] min-w-[38px] rounded-xl border border-gray-700 bg-gray-800 text-gray-300 hover:text-red-400 flex items-center justify-center cursor-pointer"
           >
-            <LogOut size={20} />
+            <LogOut size={18} />
           </button>
         </div>
       </header>
 
-      {/* Toast */}
-      {toastMessage && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-orange-600 text-white px-6 py-3 rounded-2xl shadow-2xl font-black text-sm flex items-center gap-2 animate-bounce">
-          <Sparkles size={18} />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-
-      {/* KDS 3-Column Ticket Board */}
-      <div className="flex-1 p-6 grid grid-cols-1 md:grid-cols-3 gap-6 overflow-hidden">
-        {/* COLUMN 1: NEW (UNCLAIMED TICKETS) */}
-        <div className="bg-gray-900/60 border border-gray-800 rounded-3xl p-4 flex flex-col space-y-4">
-          <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 rounded-full bg-orange-500 animate-ping" />
-              <h2 className="text-base font-black tracking-wide text-orange-400 uppercase">
-                1. New Incoming ({newTickets.length})
-              </h2>
-            </div>
-            {newTickets.length > 0 && (
-              <span className="text-[10px] bg-orange-500/20 text-orange-400 border border-orange-500/30 px-2 py-0.5 rounded-full font-bold animate-pulse">
-                Looping Buzzer
-              </span>
-            )}
-          </div>
-
-          <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-            {newTickets.length === 0 ? (
-              <div className="text-center py-20 text-gray-600 text-sm font-semibold">
-                No new orders waiting. Kitchen is clear.
-              </div>
-            ) : (
-              newTickets.map(ticket => {
-                const elapsed = getElapsedSeconds(ticket.createdAt);
-                const targetText = ticket.tableNumber
-                  ? `TABLE ${ticket.tableNumber}`
-                  : (ticket.roomNumber ? `ROOM ${ticket.roomNumber}` : "TAKEAWAY");
-
-                return (
-                  <div
-                    key={ticket.id}
-                    className="bg-gray-900 border-2 border-orange-500/80 rounded-3xl p-5 shadow-2xl space-y-4 animate-in fade-in"
-                  >
-                    {/* Header */}
-                    <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-                      <div>
-                        <div className="text-2xl font-black text-white tracking-tight">
-                          {targetText}
-                        </div>
-                        <div className="text-xs text-orange-400 font-mono font-bold mt-0.5">
-                          {ticket.kotNumber}
-                        </div>
-                      </div>
-
-                      <div className="text-right">
-                        <div className="text-lg font-black font-mono text-orange-400">
-                          {formatTimer(elapsed)}
-                        </div>
-                        <div className="text-[10px] text-gray-400 font-medium">
-                          {ticket.source === "waiter" ? `Waiter: ${ticket.placedByName || "Staff"}` : "Guest Portal"}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Items */}
-                    <div className="space-y-2 py-1">
-                      {ticket.items.map((it, idx) => (
-                        <div key={idx} className="flex items-start justify-between">
-                          <div className="flex items-start gap-2">
-                            <span className="text-lg font-black text-orange-400 w-6">
-                              {it.quantity}x
-                            </span>
-                            <div>
-                              <div className="text-base font-bold text-gray-100">{it.itemName}</div>
-                              {it.modifiers && it.modifiers.length > 0 && (
-                                <div className="text-xs text-emerald-400 font-semibold mt-0.5">
-                                  [{it.modifiers.join(", ")}]
-                                </div>
-                              )}
-                              {it.notes && (
-                                <div className="text-xs text-gray-400 italic mt-0.5">
-                                  Note: {it.notes}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Actions */}
-                    <div className="pt-2 flex gap-2">
-                      <button
-                        data-testid={`cook-accept-btn-${ticket.id}`}
-                        onClick={() => handleAcceptTicket(ticket.id)}
-                        className="flex-1 bg-orange-600 hover:bg-orange-500 text-white font-black text-sm py-3.5 rounded-2xl shadow-xl transition-transform active:scale-95 flex items-center justify-center gap-2"
-                      >
-                        <Flame size={18} />
-                        Accept & Start
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setRejectModalKot(ticket);
-                          if (ticket.items.length > 0) setSelectedItemId(ticket.items[0].menuItemId);
-                        }}
-                        className="bg-gray-800 hover:bg-red-900/50 text-red-400 border border-red-500/30 px-3 py-2 rounded-2xl text-xs font-bold"
-                        title="Reject item (Out of Stock)"
-                      >
-                        Out of Stock
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
+      {/* Connection Status + Last Updated + Mine/All Filter Bar */}
+      <div className="bg-gray-900/70 border-b border-gray-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2">
+          <span
+            data-testid="kds-connection-badge"
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold border ${
+              sseStatus === "live"
+                ? "bg-emerald-950 text-emerald-300 border-emerald-700"
+                : sseStatus === "reconnecting"
+                ? "bg-amber-950 text-amber-300 border-amber-700"
+                : "bg-red-950 text-red-300 border-red-700"
+            }`}
+          >
+            {sseStatus === "offline" ? <WifiOff size={12} /> : <Wifi size={12} />}
+            {sseStatus === "live" ? "Live" : sseStatus === "reconnecting" ? "Reconnecting" : "Offline"}
+          </span>
+          <span className="text-[11px] text-gray-400">
+            {lastSyncAt
+              ? `Updated ${new Date(lastSyncAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`
+              : "Syncing..."}
+          </span>
+          <button
+            type="button"
+            onClick={handlePullRefresh}
+            className="p-1 rounded-lg bg-gray-800 border border-gray-700 text-gray-300 hover:text-white cursor-pointer"
+            title="Refresh now"
+          >
+            <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} />
+          </button>
         </div>
 
-        {/* COLUMN 2: PREPARING (COOKING IN PROGRESS) */}
-        <div className="bg-gray-900/60 border border-gray-800 rounded-3xl p-4 flex flex-col space-y-4">
-          <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 rounded-full bg-blue-500" />
-              <h2 className="text-base font-black tracking-wide text-blue-400 uppercase">
-                2. Preparing ({preparingTickets.length})
-              </h2>
-            </div>
-            <span className="text-xs text-gray-400 font-medium">Timer turns Red &gt; 20m</span>
-          </div>
-
-          <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-            {preparingTickets.length === 0 ? (
-              <div className="text-center py-20 text-gray-600 text-sm font-semibold">
-                No orders currently in preparation.
-              </div>
-            ) : (
-              preparingTickets.map(ticket => {
-                const elapsed = getElapsedSeconds(ticket.createdAt);
-                const isAmber = elapsed >= 600 && elapsed < 1200; // 10-20m
-                const isRed = elapsed >= 1200; // > 20m
-
-                const targetText = ticket.tableNumber
-                  ? `TABLE ${ticket.tableNumber}`
-                  : (ticket.roomNumber ? `ROOM ${ticket.roomNumber}` : "TAKEAWAY");
-
-                return (
-                  <div
-                    key={ticket.id}
-                    className={`bg-gray-900 rounded-3xl p-5 shadow-xl space-y-4 border-2 transition-all ${
-                      isRed
-                        ? "border-red-500 shadow-red-900/30 animate-pulse"
-                        : isAmber
-                        ? "border-amber-500 shadow-amber-900/20"
-                        : "border-blue-500/60"
-                    }`}
-                  >
-                    {/* Header */}
-                    <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-                      <div>
-                        <div className="text-2xl font-black text-white tracking-tight">
-                          {targetText}
-                        </div>
-                        <div className="text-xs text-blue-400 font-mono font-bold mt-0.5">
-                          {ticket.kotNumber}
-                        </div>
-                      </div>
-
-                      <div className="text-right">
-                        <div
-                          className={`text-2xl font-black font-mono ${
-                            isRed ? "text-red-400" : isAmber ? "text-amber-400" : "text-blue-400"
-                          }`}
-                        >
-                          {formatTimer(elapsed)}
-                        </div>
-                        <div className="text-[10px] text-gray-400">
-                          Accepted by: <span className="font-bold text-gray-200">{ticket.acceptedByName || "Chef"}</span>
-                        </div>
-                        {ticket.acceptedBy && ticket.acceptedBy !== user?.id && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await fetch(`/api/v1/kitchen/kots/${ticket.id}/take-over`, {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ reason: "Cook take over on KDS" })
-                              });
-                              fetchTickets();
-                            }}
-                            className="mt-1 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold"
-                          >
-                            Take over
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Items */}
-                    <div className="space-y-2 py-1">
-                      {ticket.items.map((it, idx) => (
-                        <div key={idx} className="flex items-start justify-between">
-                          <div className="flex items-start gap-2">
-                            <span className="text-lg font-black text-blue-400 w-6">
-                              {it.quantity}x
-                            </span>
-                            <div>
-                              <div className="text-base font-bold text-gray-100">{it.itemName}</div>
-                              {it.modifiers && it.modifiers.length > 0 && (
-                                <div className="text-xs text-emerald-400 font-semibold mt-0.5">
-                                  [{it.modifiers.join(", ")}]
-                                </div>
-                              )}
-                              {it.notes && (
-                                <div className="text-xs text-gray-400 italic mt-0.5">
-                                  Note: {it.notes}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Actions */}
-                    <div className="pt-2 flex items-center gap-2">
-                      <button
-                        data-testid={`cook-ready-btn-${ticket.id}`}
-                        onClick={() => handleMarkReady(ticket.id)}
-                        className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm py-3.5 rounded-2xl shadow-xl transition-transform active:scale-95 flex items-center justify-center gap-2"
-                      >
-                        <CheckCircle size={18} />
-                        Mark Ready
-                      </button>
-
-                      <button
-                        onClick={() => handleRunningLate(ticket.id, 10)}
-                        className="bg-gray-800 hover:bg-gray-700 text-amber-400 border border-gray-700 px-3 py-3 rounded-2xl text-xs font-bold"
-                        title="Running Late (+10 min)"
-                      >
-                        +10m Late
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        {/* COLUMN 3: READY (AWAITING WAITER PICKUP) */}
-        <div className="bg-gray-900/60 border border-gray-800 rounded-3xl p-4 flex flex-col space-y-4">
-          <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-            <div className="flex items-center gap-2">
-              <div className="w-3 h-3 rounded-full bg-emerald-500" />
-              <h2 className="text-base font-black tracking-wide text-emerald-400 uppercase">
-                3. Ready for Pickup ({readyTickets.length})
-              </h2>
-            </div>
-            <span className="text-xs text-emerald-400/80 font-medium">Waiters Alerted</span>
-          </div>
-
-          <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-            {readyTickets.length === 0 ? (
-              <div className="text-center py-20 text-gray-600 text-sm font-semibold">
-                No orders waiting for pickup.
-              </div>
-            ) : (
-              readyTickets.map(ticket => {
-                const targetText = ticket.tableNumber
-                  ? `TABLE ${ticket.tableNumber}`
-                  : (ticket.roomNumber ? `ROOM ${ticket.roomNumber}` : "TAKEAWAY");
-
-                return (
-                  <div
-                    key={ticket.id}
-                    className="bg-gray-900 border-2 border-emerald-500/50 rounded-3xl p-5 shadow-lg space-y-3"
-                  >
-                    <div className="flex items-center justify-between border-b border-gray-800 pb-2">
-                      <div>
-                        <div className="text-2xl font-black text-emerald-300">
-                          {targetText}
-                        </div>
-                        <div className="text-xs text-gray-400 font-mono mt-0.5">
-                          {ticket.kotNumber}
-                        </div>
-                      </div>
-                      <span className="text-[11px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2.5 py-1 rounded-full font-bold">
-                        Cooked & Waiting
-                      </span>
-                    </div>
-
-                    <div className="text-xs text-gray-300 space-y-1">
-                      {ticket.items.map((it, idx) => (
-                        <div key={idx} className="font-semibold">
-                          {it.quantity}x {it.itemName}
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="text-[11px] text-gray-400 border-t border-gray-800/80 pt-2 flex items-center justify-between">
-                      <span>Placing Waiter: <span className="font-bold text-gray-200">{ticket.placedByName || "Waiter"}</span></span>
-                      <span className="text-emerald-400 font-mono">Alarm ringing</span>
-                    </div>
-                  </div>
-                );
-              })
-            )}
+        {/* Mine / All Filter Switch + Lead Cook Sold Out */}
+        <div className="flex items-center gap-1.5">
+          {canManageKitchenExtras && (
+            <button
+              type="button"
+              onClick={openSoldOutDrawer}
+              data-testid="kds-sold-out-btn"
+              className="px-2.5 py-1 rounded-lg text-xs font-black bg-amber-600/90 hover:bg-amber-500 text-white whitespace-nowrap flex items-center gap-1 cursor-pointer"
+              title="Mark kitchen items sold out"
+            >
+              <Ban size={12} />
+              <span>Sold Out</span>
+            </button>
+          )}
+          <div className="flex bg-gray-800 p-0.5 rounded-lg border border-gray-700">
+            <button
+              type="button"
+              onClick={() => setFilterMode("mine")}
+              className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                filterMode === "mine" ? "bg-orange-600 text-white" : "text-gray-400"
+              }`}
+            >
+              Mine
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode("all")}
+              className={`px-3 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                filterMode === "all" ? "bg-orange-600 text-white" : "text-gray-400"
+              }`}
+            >
+              All ({board?.allKitchen.length || 0})
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Out of Stock Rejection Modal */}
-      {rejectModalKot && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleRejectItemSubmit}
-            className="bg-gray-900 border border-gray-800 rounded-3xl p-6 max-w-sm w-full space-y-4 shadow-2xl text-white"
+      {/* Dark Status & Availability Card */}
+      <div className="px-3 pt-3">
+        <StaffStatusBar
+          theme="dark"
+          hideOffers={true}
+          statusOverride={board?.status}
+          loadOverride={board?.load}
+          onLoadClick={() => setShowLoadModal(true)}
+          onAfterStatusAction={runReconcileAndRefresh}
+        />
+      </div>
+
+      {/* Seen Snooze Bar when alarm is actively ringing for this cook */}
+      {matchingKitchenAlarm && (
+        <div className="px-3 pt-2">
+          <div className="bg-rose-950 border border-rose-500 rounded-xl p-2.5 flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-rose-200 truncate">
+              Alarm ringing: {matchingKitchenAlarm.title}
+            </span>
+            <button
+              type="button"
+              onClick={() => seenAlarm(matchingKitchenAlarm.id)}
+              className="px-3 py-1.5 min-h-[38px] rounded-lg bg-rose-600 text-white text-xs font-black flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <Eye size={14} />
+              Seen (60s)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Feedback Banner (never overlaps action buttons) */}
+      {toastMessage && (
+        <div className="px-3 pt-2">
+          <div className="bg-orange-600 text-white px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-2">
+            <Sparkles size={14} className="shrink-0" />
+            <span>{toastMessage}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Main Board */}
+      <main className="flex-1 p-3 space-y-4">
+        {isTrulyEmpty ? (
+          <div
+            data-testid="kds-empty-state"
+            className="bg-gray-900 border border-gray-800 rounded-2xl p-8 text-center text-gray-400"
           >
-            <div className="flex items-center justify-between border-b border-gray-800 pb-3">
-              <h3 className="font-black text-red-400 text-base flex items-center gap-2">
-                <XCircle size={20} />
-                Reject Item (Out of Stock)
+            <p className="text-base font-bold text-gray-200">No orders waiting</p>
+            <p className="text-xs text-gray-500 mt-1">
+              Connected live. New kitchen tickets will appear here immediately.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* 1. INCOMING FOR YOU (Offered to me) */}
+            <section
+              data-testid="section-incoming"
+              className="bg-gray-900 border border-orange-500/40 rounded-2xl p-3 space-y-3"
+            >
+              <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+                <h2 className="text-sm font-black uppercase tracking-wide text-orange-400 flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-orange-500 animate-ping" />
+                  1. Incoming For You ({incomingForYou.length})
+                </h2>
+              </div>
+
+              {incomingForYou.length === 0 ? (
+                <p className="text-xs text-gray-500 py-4 text-center">No incoming offers for you.</p>
+              ) : (
+                incomingForYou.map(ticket => {
+                  const waitSec = getElapsedSeconds(ticket.createdAt);
+                  const expiresSec = ticket.offerExpiresAt
+                    ? Math.max(0, Math.floor((new Date(ticket.offerExpiresAt).getTime() - nowTick) / 1000))
+                    : null;
+
+                  return (
+                    <article
+                      key={ticket.id}
+                      data-testid={`incoming-ticket-${ticket.id}`}
+                      className="bg-gray-950 border-2 border-orange-500 rounded-2xl p-3.5 space-y-3 shadow-lg"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-lg font-black text-white leading-tight">
+                            {getTargetLabel(ticket)}
+                          </div>
+                          <div className="text-xs text-orange-300 font-bold mt-0.5">
+                            {ticket.kotNumber} · {ticket.source.replace("_", " ")}
+                          </div>
+                          {ticket.waiterName && (
+                            <div className="text-xs text-gray-400">Waiter: {ticket.waiterName}</div>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0">
+                          {expiresSec !== null && (
+                            <div className="text-xs font-black bg-orange-600 text-white px-2.5 py-1 rounded-lg">
+                              Expires {formatTimer(expiresSec)}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-gray-400 mt-1 flex items-center justify-end gap-1">
+                            <Clock size={11} />
+                            Wait {formatTimer(waitSec)}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Items (never empty!) */}
+                      {ticket.hasMissingItems || ticket.items.length === 0 ? (
+                        <div className="bg-red-950/80 border border-red-500 rounded-xl p-3 text-xs text-red-200 font-bold">
+                          Error: Order has no items — manager alerted. Do not cook blind.
+                        </div>
+                      ) : (
+                        <ul className="space-y-1.5 border-t border-b border-gray-800 py-2.5">
+                          {ticket.items.map((item, idx) => (
+                            <li key={idx} className="text-base font-bold text-white leading-snug">
+                              <span className="text-orange-400 mr-1.5">{item.quantity}x</span>
+                              <span>{item.itemName}</span>
+                              {item.variantName && (
+                                <span className="text-xs text-gray-400 ml-1">({item.variantName})</span>
+                              )}
+                              {item.modifiers && item.modifiers.length > 0 && (
+                                <div className="text-xs text-amber-300 font-normal pl-5">
+                                  + {item.modifiers.join(", ")}
+                                </div>
+                              )}
+                              {item.notes && (
+                                <div className="text-xs text-sky-300 font-normal pl-5">
+                                  Note: {item.notes}
+                                </div>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {ticket.notes && (
+                        <div className="text-xs bg-gray-900 border border-gray-800 rounded-lg px-2.5 py-1.5 text-amber-200">
+                          Order Note: {ticket.notes}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleAcceptTicket(ticket.id)}
+                          data-testid={`accept-ticket-${ticket.id}`}
+                          className="min-h-[48px] bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-black text-sm rounded-xl px-3 py-2.5 cursor-pointer"
+                        >
+                          ACCEPT & START
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openRejectModal(ticket)}
+                          data-testid={`reject-ticket-${ticket.id}`}
+                          className="min-h-[48px] bg-gray-800 hover:bg-rose-900/60 border border-rose-500/60 text-rose-200 font-black text-sm rounded-xl px-3 py-2.5 cursor-pointer"
+                        >
+                          REJECT
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })
+              )}
+            </section>
+
+            {/* 2. PREPARING (Mine) */}
+            <section
+              data-testid="section-preparing"
+              className="bg-gray-900 border border-gray-800 rounded-2xl p-3 space-y-3"
+            >
+              <div className="flex items-center justify-between border-b border-gray-800 pb-2 gap-2">
+                <h2 className="text-sm font-black uppercase tracking-wide text-sky-400">
+                  2. Preparing ({preparingMine.length})
+                </h2>
+                <span className="text-[11px] text-gray-400">
+                  Timer turns Red &gt; {redMin}m
+                </span>
+              </div>
+
+              {preparingMine.length === 0 ? (
+                <p className="text-xs text-gray-500 py-4 text-center">No tickets currently preparing.</p>
+              ) : (
+                preparingMine.map(ticket => {
+                  const elapsed = getElapsedSeconds(ticket.acceptedAt || ticket.createdAt);
+                  const isRed = elapsed >= redMin * 60;
+                  const isAmber = !isRed && elapsed >= amberMin * 60;
+                  const timerStatusLabel = isRed ? "Late" : isAmber ? "Warning" : "On time";
+                  const timerBadgeClass = isRed
+                    ? "bg-red-950 text-red-200 border-red-500"
+                    : isAmber
+                    ? "bg-amber-950 text-amber-200 border-amber-500"
+                    : "bg-emerald-950 text-emerald-200 border-emerald-500";
+
+                  return (
+                    <article
+                      key={ticket.id}
+                      data-testid={`preparing-ticket-${ticket.id}`}
+                      className="bg-gray-950 border border-gray-700 rounded-2xl p-3.5 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-lg font-black text-white">{getTargetLabel(ticket)}</div>
+                          <div className="text-xs text-gray-400">
+                            {ticket.kotNumber} {ticket.waiterName ? `· ${ticket.waiterName}` : ""}
+                          </div>
+                        </div>
+                        <div className={`text-xs font-black px-2.5 py-1 rounded-lg border shrink-0 ${timerBadgeClass}`}>
+                          {formatTimer(elapsed)} · {timerStatusLabel}
+                        </div>
+                      </div>
+
+                      {ticket.hasMissingItems || ticket.items.length === 0 ? (
+                        <div className="bg-red-950/80 border border-red-500 rounded-xl p-3 text-xs text-red-200 font-bold">
+                          Error: Order has no items — manager alerted.
+                        </div>
+                      ) : (
+                        <ul className="space-y-1 border-t border-b border-gray-800 py-2">
+                          {ticket.items.map((item, idx) => {
+                            const checked = Boolean(ticket.itemChecks?.[String(idx)]);
+                            return (
+                              <li key={idx}>
+                                <label className="flex items-start gap-2.5 min-h-[44px] py-1.5 px-1 rounded-lg hover:bg-gray-900 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={e => handleToggleItemCheck(ticket.id, idx, e.target.checked)}
+                                    className="w-5 h-5 mt-0.5 accent-emerald-500 rounded shrink-0"
+                                  />
+                                  <span
+                                    className={`text-base font-bold ${
+                                      checked ? "line-through text-gray-500" : "text-white"
+                                    }`}
+                                  >
+                                    {item.quantity}x {item.itemName}
+                                    {item.modifiers && item.modifiers.length > 0 && (
+                                      <span className="block text-xs text-amber-300 font-normal">
+                                        + {item.modifiers.join(", ")}
+                                      </span>
+                                    )}
+                                    {item.notes && (
+                                      <span className="block text-xs text-sky-300 font-normal">
+                                        Note: {item.notes}
+                                      </span>
+                                    )}
+                                  </span>
+                                </label>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleMarkReady(ticket.id)}
+                          data-testid={`ready-ticket-${ticket.id}`}
+                          className="flex-1 min-h-[48px] bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm rounded-xl px-3 py-2.5 flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <CheckCircle size={18} />
+                          MARK READY
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRunningLate(ticket.id, 10)}
+                          className="min-h-[48px] bg-gray-800 hover:bg-gray-700 border border-gray-700 text-amber-300 font-bold text-xs rounded-xl px-3 cursor-pointer"
+                        >
+                          +10m
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })
+              )}
+            </section>
+
+            {/* 3. READY FOR PICKUP */}
+            <section
+              data-testid="section-ready"
+              className="bg-gray-900 border border-gray-800 rounded-2xl p-3 space-y-3"
+            >
+              <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+                <h2 className="text-sm font-black uppercase tracking-wide text-emerald-400">
+                  3. Ready ({readyForPickup.length})
+                </h2>
+                <span className="text-[11px] text-gray-400">Waiting for pickup</span>
+              </div>
+
+              {readyForPickup.length === 0 ? (
+                <p className="text-xs text-gray-500 py-4 text-center">No orders waiting for pickup.</p>
+              ) : (
+                readyForPickup.map(ticket => (
+                  <article
+                    key={ticket.id}
+                    data-testid={`ready-card-${ticket.id}`}
+                    className="bg-gray-950 border border-emerald-700/60 rounded-2xl p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-lg font-black text-white">{getTargetLabel(ticket)}</div>
+                      <span className="text-xs font-bold bg-emerald-950 text-emerald-300 border border-emerald-600 px-2 py-0.5 rounded-lg">
+                        READY
+                      </span>
+                    </div>
+                    <div className="text-xs text-emerald-300 font-semibold">
+                      Waiter: {ticket.waiterName || "Assigned Waiter"}
+                    </div>
+                    <div className="text-xs text-gray-400">
+                      {ticket.kotNumber} · {ticket.items.map(i => `${i.quantity}x ${i.itemName}`).join(", ")}
+                    </div>
+                  </article>
+                ))
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* 4. ALL KITCHEN (Other cooks' tickets, read-only with Take over) */}
+        {(filterMode === "all" || allKitchenOthers.length > 0) && (
+          <section
+            data-testid="section-all-kitchen"
+            className="bg-gray-900 border border-gray-800 rounded-2xl p-3 space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+              <h2 className="text-sm font-black uppercase tracking-wide text-gray-300">
+                4. All Kitchen ({allKitchenOthers.length} other)
+              </h2>
+              <span className="text-[11px] text-gray-400">
+                {canManageKitchenExtras ? "Lead Cook / Manager can Take over" : "Read-only"}
+              </span>
+            </div>
+
+            {allKitchenOthers.length === 0 ? (
+              <p className="text-xs text-gray-500 py-3 text-center">No tickets assigned to other cooks.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {allKitchenOthers.map(ticket => (
+                  <article
+                    key={ticket.id}
+                    data-testid={`other-ticket-${ticket.id}`}
+                    className="bg-gray-950 border border-gray-800 rounded-xl p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-base font-black text-white">{getTargetLabel(ticket)}</div>
+                        <div className="text-xs text-gray-400">
+                          {ticket.kotNumber} · {ticket.status.toUpperCase()}
+                        </div>
+                      </div>
+                      <span className="text-xs bg-gray-800 text-gray-300 px-2 py-1 rounded-lg">
+                        {ticket.acceptedByName || "Queued"}
+                      </span>
+                    </div>
+                    <ul className="text-sm text-gray-200 space-y-0.5">
+                      {ticket.items.map((it, idx) => (
+                        <li key={idx}>
+                          {it.quantity}x {it.itemName}
+                        </li>
+                      ))}
+                    </ul>
+                    {ticket.canTakeOver && canManageKitchenExtras && (
+                      <button
+                        type="button"
+                        onClick={() => handleTakeOver(ticket.id)}
+                        className="w-full min-h-[44px] bg-gray-800 hover:bg-gray-700 border border-gray-600 text-white text-xs font-black rounded-xl cursor-pointer"
+                      >
+                        Take over
+                      </button>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+
+      {/* Tappable Load Breakdown Modal */}
+      {showLoadModal && board && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-gray-900 border border-gray-700 rounded-2xl max-w-md w-full p-4 space-y-3 text-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+              <h3 className="text-base font-black">
+                Load {board.load.currentLoad} of {board.load.capacity}
               </h3>
               <button
                 type="button"
+                onClick={() => setShowLoadModal(false)}
+                className="p-1.5 rounded-lg bg-gray-800 text-gray-300 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            {board.load.hasMismatch && (
+              <div className="bg-red-950 border border-red-500 rounded-xl p-2.5 text-xs text-red-200 font-semibold">
+                Load mismatch detected ({board.load.unknownJobs.length} unknown job). Reconciliation runs every minute.
+              </div>
+            )}
+            {board.load.items.length === 0 ? (
+              <p className="text-xs text-gray-400 py-4 text-center">No active tickets in your load.</p>
+            ) : (
+              <ul className="space-y-2 max-h-72 overflow-y-auto">
+                {board.load.items.map((item, idx) => (
+                  <li
+                    key={idx}
+                    className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                      item.isUnknownJob
+                        ? "bg-red-950/60 border-red-500 text-red-200"
+                        : "bg-gray-950 border-gray-800 text-gray-100"
+                    }`}
+                  >
+                    <div>
+                      <div className="font-bold">
+                        {item.isUnknownJob ? "Unknown job" : item.title}
+                      </div>
+                      <div className="text-[11px] text-gray-400">{item.targetLabel}</div>
+                    </div>
+                    <span className="font-black">+{item.weight}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Reject Reason Modal */}
+      {rejectModalKot && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleRejectSubmit}
+            className="bg-gray-900 border border-gray-700 rounded-2xl max-w-md w-full p-4 space-y-3 text-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+              <div className="flex items-center gap-2 text-rose-400 font-black text-sm">
+                <XCircle size={18} />
+                <span>Reject {rejectModalKot.kotNumber}</span>
+              </div>
+              <button
+                type="button"
                 onClick={() => setRejectModalKot(null)}
-                className="text-gray-400 hover:text-white p-1"
+                className="p-1 text-gray-400 hover:text-white cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <p className="text-xs text-gray-400">
-              Rejecting marks the menu item <span className="text-red-400 font-bold">SOLD OUT</span> globally, alerts the placing waiter and manager, and allows them to adjust the ticket.
-            </p>
-
             {rejectError && (
-              <div className="text-xs text-red-400 bg-red-950/50 p-2.5 rounded-xl border border-red-800">
+              <div className="bg-red-950 border border-red-500 text-red-200 text-xs font-bold px-3 py-2 rounded-lg">
                 {rejectError}
               </div>
             )}
 
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-gray-300">Select Item:</label>
-              <select
-                value={selectedItemId}
-                onChange={e => setSelectedItemId(e.target.value)}
-                className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-xs text-white"
-              >
-                {rejectModalKot.items.map(it => (
-                  <option key={it.menuItemId} value={it.menuItemId}>
-                    {it.quantity}x {it.itemName}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-2 text-xs">
+              <label className="block font-bold text-gray-300">Reason (required)</label>
+              {[
+                { id: "too_busy", label: "Too busy right now" },
+                { id: "out_of_stock", label: "Out of stock (mark item sold out)" },
+                { id: "other", label: "Other reason" }
+              ].map(opt => (
+                <label
+                  key={opt.id}
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-gray-950 border border-gray-800 cursor-pointer"
+                >
+                  <input
+                    type="radio"
+                    name="kdsRejectReason"
+                    value={opt.id}
+                    checked={rejectReason === opt.id}
+                    onChange={() => setRejectReason(opt.id as any)}
+                  />
+                  <span className="font-semibold text-gray-100">{opt.label}</span>
+                </label>
+              ))}
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-gray-300">Mandatory Reason:</label>
+            {rejectReason === "out_of_stock" && (
+              <div>
+                <label className="block text-xs font-bold text-gray-300 mb-1">
+                  Which item is sold out?
+                </label>
+                <select
+                  value={selectedItemId}
+                  onChange={e => setSelectedItemId(e.target.value)}
+                  className="w-full bg-gray-950 border border-gray-700 rounded-xl px-3 py-2.5 text-sm text-white"
+                >
+                  {rejectModalKot.items.map(it => (
+                    <option key={it.menuItemId} value={it.menuItemId}>
+                      {it.quantity}x {it.itemName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-gray-300 mb-1">
+                Details {rejectReason === "other" ? "(required)" : "(optional)"}
+              </label>
               <input
                 type="text"
-                required
-                placeholder="e.g. Ran out of paneer / Fresh milk finished"
-                value={rejectReason}
-                onChange={e => setRejectReason(e.target.value)}
-                className="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-red-500"
+                value={rejectDetails}
+                onChange={e => setRejectDetails(e.target.value)}
+                placeholder="Add details..."
+                className="w-full bg-gray-950 border border-gray-700 rounded-xl px-3 py-2 text-sm text-white"
               />
             </div>
 
@@ -654,19 +1036,65 @@ export const CookKDSPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setRejectModalKot(null)}
-                className="flex-1 py-2 text-xs font-bold bg-gray-800 rounded-xl"
+                className="flex-1 min-h-[44px] bg-gray-800 border border-gray-700 rounded-xl text-xs font-bold text-gray-200 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={rejectLoading}
-                className="flex-1 py-2 text-xs font-black bg-red-600 hover:bg-red-500 text-white rounded-xl shadow"
+                className="flex-1 min-h-[44px] bg-rose-600 hover:bg-rose-500 rounded-xl text-xs font-black text-white cursor-pointer"
               >
-                {rejectLoading ? "Rejecting..." : "Confirm Reject"}
+                {rejectLoading ? "Sending..." : "Confirm Reject"}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Lead Cook / Manager Sold-Out Menu Control Modal */}
+      {soldOutModalOpen && canManageKitchenExtras && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+          <div className="bg-gray-900 border border-gray-700 rounded-2xl max-w-lg w-full p-4 space-y-3 text-white shadow-2xl max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-gray-800 pb-2">
+              <div className="flex items-center gap-2 font-black text-sm text-amber-400">
+                <Ban size={18} />
+                <span>Mark Menu Items Sold Out (Lead Cook)</span>
+              </div>
+              <button type="button" onClick={() => setSoldOutModalOpen(false)} className="p-1 text-gray-400 hover:text-white cursor-pointer">
+                <X size={18} />
+              </button>
+            </div>
+            <input
+              type="text"
+              placeholder="Search dishes..."
+              value={soldOutQuery}
+              onChange={e => setSoldOutQuery(e.target.value)}
+              className="w-full bg-gray-950 border border-gray-700 rounded-xl px-3 py-2 text-xs text-white"
+            />
+            <div className="overflow-y-auto space-y-1.5 pr-1 flex-1">
+              {soldOutItems
+                .filter(it => !soldOutQuery.trim() || it.name.toLowerCase().includes(soldOutQuery.toLowerCase()))
+                .map(it => (
+                  <div key={it.id} className="flex items-center justify-between gap-2 bg-gray-950 border border-gray-800 rounded-xl px-3 py-2">
+                    <div>
+                      <div className="text-xs font-bold text-white">{it.name}</div>
+                      <div className="text-[10px] text-gray-400">{it.categoryName}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={togglingSoldOutId === it.id}
+                      onClick={() => handleToggleSoldOut(it.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer ${
+                        it.isSoldOut ? "bg-rose-600 text-white" : "bg-emerald-700 text-white"
+                      }`}
+                    >
+                      {it.isSoldOut ? "Sold Out" : "Available"}
+                    </button>
+                  </div>
+                ))}
+            </div>
+          </div>
         </div>
       )}
     </div>

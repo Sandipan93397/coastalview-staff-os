@@ -212,6 +212,19 @@ class WebAlarmAudioManager {
     return this.currentTitle;
   }
 
+  /** Plays a single short chime (for NORMAL priority) without looping or triggering native Android alarm service */
+  public playChime() {
+    this.playPulse(784, 160);
+    setTimeout(() => this.playPulse(1046, 180), 170);
+  }
+
+  /** Distinct local-only test tone (never loops endlessly, never creates server records) */
+  public playTestChime() {
+    this.playPulse(587, 140);
+    setTimeout(() => this.playPulse(784, 140), 180);
+    setTimeout(() => this.playPulse(988, 220), 360);
+  }
+
   // Audio Unlock / Pre-activation
   public async unlockAudio(): Promise<boolean> {
     try {

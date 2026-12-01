@@ -66,7 +66,6 @@ class ShellActivity : AppCompatActivity() {
     private lateinit var loadingProgressBar: ProgressBar
     private lateinit var offlineContainer: LinearLayout
     private lateinit var btnRetry: MaterialButton
-    private lateinit var btnTestAlarmFloating: MaterialButton
     private lateinit var readinessBanner: LinearLayout
     private lateinit var tvReadinessWarning: TextView
     private lateinit var btnFixReadiness: MaterialButton
@@ -134,7 +133,6 @@ class ShellActivity : AppCompatActivity() {
         loadingProgressBar = findViewById(R.id.loadingProgressBar)
         offlineContainer = findViewById(R.id.offlineContainer)
         btnRetry = findViewById(R.id.btnRetry)
-        btnTestAlarmFloating = findViewById(R.id.btnTestAlarmFloating)
         readinessBanner = findViewById(R.id.readinessBanner)
         tvReadinessWarning = findViewById(R.id.tvReadinessWarning)
         btnFixReadiness = findViewById(R.id.btnFixReadiness)
@@ -148,10 +146,6 @@ class ShellActivity : AppCompatActivity() {
         setupSwipeRefresh()
         setupBackNavigation()
         setupOfflineRetry()
-
-        btnTestAlarmFloating.setOnClickListener {
-            showTestAlarmDialog()
-        }
 
         CoastalFirebaseMessagingService.createNotificationChannel(this)
         val isRegistered = CoastalFirebaseMessagingService.isDeviceRegistered(this)
@@ -171,6 +165,11 @@ class ShellActivity : AppCompatActivity() {
         super.onResume()
         checkReadinessAndRefreshBanner()
         foregroundHeartbeatHandler.post(foregroundHeartbeatRunnable)
+        // Notify WebView to resync live KDS & alarms whenever app returns to foreground
+        webView.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('coastal:app-resume'));",
+            null
+        )
     }
 
     private fun showTestAlarmDialog() {
@@ -198,22 +197,24 @@ class ShellActivity : AppCompatActivity() {
     private fun triggerLocalAlarmNow() {
         val intent = Intent(this, AlarmService::class.java).apply {
             action = AlarmService.ACTION_START_ALARM
-            putExtra(AlarmService.EXTRA_ROOM, "ROOM 204")
-            putExtra(AlarmService.EXTRA_GUEST_NAME, "Rohan Sharma")
-            putExtra(AlarmService.EXTRA_CATEGORY, "NEW GUEST ORDER")
-            putExtra(AlarmService.EXTRA_ITEMS, "2x Prawn Malai Curry\n1x Steamed Basmati Rice\n2x Mineral Water 1L")
-            putExtra(AlarmService.EXTRA_PAYMENT, "Pay at Delivery (Cash)")
+            putExtra(AlarmService.EXTRA_IS_TEST, true)
+            putExtra(AlarmService.EXTRA_ROOM, "TEST (LOCAL ONLY)")
+            putExtra(AlarmService.EXTRA_GUEST_NAME, "Test Device Check")
+            putExtra(AlarmService.EXTRA_CATEGORY, "TEST ALARM · LOCAL ONLY")
+            putExtra(AlarmService.EXTRA_ITEMS, "Local phone buzzer & lock-screen test.\nNo server record or other device affected.")
+            putExtra(AlarmService.EXTRA_PAYMENT, "TEST ONLY")
             putExtra(AlarmService.EXTRA_VERIFICATION, "verified")
         }
         ContextCompat.startForegroundService(this, intent)
 
         // Also launch full screen activity immediately
         val activityIntent = Intent(this, AlarmActivity::class.java).apply {
-            putExtra(AlarmService.EXTRA_ROOM, "ROOM 204")
-            putExtra(AlarmService.EXTRA_GUEST_NAME, "Rohan Sharma")
-            putExtra(AlarmService.EXTRA_CATEGORY, "NEW GUEST ORDER")
-            putExtra(AlarmService.EXTRA_ITEMS, "2x Prawn Malai Curry\n1x Steamed Basmati Rice\n2x Mineral Water 1L")
-            putExtra(AlarmService.EXTRA_PAYMENT, "Pay at Delivery (Cash)")
+            putExtra(AlarmService.EXTRA_IS_TEST, true)
+            putExtra(AlarmService.EXTRA_ROOM, "TEST (LOCAL ONLY)")
+            putExtra(AlarmService.EXTRA_GUEST_NAME, "Test Device Check")
+            putExtra(AlarmService.EXTRA_CATEGORY, "TEST ALARM · LOCAL ONLY")
+            putExtra(AlarmService.EXTRA_ITEMS, "Local phone buzzer & lock-screen test.\nNo server record or other device affected.")
+            putExtra(AlarmService.EXTRA_PAYMENT, "TEST ONLY")
             putExtra(AlarmService.EXTRA_VERIFICATION, "verified")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -284,11 +285,12 @@ class ShellActivity : AppCompatActivity() {
     private fun resolveInitialUrl(): String {
         val base = BuildConfig.BASE_URL.trimEnd('/')
         val cookie = CookieManager.getInstance().getCookie(base)
-        // If a valid coastal_session cookie already exists, load home dashboard directly
+        val ver = BuildConfig.VERSION_CODE
+        // Versioned entry URL ensures WebView never serves an outdated app shell after update
         return if (cookie?.contains("coastal_session") == true) {
-            "$base/"
+            "$base/?v=$ver"
         } else {
-            "$base/login"
+            "$base/login?v=$ver"
         }
     }
 
@@ -300,17 +302,25 @@ class ShellActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun setupWebView() {
+        val prefs = getSharedPreferences("shell_cache_prefs", Context.MODE_PRIVATE)
+        val lastVer = prefs.getInt("last_version_code", -1)
+        if (lastVer != BuildConfig.VERSION_CODE) {
+            webView.clearCache(true)
+            prefs.edit().putInt("last_version_code", BuildConfig.VERSION_CODE).apply()
+        }
+
         val settings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
         settings.allowFileAccess = false
         settings.allowContentAccess = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
         settings.mediaPlaybackRequiresUserGesture = false
-        settings.userAgentString = "${settings.userAgentString} CoastalViewStaffApp/1.0.0"
+        settings.userAgentString = "${settings.userAgentString} CoastalViewStaffApp/${BuildConfig.VERSION_NAME}"
 
         webView.addJavascriptInterface(object {
             @JavascriptInterface

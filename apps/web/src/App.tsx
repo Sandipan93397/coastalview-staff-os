@@ -33,10 +33,13 @@ import StaffPage from "./pages/StaffPage";
 import ExpensesPage from "./pages/ExpensesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ScanLabPage } from "./pages/ScanLabPage";
+import { KitchenDiagnosticsPage } from "./pages/KitchenDiagnosticsPage";
+import { AlarmLogPage } from "./pages/AlarmLogPage";
 import { RequestExtensionPage } from "./pages/RequestExtensionPage";
 import { TeamBoardPage } from "./pages/TeamBoardPage";
 import { SettingsProvider } from "./context/SettingsContext";
 import { RoleName } from "@coastal-view/shared";
+import { OnboardingGate } from "./components/auth/OnboardingGate";
 
 const ProtectedLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, loading } = useAuth();
@@ -48,7 +51,11 @@ const ProtectedLayout: React.FC<{ children: React.ReactNode }> = ({ children }) 
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  return <AppShell>{children}</AppShell>;
+  return (
+    <OnboardingGate>
+      <AppShell>{children}</AppShell>
+    </OnboardingGate>
+  );
 };
 
 const RoleHomeDispatcher: React.FC = () => {
@@ -71,12 +78,22 @@ const RoleHomeDispatcher: React.FC = () => {
 };
 
 const RequireRole: React.FC<{ allowedRoles: RoleName[]; children: React.ReactNode }> = ({ allowedRoles, children }) => {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#f3ece0] text-[#14307a] font-semibold text-sm">
+        Verifying session...
+      </div>
+    );
+  }
   if (!user) return <Navigate to="/login" replace />;
+  if (user.mustChangePassword || user.mustEnroll2FA) {
+    return <OnboardingGate>{children}</OnboardingGate>;
+  }
   if (!allowedRoles.includes(user.role as RoleName)) {
     return <AccessDeniedPage />;
   }
-  return <>{children}</>;
+  return <OnboardingGate>{children}</OnboardingGate>;
 };
 
 export const App: React.FC = () => {
@@ -319,6 +336,28 @@ export const App: React.FC = () => {
                   </ProtectedLayout>
                 }
               />
+              <Route
+                path="/alarm-log"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager"]}>
+                      <AlarmLogPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              {((import.meta as any).env?.DEV || (import.meta as any).env?.VITE_ENABLE_DEV_DIAGNOSTICS === "true") && (
+                <Route
+                  path="/dev/kitchen-diagnostics"
+                  element={
+                    <ProtectedLayout>
+                      <RequireRole allowedRoles={["owner", "manager"]}>
+                        <KitchenDiagnosticsPage />
+                      </RequireRole>
+                    </ProtectedLayout>
+                  }
+                />
+              )}
 
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

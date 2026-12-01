@@ -38,6 +38,10 @@ devicesRouter.post(["/push", "/"], async (req: Request, res: Response) => {
   }
 
   try {
+    const deviceKey =
+      (typeof req.body.deviceId === "string" && req.body.deviceId.trim()) ||
+      (typeof req.headers["x-device-id"] === "string" && req.headers["x-device-id"].trim()) ||
+      undefined;
     const result = await registerDevice({
       userId,
       role,
@@ -45,7 +49,8 @@ devicesRouter.post(["/push", "/"], async (req: Request, res: Response) => {
       fcmToken,
       appVersion,
       appVersionCode,
-      deviceName
+      deviceName,
+      deviceKey
     });
 
     return res.status(201).json({
@@ -54,6 +59,9 @@ devicesRouter.post(["/push", "/"], async (req: Request, res: Response) => {
       deviceCredential: result.deviceCredential
     });
   } catch (err: any) {
+    if (err?.statusCode === 403) {
+      return res.status(403).json({ error: err.message, code: "DEVICE_LIMIT_REACHED" });
+    }
     console.error("[Devices] Failed to register device:", err);
     return res.status(500).json({ error: "Failed to register push device" });
   }
@@ -100,7 +108,7 @@ devicesRouter.post(["/push/heartbeat", "/heartbeat"], (req: Request, res: Respon
 });
 
 // GET /api/v1/devices/push - List registered devices
-devicesRouter.get(["/push", "/"], (_req: Request, res: Response) => {
+devicesRouter.get(["/push", "/"], requireAuth, requireRole(["owner", "manager"]), (_req: Request, res: Response) => {
   const users = db.getUsers();
   const userMap = new Map(users.map(u => [u.id, u.full_name]));
 

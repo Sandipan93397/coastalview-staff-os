@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { AlertCircle, Lock, User } from "lucide-react";
+import { getWebDeviceId } from "../utils/deviceId";
 
 export const StaffLoginPage: React.FC = () => {
   const { user, login } = useAuth();
@@ -41,8 +42,8 @@ export const StaffLoginPage: React.FC = () => {
     try {
       const res = await fetch("/api/v1/auth/login", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identifier, password, portal: "staff" })
+        headers: { "Content-Type": "application/json", "x-device-id": getWebDeviceId() },
+        body: JSON.stringify({ identifier, password, portal: "staff", deviceId: getWebDeviceId() })
       });
 
       const data = await res.json();

@@ -68,24 +68,6 @@
             android:paddingEnd="12dp" />
     </LinearLayout>
 
-    <!-- Floating Test Alarm Button -->
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/btnTestAlarmFloating"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom|end"
-        android:layout_margin="16dp"
-        android:backgroundTint="#0F172A"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:text="🚨 Test Alarm"
-        android:textAllCaps="false"
-        android:textColor="#FFFFFF"
-        android:textSize="13sp"
-        android:textStyle="bold"
-        app:cornerRadius="24dp"
-        app:elevation="6dp" />
-
     <!-- Offline / Network Error View -->
     <LinearLayout
         android:id="@+id/offlineContainer"

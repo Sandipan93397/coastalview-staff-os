@@ -6,7 +6,7 @@ import { SettleBillPayload } from "@coastal-view/shared";
 export const checkoutRouter = Router();
 
 // 1. Get folio details for a room
-checkoutRouter.get("/folio/:roomNumber", requireAuth, (req: Request, res: Response) => {
+checkoutRouter.get("/folio/:roomNumber", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const roomNumber = String(req.params.roomNumber);
   const folio = db.getFolioForRoom(roomNumber);
   if (!folio) {
@@ -78,13 +78,13 @@ checkoutRouter.get("/invoice/:id", (req: Request, res: Response) => {
 });
 
 // 4. List all invoices
-checkoutRouter.get("/invoices", requireAuth, (req: Request, res: Response) => {
+checkoutRouter.get("/invoices", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const invoices = db.getInvoices();
   res.json({ invoices });
 });
 
 // 5. Resend invoice email
-checkoutRouter.post("/invoice/:id/resend-email", requireAuth, (req: Request, res: Response) => {
+checkoutRouter.post("/invoice/:id/resend-email", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const id = String(req.params.id);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { recipient } = req.body;
@@ -97,7 +97,7 @@ checkoutRouter.post("/invoice/:id/resend-email", requireAuth, (req: Request, res
 });
 
 // 6. Extend Stay
-checkoutRouter.post("/stay/:stayId/extend", requireAuth, (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/extend", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { newCheckOutDate, reason, allowRoomChange } = req.body;
@@ -121,7 +121,7 @@ checkoutRouter.post("/stay/:stayId/extend", requireAuth, (req: Request, res: Res
 });
 
 // 7. Late Check-out
-checkoutRouter.post("/stay/:stayId/late-checkout", requireAuth, (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/late-checkout", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { newCheckOutTime, reason, customFeePaise, managerApproved } = req.body;
@@ -144,7 +144,7 @@ checkoutRouter.post("/stay/:stayId/late-checkout", requireAuth, (req: Request, r
 });
 
 // 8. Early Check-out
-checkoutRouter.post("/stay/:stayId/early-checkout", requireAuth, (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/early-checkout", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { reason, overridePolicy, managerOverrideReason } = req.body;
@@ -163,14 +163,14 @@ checkoutRouter.post("/stay/:stayId/early-checkout", requireAuth, (req: Request, 
 });
 
 // 9. Stay Change History
-checkoutRouter.get("/stay/:stayId/history", requireAuth, (req: Request, res: Response) => {
+checkoutRouter.get("/stay/:stayId/history", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const changes = db.getStayChanges(stayId);
   res.json({ changes });
 });
 
 // 10. Checkout Reminders History
-checkoutRouter.get("/stay/:stayId/reminders", requireAuth, (req: Request, res: Response) => {
+checkoutRouter.get("/stay/:stayId/reminders", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const reminders = db.getCheckoutReminders(stayId);
   res.json({ reminders });

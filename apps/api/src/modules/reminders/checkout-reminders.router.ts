@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 import { db } from "../../db/client.js";
-import { requireAuth } from "../../middleware/auth.js";
+import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { checkoutReminderEngine } from "./checkout-reminders.service.js";
 
 export const remindersRouter = Router();
@@ -101,14 +101,14 @@ remindersRouter.post("/public/extension-request/:token", publicLinkLimiter, (req
 });
 
 // 3. Staff: List extension requests
-remindersRouter.get("/requests", requireAuth, (req: Request, res: Response) => {
+remindersRouter.get("/requests", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const stayId = req.query.stayId as string | undefined;
   const requests = db.getExtensionRequests(stayId);
   res.json({ requests });
 });
 
 // 4. Staff: Decide on extension request (Confirm / Decline)
-remindersRouter.post("/request/:id/decide", requireAuth, (req: Request, res: Response) => {
+remindersRouter.post("/request/:id/decide", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const id = String(req.params.id);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { status, reason } = req.body;
@@ -126,7 +126,7 @@ remindersRouter.post("/request/:id/decide", requireAuth, (req: Request, res: Res
 });
 
 // 5. Admin/Test: Trigger reminder and staff alert sweeper
-remindersRouter.post("/trigger-sweeper", requireAuth, async (req: Request, res: Response) => {
+remindersRouter.post("/trigger-sweeper", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   const simulatedNowIso = req.body.simulatedNowIso;
   try {
     const reminderResult = await checkoutReminderEngine.processDueReminders(simulatedNowIso);
@@ -142,7 +142,7 @@ remindersRouter.post("/trigger-sweeper", requireAuth, async (req: Request, res: 
 });
 
 // 6. Preview Template
-remindersRouter.post("/preview-template", requireAuth, (req: Request, res: Response) => {
+remindersRouter.post("/preview-template", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const { step, stayId, lang } = req.body;
   const stay = stayId ? db.getStays().find(s => s.id === stayId) : db.getStays()[0];
   const sampleStay = stay || {

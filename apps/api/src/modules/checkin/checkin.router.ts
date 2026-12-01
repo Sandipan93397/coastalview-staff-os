@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import fs from "fs";
 import path from "path";
 import { db } from "../../db/client.js";
-import { requireAuth, requirePermission } from "../../middleware/auth.js";
+import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode, CompleteCheckinPayload, calculateAgeFromDob } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
 
@@ -12,7 +12,7 @@ import { getActiveOcrProvider } from "../ocr/providers/provider-factory.js";
 export const checkinRouter = Router();
 
 // 1. Search returning guests by mobile, name or ID number (Get Data)
-checkinRouter.get("/search-guest", requireAuth, (req: Request, res: Response) => {
+checkinRouter.get("/search-guest", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const query = (req.query.q as string || "").trim().toLowerCase();
   if (!query) {
     return res.json({ guests: [] });
@@ -43,7 +43,7 @@ checkinRouter.get("/search-guest", requireAuth, (req: Request, res: Response) =>
 });
 
 // 2. Real Auto-Crop & Pluggable OCR Scan Endpoint
-checkinRouter.post("/scan-id", requireAuth, async (req: Request, res: Response) => {
+checkinRouter.post("/scan-id", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   const { imageData, croppedImageData, roomNumber, mockScenario } = req.body;
 
   let bufferToProcess: Buffer | null = null;
@@ -418,13 +418,13 @@ checkinRouter.post("/complete", requireAuth, requirePermission(PermissionCode.CH
 });
 
 // 4. Compliance tasks viewer (e.g. Form C)
-checkinRouter.get("/compliance-tasks", requireAuth, (req: Request, res: Response) => {
+checkinRouter.get("/compliance-tasks", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const tasks = db.getComplianceTasks();
   res.json({ tasks });
 });
 
 // 5. Room Stay Availability Check with Conflict Details
-checkinRouter.get("/check-availability", requireAuth, (req: Request, res: Response) => {
+checkinRouter.get("/check-availability", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const roomId = req.query.roomId as string;
   const checkInDate = req.query.checkInDate as string;
   const checkOutDate = req.query.checkOutDate as string;

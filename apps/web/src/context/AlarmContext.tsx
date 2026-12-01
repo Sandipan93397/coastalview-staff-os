@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { AlarmDTO, CreateAlarmPayload, AlarmEventPayload } from "@coastal-view/shared";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { useAuth } from "./AuthContext";
@@ -21,21 +21,30 @@ const savePersistedMutedIds = (ids: Set<string>) => {
   } catch {}
 };
 
+export type SseConnectionStatus = "live" | "reconnecting" | "offline";
+
 interface AlarmContextType {
   activeAlarms: AlarmDTO[];
   ringingAlarm: AlarmDTO | null;
   claimedNotification: string | null;
+  testAlarmBanner: string | null;
+  sseStatus: SseConnectionStatus;
+  lastSyncAt: string | null;
   isStationMode: boolean;
   isAudioMuted: boolean;
   isAutoplayBlocked: boolean;
   isWakeLockActive: boolean;
   claimAlarm: (id: string) => Promise<{ success: boolean; error?: string }>;
+  seenAlarm: (id: string) => Promise<boolean>;
   resolveAlarm: (id: string) => Promise<boolean>;
   silenceAllAlarms: () => Promise<void>;
   triggerTestAlarm: (payload?: Partial<CreateAlarmPayload>) => Promise<void>;
+  dismissTestAlarm: () => void;
   toggleStationMode: () => void;
   toggleAudioMute: () => void;
   dismissClaimNotification: () => void;
+  subscribeKitchenUpdates: (cb: () => void) => () => void;
+  resyncAll: () => Promise<void>;
 }
 
 const AlarmContext = createContext<AlarmContextType | null>(null);
@@ -46,81 +55,146 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [silencedAlarmIds, setSilencedAlarmIds] = useState<Set<string>>(new Set());
   const [explicitlyMutedAlarmIds, setExplicitlyMutedAlarmIds] = useState<Set<string>>(getPersistedMutedIds());
   const [claimedNotification, setClaimedNotification] = useState<string | null>(null);
+  const [testAlarmBanner, setTestAlarmBanner] = useState<string | null>(null);
+  const [sseStatus, setSseStatus] = useState<SseConnectionStatus>("reconnecting");
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [isStationMode, setIsStationMode] = useState(false);
   const [isAudioMuted, setIsAudioMuted] = useState(false);
   const [isAutoplayBlocked, setIsAutoplayBlocked] = useState(false);
   const [isWakeLockActive, setIsWakeLockActive] = useState(false);
 
-  // Highest urgency active alarm currently ringing
-  const ringingAlarm = activeAlarms.length > 0 ? activeAlarms[0] : null;
+  const kitchenSubscribersRef = useRef<Set<() => void>>(new Set());
+  const chimedAlarmIdsRef = useRef<Set<string>>(new Set());
 
-  // Listen to WebAudio autoplay blocked status
+  const notifyKitchenSubscribers = useCallback(() => {
+    kitchenSubscribersRef.current.forEach(cb => {
+      try {
+        cb();
+      } catch {}
+    });
+  }, []);
+
+  const subscribeKitchenUpdates = useCallback((cb: () => void) => {
+    kitchenSubscribersRef.current.add(cb);
+    return () => {
+      kitchenSubscribersRef.current.delete(cb);
+    };
+  }, []);
+
+  // Highest priority active alarm that wants attention
+  const ringingAlarm =
+    activeAlarms.find(a => a.deliveryMode !== "silent") ||
+    (activeAlarms.length > 0 ? activeAlarms[0] : null);
+
   useEffect(() => {
-    const unsubscribe = WebAlarmAudio.subscribeAutoplayBlocked((blocked) => {
+    const unsubscribe = WebAlarmAudio.subscribeAutoplayBlocked(blocked => {
       setIsAutoplayBlocked(blocked);
     });
     return unsubscribe;
   }, []);
 
-  // 1. Fetch active alarms
+  // 1. Fetch active alarms (server-filtered via shouldRingAlarmForUser + burst control)
   const fetchActiveAlarms = useCallback(async () => {
     if (!user) return;
     try {
-      const res = await fetch("/api/v1/alarms/active");
+      const res = await fetch("/api/v1/alarms/active", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         setActiveAlarms(data.alarms || []);
+        setLastSyncAt(new Date().toISOString());
       }
     } catch {
       // offline / retry
     }
   }, [user]);
 
-  // 2. Audio control effect: Only ring for un-silenced active alarms that staff has not explicitly muted
+  const resyncAll = useCallback(async () => {
+    await fetchActiveAlarms();
+    notifyKitchenSubscribers();
+  }, [fetchActiveAlarms, notifyKitchenSubscribers]);
+
+  // 2. Audio control effect: strictly driven by server-approved activeAlarms and priority map
   useEffect(() => {
     const unhandledAlarms = activeAlarms.filter(
-      a => !silencedAlarmIds.has(a.id) && !explicitlyMutedAlarmIds.has(a.id)
+      a => !silencedAlarmIds.has(a.id) && !explicitlyMutedAlarmIds.has(a.id) && !a.isTest
     );
 
-    if (unhandledAlarms.length > 0) {
+    const loudAlarms = unhandledAlarms.filter(
+      a => a.deliveryMode === "ring_critical" || a.deliveryMode === "ring_urgent" || !a.deliveryMode
+    );
+    const chimeOnlyAlarms = unhandledAlarms.filter(a => a.deliveryMode === "chime_normal");
+
+    if (loudAlarms.length > 0) {
       setIsAudioMuted(false);
-      const hasCritical = unhandledAlarms.some(a => a.urgency === "critical" || a.escalationLevel === 3);
-      const primaryTitle = unhandledAlarms[0].title || "Hotel Staff Alarm";
+      const hasCritical = loudAlarms.some(
+        a => a.deliveryMode === "ring_critical" || a.urgency === "critical" || a.escalationLevel === 3
+      );
+      const primary = loudAlarms[0];
+      const primaryTitle =
+        primary.burstCount && primary.burstCount > 1
+          ? `${primary.burstCount} new orders — ${primary.title}`
+          : primary.title || "Hotel Staff Alarm";
       WebAlarmAudio.startAlarm(hasCritical, primaryTitle);
     } else {
       WebAlarmAudio.stopAlarm();
+      if (chimeOnlyAlarms.length > 0) {
+        for (const a of chimeOnlyAlarms) {
+          if (!chimedAlarmIdsRef.current.has(a.id)) {
+            chimedAlarmIdsRef.current.add(a.id);
+            WebAlarmAudio.playChime();
+          }
+        }
+      }
       if (activeAlarms.length > 0 && activeAlarms.every(a => explicitlyMutedAlarmIds.has(a.id))) {
         setIsAudioMuted(true);
       }
     }
   }, [activeAlarms, explicitlyMutedAlarmIds, silencedAlarmIds]);
 
-  // 3. SSE Real-time Subscription
+  // 3. SSE Real-time Subscription + Reconnect / Resume / 30s safety-net resync
   useEffect(() => {
     if (!user) {
       WebAlarmAudio.stopAlarm();
+      setSseStatus("offline");
       return;
     }
 
+    setSseStatus(navigator.onLine ? "reconnecting" : "offline");
     fetchActiveAlarms();
 
     const eventSource = new EventSource("/api/v1/alarms/stream");
 
-    eventSource.onmessage = (event) => {
+    eventSource.onopen = () => {
+      setSseStatus("live");
+      // Full resync on connect / reconnect so no missed or stale state lingers
+      resyncAll();
+    };
+
+    eventSource.onmessage = event => {
       try {
         const payload: AlarmEventPayload = JSON.parse(event.data);
+        setSseStatus("live");
 
-        if (payload.type === "alarm_created") {
-          // If matches user role or manager/owner, add to active alarms
-          const userRole = user.role;
-          const isTargeted = ["owner", "manager"].includes(userRole) || payload.alarm.targetRoles.includes(userRole);
-          if (isTargeted) {
-            setActiveAlarms(prev => {
-              const exists = prev.some(a => a.id === payload.alarm.id);
-              if (exists) return prev;
-              return [payload.alarm, ...prev];
-            });
-            // Ensure new alarm is not marked as muted so it sounds immediately
+        if ((payload as any).type === "connected") {
+          setLastSyncAt(new Date().toISOString());
+          return;
+        }
+
+        if (payload.type === "kitchen_updated") {
+          notifyKitchenSubscribers();
+          return;
+        }
+
+        // Strict target check: ignore events targeted to other users
+        if (payload.targetUserIds && payload.targetUserIds.length > 0 && !payload.targetUserIds.includes(user.id)) {
+          return;
+        }
+
+        if (payload.type === "alarm_created" || payload.type === "alarm_escalated") {
+          // Verify against server-enforced /alarms/active rather than blindly ringing
+          fetchActiveAlarms();
+          notifyKitchenSubscribers();
+          if (payload.type === "alarm_escalated") {
             setExplicitlyMutedAlarmIds(prev => {
               if (prev.has(payload.alarm.id)) {
                 const next = new Set(prev);
@@ -131,34 +205,17 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               return prev;
             });
           }
-        } else if (payload.type === "alarm_silenced" || payload.type === "alarm_claimed") {
-          // Instantly silence audio and remove from ringing active list
+        } else if (
+          payload.type === "alarm_silenced" ||
+          payload.type === "alarm_claimed" ||
+          payload.type === "alarm_resolved" ||
+          payload.type === "alarm_seen"
+        ) {
           setActiveAlarms(prev => prev.filter(a => a.id !== payload.alarm.id));
-          if (payload.alarm.claimedByName) {
+          notifyKitchenSubscribers();
+          if (payload.type === "alarm_claimed" && payload.alarm.claimedByName) {
             setClaimedNotification(`Silenced! ${payload.alarm.title} claimed by ${payload.alarm.claimedByName}`);
           }
-        } else if (payload.type === "alarm_escalated") {
-          // Update escalation level and re-evaluate role target
-          const userRole = user.role;
-          const isTargeted = ["owner", "manager"].includes(userRole) || payload.alarm.targetRoles.includes(userRole);
-          if (isTargeted) {
-            setActiveAlarms(prev => {
-              const filtered = prev.filter(a => a.id !== payload.alarm.id);
-              return [payload.alarm, ...filtered];
-            });
-            // Un-mute on critical escalation so staff is alerted
-            setExplicitlyMutedAlarmIds(prev => {
-              if (prev.has(payload.alarm.id)) {
-                const next = new Set(prev);
-                next.delete(payload.alarm.id);
-                savePersistedMutedIds(next);
-                return next;
-              }
-              return prev;
-            });
-          }
-        } else if (payload.type === "alarm_resolved") {
-          setActiveAlarms(prev => prev.filter(a => a.id !== payload.alarm.id));
         }
       } catch {
         // Safe json parse catch
@@ -166,18 +223,46 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     eventSource.onerror = () => {
-      // Automatic reconnection handled by EventSource
+      setSseStatus(navigator.onLine ? "reconnecting" : "offline");
     };
+
+    const handleResume = () => {
+      if (document.visibilityState === "hidden") return;
+      resyncAll();
+    };
+    const handleOnline = () => {
+      setSseStatus("reconnecting");
+      resyncAll();
+    };
+    const handleOffline = () => {
+      setSseStatus("offline");
+    };
+
+    window.addEventListener("focus", handleResume);
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("coastal:app-resume", handleResume as EventListener);
+
+    // 30-second safety-net resync
+    const safetyTimer = setInterval(() => {
+      resyncAll();
+    }, 30_000);
 
     return () => {
       eventSource.close();
+      clearInterval(safetyTimer);
+      window.removeEventListener("focus", handleResume);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("coastal:app-resume", handleResume as EventListener);
       WebAlarmAudio.stopAlarm();
     };
-  }, [user, fetchActiveAlarms]);
+  }, [user, fetchActiveAlarms, notifyKitchenSubscribers, resyncAll]);
 
   // 4. Atomic Claim Action
   const claimAlarm = async (alarmId: string): Promise<{ success: boolean; error?: string }> => {
-    // Stop local ringing immediately and mark silenced so it doesn't resume
     WebAlarmAudio.stopAlarm();
     setSilencedAlarmIds(prev => new Set(prev).add(alarmId));
     setActiveAlarms(prev => prev.filter(a => a.id !== alarmId));
@@ -195,9 +280,26 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
       }
       setClaimedNotification(`You claimed ${data.alarm.title}.`);
+      notifyKitchenSubscribers();
       return { success: true };
     } catch {
       return { success: false, error: "Network error trying to claim alarm." };
+    }
+  };
+
+  // 4b. Seen Action (silences ring locally & on server for 60s without claiming the job)
+  const seenAlarm = async (alarmId: string): Promise<boolean> => {
+    WebAlarmAudio.stopAlarm();
+    setSilencedAlarmIds(prev => new Set(prev).add(alarmId));
+    setActiveAlarms(prev => prev.filter(a => a.id !== alarmId));
+    try {
+      const res = await fetch(`/api/v1/alarms/${alarmId}/seen`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      });
+      return res.ok;
+    } catch {
+      return false;
     }
   };
 
@@ -240,23 +342,27 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // 6. Test Alarm Trigger
+  // 6. Test Alarm Trigger — STRICTLY LOCAL TO THIS DEVICE ONLY (never hits server or other phones)
   const triggerTestAlarm = async (payload?: Partial<CreateAlarmPayload>) => {
-    try {
-      await fetch("/api/v1/alarms", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: payload?.title || "Room 107 Food Service Bell",
-          description: payload?.description || "Guest pressed call button for assistance",
-          category: payload?.category || "order",
-          urgency: payload?.urgency || "high",
-          targetRoles: payload?.targetRoles || [user?.role || "waiter"],
-          roomNumber: payload?.roomNumber || "107"
-        })
-      });
-    } catch {
-      // test trigger catch
+    await WebAlarmAudio.unlockAudio();
+    WebAlarmAudio.playTestChime();
+    const label = payload?.title || "Local Test Alarm";
+    setTestAlarmBanner(`TEST ALARM (Local Only) — ${label}. No server record created and no other device alerted.`);
+    const native = (window as any).CoastalStaffNative;
+    if (native?.triggerAlarmNow) {
+      try {
+        native.triggerAlarmNow();
+      } catch {}
+    }
+  };
+
+  const dismissTestAlarm = () => {
+    setTestAlarmBanner(null);
+    const native = (window as any).CoastalStaffNative;
+    if (native?.stopAlarmNow) {
+      try {
+        native.stopAlarmNow();
+      } catch {}
     }
   };
 
@@ -273,17 +379,13 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Toggle user-explicit Audio Mute
-  // Only explicitly muting by tapping Mute silences the alarm; refreshing/reopening keeps ringing
   const toggleAudioMute = () => {
     if (isAudioMuted) {
-      // User tapped UNMUTE -> clear all explicitly muted alarms and resume loud sound
       setExplicitlyMutedAlarmIds(new Set());
       savePersistedMutedIds(new Set());
       setIsAudioMuted(false);
       WebAlarmAudio.unlockAudio();
     } else {
-      // User tapped MUTE -> record currently ringing alarm IDs as explicitly muted
       const currentIds = new Set(activeAlarms.map(a => a.id));
       setExplicitlyMutedAlarmIds(currentIds);
       savePersistedMutedIds(currentIds);
@@ -302,17 +404,24 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         activeAlarms,
         ringingAlarm,
         claimedNotification,
+        testAlarmBanner,
+        sseStatus,
+        lastSyncAt,
         isStationMode,
         isAudioMuted,
         isAutoplayBlocked,
         isWakeLockActive,
         claimAlarm,
+        seenAlarm,
         resolveAlarm,
         silenceAllAlarms,
         triggerTestAlarm,
+        dismissTestAlarm,
         toggleStationMode,
         toggleAudioMute,
-        dismissClaimNotification
+        dismissClaimNotification,
+        subscribeKitchenUpdates,
+        resyncAll
       }}
     >
       {children}

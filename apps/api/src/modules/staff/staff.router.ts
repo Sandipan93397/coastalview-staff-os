@@ -4,6 +4,7 @@ import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { getAllDevices } from "../devices/devices.service.js";
 import { setStaffShiftStatus } from "../routing/routing.service.js";
+import { isDemoUser } from "../../utils/demo-users.js";
 
 export const staffRouter = Router();
 
@@ -49,11 +50,16 @@ staffRouter.get("/roster", requireAuth, requireRole(["owner", "manager"]), (_req
     const boundDevices = devices.filter(d => d.userId === u.id);
     return {
       id: u.id,
+      username: (u.username || u.email.split("@")[0]).toLowerCase(),
       fullName: u.full_name,
       email: u.email,
       mobile: u.mobile || null,
       role: roleName,
       roleId: u.role_id,
+      leadCook: Boolean(u.lead_cook),
+      totpEnabled: Boolean(u.totp_enabled),
+      mustChangePassword: Boolean(u.must_change_password),
+      isDemo: isDemoUser(u),
       isActive: u.is_active !== false,
       hasPin: Boolean(u.pin_hash),
       onDuty: shift ? shift.on_duty : false,
@@ -106,64 +112,74 @@ staffRouter.get("/attendance", requireAuth, requireRole(["owner", "manager"]), (
 staffRouter.get("/tasks", requireAuth, (req: Request, res: Response) => {
   const roleName = (req as any).user?.role || "waiter";
   const userId = (req as any).user?.id || "usr_staff";
+  const isMgmt = ["owner", "manager", "reception"].includes(roleName);
 
   // A. Housekeeping tasks
-  const dirtyRooms = db.getRooms()
-    .filter(r => r.status === "dirty")
-    .map(r => ({
-      id: r.id,
-      roomNumber: r.room_number,
-      floor: r.floor,
-      status: r.status,
-      type: "room_cleaning",
-      priority: "high",
-      title: `Clean Room ${r.room_number}`,
-      description: `Room ${r.room_number} (Floor ${r.floor}) checked out or marked dirty. Requires cleaning & sanitization.`
-    }));
+  const dirtyRooms = isMgmt || roleName === "housekeeping"
+    ? db.getRooms()
+        .filter(r => r.status === "dirty")
+        .map(r => ({
+          id: r.id,
+          roomNumber: r.room_number,
+          floor: r.floor,
+          status: r.status,
+          type: "room_cleaning",
+          priority: "high",
+          title: `Clean Room ${r.room_number}`,
+          description: `Room ${r.room_number} (Floor ${r.floor}) checked out or marked dirty. Requires cleaning & sanitization.`
+        }))
+    : [];
 
-  const serviceRequests = db.getServiceRequests()
-    .filter(s => s.status !== "completed")
-    .map(s => ({
-      id: s.id,
-      roomNumber: s.room_number,
-      status: s.status,
-      type: "guest_request",
-      priority: "medium",
-      title: `Guest Service: ${s.request_type.toUpperCase()} for Room ${s.room_number}`,
-      description: s.notes || `Guest requested ${s.request_type}`,
-      createdAt: s.created_at
-    }));
+  const serviceRequests = isMgmt || roleName === "housekeeping"
+    ? db.getServiceRequests()
+        .filter(s => s.status !== "completed")
+        .map(s => ({
+          id: s.id,
+          roomNumber: s.room_number,
+          status: s.status,
+          type: "guest_request",
+          priority: "medium",
+          title: `Guest Service: ${s.request_type.toUpperCase()} for Room ${s.room_number}`,
+          description: s.notes || `Guest requested ${s.request_type}`,
+          createdAt: s.created_at
+        }))
+    : [];
 
   // B. Food delivery tasks (Waiter)
-  const readyOrders = db.getOrders()
-    .filter(o => o.status === "ready")
-    .map(o => ({
-      id: o.id,
-      orderNumber: o.order_number,
-      roomNumber: o.room_number,
-      status: o.status,
-      type: "food_delivery",
-      priority: "urgent",
-      title: `Deliver Order #${o.order_number} to Room ${o.room_number || "Takeaway"}`,
-      description: `Cook has finished preparing. Pick up from Kitchen immediately.`,
-      subtotalPaise: o.subtotal_paise,
-      createdAt: o.created_at
-    }));
+  const readyOrders = isMgmt || roleName === "waiter"
+    ? db.getOrders()
+        .filter(o => o.status === "ready")
+        .filter(o => isMgmt || o.placed_by === userId || o.assigned_waiter_id === userId || !o.assigned_waiter_id)
+        .map(o => ({
+          id: o.id,
+          orderNumber: o.order_number,
+          roomNumber: o.room_number,
+          status: o.status,
+          type: "food_delivery",
+          priority: "urgent",
+          title: `Deliver Order #${o.order_number} to Room ${o.room_number || "Takeaway"}`,
+          description: `Cook has finished preparing. Pick up from Kitchen immediately.`,
+          ...(isMgmt ? { subtotalPaise: o.subtotal_paise } : {}),
+          createdAt: o.created_at
+        }))
+    : [];
 
   // C. Kitchen cook tickets
-  const kitchenTickets = db.getOrders()
-    .filter(o => o.status === "placed" || o.status === "preparing")
-    .map(o => ({
-      id: o.id,
-      orderNumber: o.order_number,
-      roomNumber: o.room_number,
-      status: o.status,
-      type: "kitchen_ticket",
-      priority: o.status === "placed" ? "urgent" : "medium",
-      title: `Kitchen KOT #${o.order_number}`,
-      description: `Destination: ${o.room_number ? `Room ${o.room_number}` : "Dine-in"}`,
-      createdAt: o.created_at
-    }));
+  const kitchenTickets = isMgmt || roleName === "cook"
+    ? db.getOrders()
+        .filter(o => o.status === "placed" || o.status === "preparing")
+        .map(o => ({
+          id: o.id,
+          orderNumber: o.order_number,
+          roomNumber: o.room_number,
+          status: o.status,
+          type: "kitchen_ticket",
+          priority: o.status === "placed" ? "urgent" : "medium",
+          title: `Kitchen KOT #${o.order_number}`,
+          description: `Destination: ${o.room_number ? `Room ${o.room_number}` : "Dine-in"}`,
+          createdAt: o.created_at
+        }))
+    : [];
 
   // D. Role-targeted active alarms
   const activeAlarms = db.getAlarms()
@@ -250,7 +266,7 @@ staffRouter.post("/sync", requireAuth, (req: Request, res: Response) => {
 });
 
 // 3. Verify room cleaning with photo proof
-staffRouter.post("/verify-cleaning", requireAuth, (req: Request, res: Response) => {
+staffRouter.post("/verify-cleaning", requireAuth, requireRole(["housekeeping", "manager", "owner", "reception"]), (req: Request, res: Response) => {
   const { roomNumber, photoData, notes } = req.body;
   const staffUserId = (req as any).user?.id || "usr_housekeeping";
 

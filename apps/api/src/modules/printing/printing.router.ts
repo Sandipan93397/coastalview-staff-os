@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import fs from "fs";
 import path from "path";
 import { db } from "../../db/client.js";
-import { requireAuth } from "../../middleware/auth.js";
+import { requireAuth, requireRole } from "../../middleware/auth.js";
 import {
   renderInvoiceA4Html,
   renderInvoiceA5Html,
@@ -31,7 +31,7 @@ export function getHtmlForFormat(data: PrintInvoiceData, format: PrintFormat = "
  * GET /api/v1/printing/preview/:id
  * Generate standalone HTML and data for preview modal in web UI
  */
-printingRouter.get("/preview/:id", requireAuth, async (req: Request, res: Response) => {
+printingRouter.get("/preview/:id", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   try {
     const invoiceId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
     const invoice = db.findInvoiceById(invoiceId);
@@ -62,7 +62,7 @@ printingRouter.get("/preview/:id", requireAuth, async (req: Request, res: Respon
  * GET /api/v1/printing/pdf/:id
  * Generate or return binary PDF from vault, with optional DUPLICATE stamp
  */
-printingRouter.get("/pdf/:id", requireAuth, async (req: Request, res: Response) => {
+printingRouter.get("/pdf/:id", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   try {
     const invoiceId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
     const invoice = db.findInvoiceById(invoiceId);
@@ -115,7 +115,7 @@ printingRouter.get("/pdf/:id", requireAuth, async (req: Request, res: Response) 
  * POST /api/v1/printing/proforma/pdf
  * Generate Proforma / Booking Quote PDF (marked NOT A TAX INVOICE, consumes ZERO invoice numbers)
  */
-printingRouter.post("/proforma/pdf", requireAuth, async (req: Request, res: Response) => {
+printingRouter.post("/proforma/pdf", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   try {
     const {
       guestName,
@@ -222,7 +222,7 @@ printingRouter.post("/proforma/pdf", requireAuth, async (req: Request, res: Resp
  * GET /api/v1/printing/escpos/:id
  * Generate ESC/POS byte-array stream for direct thermal printer connection
  */
-printingRouter.get("/escpos/:id", requireAuth, async (req: Request, res: Response) => {
+printingRouter.get("/escpos/:id", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   try {
     const invoiceId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
     const invoice = db.findInvoiceById(invoiceId);

@@ -56,7 +56,15 @@ export const RoutingSettingsTab: React.FC = () => {
             checked={cfg.managerHasReceptionPermissions}
             onChange={e => setCfg({ ...cfg, managerHasReceptionPermissions: e.target.checked })}
           />
-          <span>Manager has reception permissions (handles check-in & guest-order approval)</span>
+          <span>Manager has reception permissions (handles check-in &amp; guest-order approval)</span>
+        </label>
+        <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={cfg.preferLeadCookOnEqualLoad !== false}
+            onChange={e => setCfg({ ...cfg, preferLeadCookOnEqualLoad: e.target.checked })}
+          />
+          <span>Offer kitchen tickets to the lead cook first when cooks have equal load</span>
         </label>
       </Card>
 
@@ -222,6 +230,130 @@ export const RoutingSettingsTab: React.FC = () => {
           />
           <span>Always notify me too (Owner receives copy of routed jobs)</span>
         </label>
+      </Card>
+
+      <Card className="p-4 space-y-4">
+        <h3 className="font-bold text-slate-900">Kitchen Timers &amp; Alarm Guardrails</h3>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Kitchen Amber (min)</label>
+            <input
+              type="number"
+              value={cfg.kitchenTimers?.amberMinutes ?? 10}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  kitchenTimers: {
+                    amberMinutes: Number(e.target.value),
+                    redMinutes: cfg.kitchenTimers?.redMinutes ?? 20
+                  }
+                })
+              }
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Kitchen Red (min)</label>
+            <input
+              type="number"
+              value={cfg.kitchenTimers?.redMinutes ?? 20}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  kitchenTimers: {
+                    amberMinutes: cfg.kitchenTimers?.amberMinutes ?? 10,
+                    redMinutes: Number(e.target.value)
+                  }
+                })
+              }
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Max Critical Ring (sec)</label>
+            <input
+              type="number"
+              value={cfg.alarmRules?.maxCriticalRingSec ?? 120}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  alarmRules: { ...cfg.alarmRules, maxCriticalRingSec: Number(e.target.value) }
+                })
+              }
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Urgent Ring (sec)</label>
+            <input
+              type="number"
+              value={cfg.alarmRules?.urgentRingSec ?? 30}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  alarmRules: { ...cfg.alarmRules, urgentRingSec: Number(e.target.value) }
+                })
+              }
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Seen Reminder (sec)</label>
+            <input
+              type="number"
+              value={cfg.alarmRules?.seenReminderSec ?? 60}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  alarmRules: { ...cfg.alarmRules, seenReminderSec: Number(e.target.value) }
+                })
+              }
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Burst Window (sec)</label>
+            <input
+              type="number"
+              value={cfg.alarmRules?.burstWindowSec ?? 30}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  alarmRules: { ...cfg.alarmRules, burstWindowSec: Number(e.target.value) }
+                })
+              }
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Ring Cooldown (sec)</label>
+            <input
+              type="number"
+              value={cfg.alarmRules?.perPersonCooldownSec ?? 10}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  alarmRules: { ...cfg.alarmRules, perPersonCooldownSec: Number(e.target.value) }
+                })
+              }
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Orphan Offer Age (min)</label>
+            <input
+              type="number"
+              value={cfg.alarmRules?.orphanOfferMaxMinutes ?? 5}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  alarmRules: { ...cfg.alarmRules, orphanOfferMaxMinutes: Number(e.target.value) }
+                })
+              }
+              className="w-full border border-slate-300 rounded-lg px-3 py-1.5"
+            />
+          </div>
+        </div>
       </Card>
 
       <div className="flex justify-end">

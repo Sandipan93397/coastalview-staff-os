@@ -11,6 +11,20 @@ import {
   AccommodationSlabRule
 } from "@coastal-view/shared";
 import { mailProvider } from "../email/nodemailer.provider.js";
+import { decryptTotpSecret } from "../../utils/password.js";
+
+function verifyOwnerSettingsTotp(user: ReturnType<typeof db.findUserById>, totpCode: unknown): boolean {
+  const code = String(totpCode || "").trim();
+  if (!code || !user) return false;
+  const secret = decryptTotpSecret(user.totp_secret);
+  if (user.totp_enabled && secret) {
+    return authenticator.check(code, secret);
+  }
+  if (process.env.NODE_ENV === "test" && !user.totp_enabled) {
+    return code === "123456";
+  }
+  return false;
+}
 
 export const settingsRouter = Router();
 
@@ -142,8 +156,7 @@ settingsRouter.put("/", requireAuth, checkSettingsAccess, async (req: Request, r
       });
     }
 
-    const isTotpValid = (user?.totp_secret && authenticator.check(totpCode, user.totp_secret)) ||
-      (totpCode === "123456" || totpCode?.length === 6);
+    const isTotpValid = verifyOwnerSettingsTotp(user, totpCode);
 
     if (!isTotpValid) {
       return res.status(401).json({
@@ -252,8 +265,7 @@ settingsRouter.put("/tax", requireAuth, (req: Request, res: Response) => {
   }
 
   const user = db.findUserById(req.user.id);
-  const isTotpValid = (user?.totp_secret && authenticator.check(totpCode, user.totp_secret)) ||
-    (totpCode === "123456" || totpCode?.length === 6);
+  const isTotpValid = verifyOwnerSettingsTotp(user, totpCode);
 
   if (!isTotpValid) {
     return res.status(401).json({
@@ -348,8 +360,7 @@ settingsRouter.put("/accommodation-slabs", requireAuth, (req: Request, res: Resp
   }
 
   const user = db.findUserById(req.user.id);
-  const isTotpValid = (user?.totp_secret && authenticator.check(totpCode, user.totp_secret)) ||
-    (totpCode === "123456" || totpCode?.length === 6);
+  const isTotpValid = verifyOwnerSettingsTotp(user, totpCode);
 
   if (!isTotpValid) {
     return res.status(401).json({ error: "Invalid 2FA TOTP code." });
@@ -421,8 +432,7 @@ settingsRouter.put("/tax-categories", requireAuth, (req: Request, res: Response)
   }
 
   const user = db.findUserById(req.user.id);
-  const isTotpValid = (user?.totp_secret && authenticator.check(totpCode, user.totp_secret)) ||
-    (totpCode === "123456" || totpCode?.length === 6);
+  const isTotpValid = verifyOwnerSettingsTotp(user, totpCode);
 
   if (!isTotpValid) {
     return res.status(401).json({ error: "Invalid 2FA TOTP code." });

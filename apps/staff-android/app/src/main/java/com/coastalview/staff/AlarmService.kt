@@ -39,6 +39,8 @@ class AlarmService : Service() {
         const val EXTRA_PAYMENT = "payment_choice"
         const val EXTRA_CATEGORY = "category"
         const val EXTRA_VERIFICATION = "verification"
+        const val EXTRA_IS_TEST = "is_test"
+        const val EXTRA_DELIVERY_MODE = "delivery_mode"
 
         var isAlarmRunning = false
             private set
@@ -54,6 +56,11 @@ class AlarmService : Service() {
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private val autoSilenceHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val autoSilenceRunnable = Runnable {
+        Log.i(TAG, "Max alarm ring duration reached; silencing loud ring.")
+        stopSelf()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -74,14 +81,17 @@ class AlarmService : Service() {
 
         isAlarmRunning = true
 
-        val room = intent?.getStringExtra(EXTRA_ROOM) ?: "ROOM 204"
-        val guest = intent?.getStringExtra(EXTRA_GUEST_NAME) ?: "Rohan Sharma"
-        val category = intent?.getStringExtra(EXTRA_CATEGORY) ?: "NEW GUEST ORDER"
-        val items = intent?.getStringExtra(EXTRA_ITEMS) ?: "2x Prawn Malai Curry\n1x Steamed Basmati Rice\n2x Mineral Water 1L"
-        val payment = intent?.getStringExtra(EXTRA_PAYMENT) ?: "Pay at Delivery (Cash)"
+        val alarmId = intent?.getStringExtra(EXTRA_ALARM_ID) ?: ""
+        val room = intent?.getStringExtra(EXTRA_ROOM) ?: "ROOM"
+        val guest = intent?.getStringExtra(EXTRA_GUEST_NAME) ?: "Guest"
+        val category = intent?.getStringExtra(EXTRA_CATEGORY) ?: "NEW ORDER"
+        val items = intent?.getStringExtra(EXTRA_ITEMS) ?: "Urgent order requires action"
+        val payment = intent?.getStringExtra(EXTRA_PAYMENT) ?: "Pending"
         val verification = intent?.getStringExtra(EXTRA_VERIFICATION) ?: "verified"
+        val isTest = intent?.getBooleanExtra(EXTRA_IS_TEST, false) ?: false
+        val deliveryMode = intent?.getStringExtra(EXTRA_DELIVERY_MODE) ?: "ring_critical"
 
-        val notification = buildOngoingNotification(room, guest, category, items, payment, verification)
+        val notification = buildOngoingNotification(alarmId, room, guest, category, items, payment, verification, isTest)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -93,8 +103,17 @@ class AlarmService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        startRinging()
+        startRinging(isTest, deliveryMode)
         startVibrating()
+
+        // Hard safety limit on loud ringing: 10s for test, 30s for urgent, 120s for critical
+        autoSilenceHandler.removeCallbacks(autoSilenceRunnable)
+        val maxRingMs = when {
+            isTest -> 10_000L
+            deliveryMode == "ring_urgent" -> 30_000L
+            else -> 120_000L
+        }
+        autoSilenceHandler.postDelayed(autoSilenceRunnable, maxRingMs)
 
         return START_STICKY
     }
@@ -113,11 +132,15 @@ class AlarmService : Service() {
         }
     }
 
-    private fun startRinging() {
+    private fun startRinging(isTest: Boolean = false, deliveryMode: String = "ring_critical") {
         try {
             if (mediaPlayer != null) return
 
-            var alertUri: Uri? = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            var alertUri: Uri? = if (isTest) {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            } else {
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            }
             if (alertUri == null) {
                 alertUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             }
@@ -128,15 +151,15 @@ class AlarmService : Service() {
             mediaPlayer = MediaPlayer().apply {
                 setDataSource(applicationContext, alertUri!!)
                 val audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setUsage(if (isTest) AudioAttributes.USAGE_NOTIFICATION else AudioAttributes.USAGE_ALARM)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
                 setAudioAttributes(audioAttributes)
-                isLooping = true
+                isLooping = deliveryMode != "chime_normal" && !isTest
                 prepare()
                 start()
             }
-            Log.i(TAG, "Alarm sound looping started on USAGE_ALARM stream")
+            Log.i(TAG, "Alarm sound started (isTest=$isTest, mode=$deliveryMode)")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start looping alarm audio: ${e.message}")
         }
@@ -165,21 +188,25 @@ class AlarmService : Service() {
     }
 
     private fun buildOngoingNotification(
+        alarmId: String,
         room: String,
         guest: String,
         category: String,
         items: String,
         payment: String,
-        verification: String
+        verification: String,
+        isTest: Boolean
     ): Notification {
         // Intent to launch the full-screen AlarmActivity over lock screen
         val fullScreenIntent = Intent(this, AlarmActivity::class.java).apply {
+            putExtra(EXTRA_ALARM_ID, alarmId)
             putExtra(EXTRA_ROOM, room)
             putExtra(EXTRA_GUEST_NAME, guest)
             putExtra(EXTRA_CATEGORY, category)
             putExtra(EXTRA_ITEMS, items)
             putExtra(EXTRA_PAYMENT, payment)
             putExtra(EXTRA_VERIFICATION, verification)
+            putExtra(EXTRA_IS_TEST, isTest)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
@@ -249,6 +276,11 @@ class AlarmService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isAlarmRunning = false
+        autoSilenceHandler.removeCallbacks(autoSilenceRunnable)
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIFICATION_ID)
+        } catch (_: Exception) {}
 
         try {
             mediaPlayer?.stop()

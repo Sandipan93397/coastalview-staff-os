@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useCallback } from "react";
+import { useAlarm } from "../../context/AlarmContext";
 import {
   StaffAvailabilityStatus,
   StaffStatusDTO,
   StaffLoadDTO,
   JobOfferDTO,
-  JobAssignmentDTO
+  JobAssignmentDTO,
+  CookBoardResponseDTO
 } from "@coastal-view/shared";
 import {
   Power,
@@ -13,14 +15,29 @@ import {
   Coffee,
   AlertTriangle,
   BellRing,
-  X
+  X,
+  ChevronRight
 } from "lucide-react";
 
 interface StaffStatusBarProps {
   onStatusChange?: (onDuty: boolean, status: StaffAvailabilityStatus) => void;
+  onAfterStatusAction?: () => void;
+  theme?: "light" | "dark";
+  hideOffers?: boolean;
+  statusOverride?: StaffStatusDTO | null;
+  loadOverride?: CookBoardResponseDTO["load"] | null;
+  onLoadClick?: () => void;
 }
 
-export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }) => {
+export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({
+  onStatusChange,
+  onAfterStatusAction,
+  theme = "light",
+  hideOffers = false,
+  statusOverride,
+  loadOverride,
+  onLoadClick
+}) => {
   const [status, setStatus] = useState<StaffStatusDTO | null>(null);
   const [load, setLoad] = useState<StaffLoadDTO | null>(null);
   const [offers, setOffers] = useState<JobOfferDTO[]>([]);
@@ -30,10 +47,13 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
   const [rejectReason, setRejectReason] = useState<string>("with_another_guest");
   const [rejectOther, setRejectOther] = useState<string>("");
   const [toast, setToast] = useState<string | null>(null);
+  const { activeAlarms } = useAlarm();
 
-  const loadMyState = async () => {
+  const isDark = theme === "dark";
+
+  const loadMyState = useCallback(async () => {
     try {
-      const res = await fetch("/api/v1/routing/my-status");
+      const res = await fetch("/api/v1/routing/my-status", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       setStatus(data.status);
@@ -46,13 +66,23 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
     } catch {
       // ignore transient network error
     }
-  };
+  }, [onStatusChange]);
 
   useEffect(() => {
     loadMyState();
-    const timer = setInterval(loadMyState, 4000);
+    const timer = setInterval(loadMyState, hideOffers ? 15000 : 4000);
     return () => clearInterval(timer);
-  }, []);
+  }, [loadMyState, hideOffers]);
+
+  // Refresh immediately whenever server-approved activeAlarms updates via SSE
+  useEffect(() => {
+    if (!hideOffers) {
+      loadMyState();
+    }
+  }, [activeAlarms, hideOffers, loadMyState]);
+
+  const effectiveStatus = statusOverride || status;
+  const effectiveLoad = loadOverride || load;
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -60,17 +90,22 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
   };
 
   const handleToggleShift = async () => {
-    if (!status) return;
+    if (!effectiveStatus) return;
     setBusyLoading(true);
     try {
       const res = await fetch("/api/v1/routing/status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ onDuty: !status.onDuty })
+        body: JSON.stringify({ onDuty: !effectiveStatus.onDuty })
       });
       if (res.ok) {
         await loadMyState();
-        showToast(!status.onDuty ? "Shift started — you are Available" : "Shift ended — open jobs re-dispatched");
+        onAfterStatusAction?.();
+        showToast(
+          !effectiveStatus.onDuty
+            ? "Shift started — you are Available"
+            : "Shift ended — open jobs re-dispatched"
+        );
       }
     } finally {
       setBusyLoading(false);
@@ -87,6 +122,7 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
       });
       if (res.ok) {
         await loadMyState();
+        onAfterStatusAction?.();
         showToast(`Status updated to ${next.replace("_", " ")}`);
       }
     } finally {
@@ -107,6 +143,7 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
         showToast("Job accepted!");
       }
       await loadMyState();
+      onAfterStatusAction?.();
     } finally {
       setBusyLoading(false);
     }
@@ -114,7 +151,7 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
 
   const handleConfirmReject = async () => {
     if (!rejectOfferId) return;
-    const reason = rejectReason === "other" ? (rejectOther.trim() || "other") : rejectReason;
+    const reason = rejectReason === "other" ? rejectOther.trim() || "other" : rejectReason;
     setBusyLoading(true);
     try {
       await fetch(`/api/v1/routing/offers/${rejectOfferId}/reject`, {
@@ -126,41 +163,57 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
       setRejectOther("");
       showToast("Offer passed to next available staff");
       await loadMyState();
+      onAfterStatusAction?.();
     } finally {
       setBusyLoading(false);
     }
   };
 
-  if (!status) return null;
+  if (!effectiveStatus) return null;
 
-  const isOnDuty = status.onDuty;
+  const isOnDuty = effectiveStatus.onDuty;
+  const activeCount = loadOverride ? loadOverride.activeJobCount : activeJobs.length;
+  const hasMismatch = Boolean(loadOverride?.hasMismatch);
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-sm mb-3 space-y-3" data-testid="staff-status-bar">
+    <div
+      className={
+        isDark
+          ? "bg-gray-900 border border-gray-800 rounded-2xl p-3 shadow-lg space-y-2.5 text-gray-100"
+          : "bg-white border border-slate-200 rounded-xl p-3 shadow-sm mb-3 space-y-3"
+      }
+      data-testid="staff-status-bar"
+    >
       {toast && (
-        <div className="text-xs font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-lg px-3 py-1.5">
+        <div
+          className={
+            isDark
+              ? "text-xs font-semibold bg-indigo-950 text-indigo-200 border border-indigo-700 rounded-lg px-3 py-1.5"
+              : "text-xs font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-lg px-3 py-1.5"
+          }
+        >
           {toast}
         </div>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {/* Big Shift Switch */}
         <button
           type="button"
           disabled={busyLoading}
           onClick={handleToggleShift}
           data-testid="shift-toggle-btn"
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-sm transition shadow-sm ${
+          className={`flex items-center gap-2 px-3.5 py-2 min-h-[42px] rounded-xl font-bold text-xs transition shadow-sm cursor-pointer ${
             isOnDuty
-              ? "bg-emerald-600 text-white hover:bg-emerald-700"
+              ? "bg-emerald-600 text-white hover:bg-emerald-500"
+              : isDark
+              ? "bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700"
               : "bg-slate-700 text-white hover:bg-slate-800"
           }`}
         >
-          <Power className="w-4 h-4" />
-          {isOnDuty ? "On Duty (End Shift)" : "Off Duty (Start Shift)"}
+          <Power className="w-4 h-4 shrink-0" />
+          <span>{isOnDuty ? "On Duty (End Shift)" : "Off Duty (Start Shift)"}</span>
         </button>
 
-        {/* Available / Busy / Break buttons */}
         {isOnDuty && (
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
@@ -168,9 +221,13 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
               disabled={busyLoading}
               onClick={() => handleSetStatus("AVAILABLE")}
               data-testid="status-available-btn"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
-                status.status === "AVAILABLE"
-                  ? "bg-emerald-100 text-emerald-800 border-emerald-400"
+              className={`flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-bold border transition cursor-pointer ${
+                effectiveStatus.status === "AVAILABLE"
+                  ? isDark
+                    ? "bg-emerald-950/80 text-emerald-300 border-emerald-500"
+                    : "bg-emerald-100 text-emerald-800 border-emerald-400"
+                  : isDark
+                  ? "bg-gray-800 text-gray-300 border-gray-700 hover:bg-gray-700"
                   : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
               }`}
             >
@@ -182,9 +239,13 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
               disabled={busyLoading}
               onClick={() => handleSetStatus("BUSY")}
               data-testid="status-busy-btn"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
-                status.status === "BUSY"
-                  ? "bg-amber-100 text-amber-900 border-amber-400"
+              className={`flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-bold border transition cursor-pointer ${
+                effectiveStatus.status === "BUSY"
+                  ? isDark
+                    ? "bg-amber-950/80 text-amber-300 border-amber-500"
+                    : "bg-amber-100 text-amber-900 border-amber-400"
+                  : isDark
+                  ? "bg-gray-800 text-gray-300 border-gray-700 hover:bg-gray-700"
                   : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
               }`}
             >
@@ -196,9 +257,13 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
               disabled={busyLoading}
               onClick={() => handleSetStatus("ON_BREAK")}
               data-testid="status-break-btn"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
-                status.status === "ON_BREAK"
-                  ? "bg-sky-100 text-sky-900 border-sky-400"
+              className={`flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] rounded-lg text-xs font-bold border transition cursor-pointer ${
+                effectiveStatus.status === "ON_BREAK"
+                  ? isDark
+                    ? "bg-sky-950/80 text-sky-300 border-sky-500"
+                    : "bg-sky-100 text-sky-900 border-sky-400"
+                  : isDark
+                  ? "bg-gray-800 text-gray-300 border-gray-700 hover:bg-gray-700"
                   : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
               }`}
             >
@@ -210,41 +275,73 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
       </div>
 
       {/* Load & Readiness Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-        <div className="flex items-center gap-2">
-          {load && load.capacity > 0 && (
-            <span className="font-semibold bg-slate-100 px-2.5 py-1 rounded-md">
-              Load: {load.currentLoad} / {load.capacity} ({activeJobs.length} active)
-            </span>
+      <div className={`flex flex-wrap items-center justify-between gap-2 text-xs ${isDark ? "text-gray-300" : "text-slate-600"}`}>
+        <div className="flex items-center gap-2 flex-wrap">
+          {effectiveLoad && effectiveLoad.capacity > 0 && (
+            onLoadClick ? (
+              <button
+                type="button"
+                onClick={onLoadClick}
+                data-testid="status-load-btn"
+                className={`inline-flex items-center gap-1.5 font-bold px-3 py-1.5 rounded-lg border transition cursor-pointer ${
+                  hasMismatch
+                    ? "bg-red-950/80 text-red-200 border-red-500"
+                    : isDark
+                    ? "bg-gray-800 text-gray-100 border-gray-700 hover:bg-gray-700"
+                    : "bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200"
+                }`}
+              >
+                <span>
+                  Load {effectiveLoad.currentLoad} of {effectiveLoad.capacity}
+                </span>
+                {hasMismatch && <AlertTriangle className="w-3.5 h-3.5 text-red-400" />}
+                <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+              </button>
+            ) : (
+              <span
+                data-testid="status-load-text"
+                className={`font-semibold px-2.5 py-1 rounded-md ${
+                  isDark ? "bg-gray-800 text-gray-100" : "bg-slate-100"
+                }`}
+              >
+                Load {effectiveLoad.currentLoad} of {effectiveLoad.capacity} ({activeCount} active)
+              </span>
+            )
           )}
-          {load?.isCarryingOrder && (
+          {effectiveLoad?.isCarryingOrder && (
             <span className="font-semibold bg-amber-100 text-amber-800 px-2 py-1 rounded-md">
               Carrying Order (Busy until delivered)
             </span>
           )}
-          {status.manualFlag && status.status === "BUSY" && (
-            <span className="text-amber-700 font-medium">
-              Manual Busy by {status.setByName || status.setBy}
+          {effectiveStatus.manualFlag && effectiveStatus.status === "BUSY" && (
+            <span className={isDark ? "text-amber-300 font-medium" : "text-amber-700 font-medium"}>
+              Manual Busy by {effectiveStatus.setByName || effectiveStatus.setBy}
             </span>
           )}
         </div>
 
-        {status.unreachable && (
-          <span className="flex items-center gap-1 text-red-700 bg-red-50 border border-red-200 px-2 py-1 rounded-md font-semibold">
+        {effectiveStatus.unreachable && (
+          <span
+            className={`flex items-center gap-1 px-2 py-1 rounded-md font-semibold border ${
+              isDark
+                ? "text-red-200 bg-red-950/70 border-red-600"
+                : "text-red-700 bg-red-50 border-red-200"
+            }`}
+          >
             <AlertTriangle className="w-3.5 h-3.5" />
             Unreachable / Not alarm-ready
           </span>
         )}
       </div>
 
-      {/* Active Job Offers */}
-      {offers.length > 0 && (
+      {/* Active Job Offers (hidden on KDS where INCOMING FOR YOU renders them natively) */}
+      {!hideOffers && offers.length > 0 && (
         <div className="space-y-2 pt-1">
           {offers.map(off => (
             <div
               key={off.id}
               data-testid={`job-offer-${off.id}`}
-              className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 border border-rose-300 rounded-xl p-2.5"
+              className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 border border-rose-300 rounded-xl p-2.5 text-slate-900"
             >
               <div className="flex items-center gap-2">
                 <BellRing className="w-4 h-4 text-rose-600 animate-bounce" />
@@ -280,11 +377,15 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({ onStatusChange }
 
       {/* Reject Reason Modal */}
       {rejectOfferId && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-4 space-y-3 shadow-xl">
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white text-slate-900 rounded-2xl max-w-sm w-full p-4 space-y-3 shadow-xl">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-slate-900 text-sm">Reject Job Offer (Reason Required)</h3>
-              <button type="button" onClick={() => setRejectOfferId(null)} className="p-1 text-slate-400 hover:text-slate-700">
+              <button
+                type="button"
+                onClick={() => setRejectOfferId(null)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>

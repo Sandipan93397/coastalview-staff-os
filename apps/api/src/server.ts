@@ -4,6 +4,7 @@ import { seedDatabase } from "./db/seed.js";
 import { routingDispatcher } from "./modules/routing/routing.pgboss.js";
 import { recoverDispatcherOnStartup, tickDispatcher } from "./modules/routing/routing.service.js";
 import { db } from "./db/client.js";
+import { assertProductionSafeStartup } from "./utils/demo-users.js";
 
 process.on("uncaughtException", (err) => {
   console.error("Uncaught exception in server:", err);
@@ -13,7 +14,8 @@ process.on("unhandledRejection", (reason) => {
 });
 
 async function main() {
-  await seedDatabase(undefined, { forceSeedUsers: true });
+  await seedDatabase(undefined);
+  assertProductionSafeStartup(db, { devRoleSwitcherEnabled: config.ENABLE_DEV_ROLE_SWITCHER });
   await recoverDispatcherOnStartup(db);
   await routingDispatcher.start((nowMs) => tickDispatcher(db, nowMs));
 

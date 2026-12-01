@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { useAuth } from "../context/AuthContext";
+import { useAlarm } from "../context/AlarmContext";
 import { RestaurantMenuSettings } from "../components/settings/RestaurantMenuSettings";
 import { CheckoutRemindersSettingsTab } from "../components/settings/CheckoutRemindersSettingsTab";
 import { RoutingSettingsTab } from "../components/settings/RoutingSettingsTab";
@@ -39,6 +40,7 @@ import {
 
 export const SettingsPage: React.FC = () => {
   const { user } = useAuth();
+  const { triggerTestAlarm } = useAlarm();
 
   const isOwner = user?.role === "owner";
   const isManager = user?.role === "manager";
@@ -1513,6 +1515,44 @@ export const SettingsPage: React.FC = () => {
                           onChange={(e) => handleSettingChange("quiet_hours_end", e.target.value)}
                           className="w-full text-xs p-2 border rounded-md"
                         />
+                      </div>
+                    </div>
+
+                    {/* Local-Only Test Alarm (moved from floating Android button) */}
+                    <div className="mt-4 p-4 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="text-sm font-bold text-indigo-950">Local Device Test Alarm</h4>
+                          <p className="text-xs text-indigo-800">
+                            Plays a distinct TEST tone on this device only. Never writes server records, never rings other phones, and never counts in load or reports.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            onClick={() => triggerTestAlarm({ title: "Settings Audio & Alarm Test" })}
+                            data-testid="settings-test-alarm-btn"
+                          >
+                            🔔 Test Alarm (Local Only)
+                          </Button>
+                          {(window as any).CoastalStaffNative?.triggerAlarmIn10Seconds && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => (window as any).CoastalStaffNative.triggerAlarmIn10Seconds()}
+                            >
+                              ⏱️ Test Lock-Screen in 10s
+                            </Button>
+                          )}
+                          {(isOwner || isManager) && (
+                            <Link
+                              to="/alarm-log"
+                              className="px-3 py-1.5 rounded-lg bg-white border border-indigo-300 text-indigo-800 text-xs font-bold hover:bg-indigo-100"
+                            >
+                              View Alarm Log →
+                            </Link>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>

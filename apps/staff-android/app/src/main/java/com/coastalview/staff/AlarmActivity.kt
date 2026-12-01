@@ -63,20 +63,24 @@ class AlarmActivity : AppCompatActivity() {
         btnAccept = findViewById(R.id.btnAccept)
         btnReject = findViewById(R.id.btnReject)
 
-        val room = intent.getStringExtra(AlarmService.EXTRA_ROOM) ?: "ROOM 204"
-        val guest = intent.getStringExtra(AlarmService.EXTRA_GUEST_NAME) ?: "Rohan Sharma"
+        val room = intent.getStringExtra(AlarmService.EXTRA_ROOM) ?: "ROOM"
+        val guest = intent.getStringExtra(AlarmService.EXTRA_GUEST_NAME) ?: "Guest"
         val category = intent.getStringExtra(AlarmService.EXTRA_CATEGORY) ?: "NEW GUEST ORDER"
-        val items = intent.getStringExtra(AlarmService.EXTRA_ITEMS) ?: "2x Prawn Malai Curry\n1x Steamed Basmati Rice\n2x Mineral Water 1L"
-        val payment = intent.getStringExtra(AlarmService.EXTRA_PAYMENT) ?: "Pay at Delivery (Cash)"
+        val items = intent.getStringExtra(AlarmService.EXTRA_ITEMS) ?: "Check kitchen display"
+        val payment = intent.getStringExtra(AlarmService.EXTRA_PAYMENT) ?: "Pending"
         val verification = intent.getStringExtra(AlarmService.EXTRA_VERIFICATION) ?: "verified"
+        val isTest = intent.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false)
 
         tvRoomNumber.text = room
         tvGuestName.text = guest
-        tvAlarmCategory.text = "🚨 $category"
+        tvAlarmCategory.text = if (isTest) "TEST ALARM (LOCAL ONLY) · $category" else "🚨 $category"
         tvOrderItems.text = items
-        tvPaymentChoice.text = "💳 Payment: $payment"
+        tvPaymentChoice.text = if (isTest) "TEST MODE — No server record" else "💳 Payment: $payment"
 
-        if (verification.equals("mismatch", ignoreCase = true) || verification.equals("name_mismatch", ignoreCase = true)) {
+        if (isTest) {
+            tvVerificationBadge.text = "TEST · LOCAL TO THIS PHONE"
+            tvVerificationBadge.setBackgroundColor(0xFF4F46E5.toInt())
+        } else if (verification.equals("mismatch", ignoreCase = true) || verification.equals("name_mismatch", ignoreCase = true)) {
             tvVerificationBadge.text = "⚠ NAME MISMATCH"
             tvVerificationBadge.setBackgroundColor(0xFFDC2626.toInt()) // Red
         } else {
@@ -117,11 +121,16 @@ class AlarmActivity : AppCompatActivity() {
         AlarmService.stopAlarm(this)
         handler.removeCallbacks(timerRunnable)
 
+        val isTest = intent.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false)
         val alarmId = intent.getStringExtra(AlarmService.EXTRA_ALARM_ID)
 
-        if (!alarmId.isNullOrEmpty()) {
+        if (!isTest && !alarmId.isNullOrEmpty()) {
             val baseUrl = ApiConfig.apiBase()
-            val endpoint = "$baseUrl/api/v1/alarms/$alarmId/claim"
+            val endpoint = if (accepted) {
+                "$baseUrl/api/v1/alarms/$alarmId/claim"
+            } else {
+                "$baseUrl/api/v1/alarms/$alarmId/seen"
+            }
 
             val json = JSONObject().apply {
                 put("action", if (accepted) "accept" else "reject")

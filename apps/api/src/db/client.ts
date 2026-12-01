@@ -17,6 +17,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { config } from "../config/env.js";
+import { formatIstDateCompact } from "../utils/ist.js";
 import {
   RoleName,
   RoomStatus,
@@ -137,20 +138,32 @@ export interface RolePermissionRecord {
   permission_id: string;
 }
 
+export interface UserRecoveryCodeRecord {
+  id: string;
+  code_hash: string;
+  used_at?: string | null;
+}
+
 export interface UserRecord {
   [key: string]: any;
   id: string;
-  username: string; // unique, e.g. "pooja.sharma" or mobile "9830012345"
+  username: string; // unique lowercase
   email: string;
   mobile?: string | null;
   full_name: string;
   role_id: string;
   additional_roles?: string[];
+  lead_cook?: boolean;
   password_hash: string;
+  password_history?: string[];
   pin_hash?: string | null;
   must_change_password?: boolean;
+  temp_password_expires_at?: string | null;
+  require_2fa_setup?: boolean;
   totp_secret?: string | null;
   totp_enabled: boolean;
+  totp_recovery_codes?: UserRecoveryCodeRecord[];
+  is_demo?: boolean;
   is_active: boolean;
   locked_until?: string | null;
   last_login_at?: string | null;
@@ -175,10 +188,17 @@ export interface UserSessionRecord {
   id: string;
   user_id: string;
   token_hash: string;
+  device_id?: string | null;
+  device_key?: string | null;
+  login_type?: "password" | "pin";
+  user_agent?: string | null;
+  ip_address?: string | null;
+  is_revoked?: boolean;
   expires_at: string;
   idle_expires_at?: string;
   absolute_expires_at?: string;
   created_at: string;
+  last_active_at?: string;
   last_activity_at?: string;
 }
 
@@ -679,6 +699,7 @@ export interface AlarmRecord {
   table_number?: string | null;
   target_type?: string | null;
   placed_by?: string | null;
+  triggered_by?: string | null;
   order_id?: string | null;
   kot_id?: string | null;
   items_summary?: string | null;
@@ -693,6 +714,14 @@ export interface AlarmRecord {
   offered_to_user_id?: string | null;
   offer_id?: string | null;
   expires_at?: string | null;
+  idempotency_key?: string | null;
+  seen_by?: string[];
+  seen_at?: string | null;
+  snooze_until?: string | null;
+  snooze_until_by_user?: Record<string, string>;
+  decision_reason?: string | null;
+  job_state_at_trigger?: string | null;
+  is_test?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -788,7 +817,7 @@ export interface AlarmEventRecord {
   [key: string]: any;
   id: string;
   alarm_id: string;
-  event_type: "triggered" | "claimed" | "escalated" | "resolved" | "silenced";
+  event_type: "triggered" | "claimed" | "escalated" | "resolved" | "silenced" | "seen";
   actor_id?: string | null;
   payload: Record<string, any>;
   created_at: string;
@@ -1139,6 +1168,7 @@ export interface DatabaseState {
   jobOffers?: JobOfferRecord[];
   jobAssignments?: JobAssignmentRecord[];
   alarmDeliveries?: AlarmDeliveryRecord[];
+  staffPushDevices?: any[];
   expenseCategories?: ExpenseCategoryRecord[];
   expenseVendors?: ExpenseVendorRecord[];
   expenses?: ExpenseRecord[];
@@ -1308,7 +1338,8 @@ export class MemoryDbClient {
     workQueue: [],
     jobOffers: [],
     jobAssignments: [],
-    alarmDeliveries: []
+    alarmDeliveries: [],
+    staffPushDevices: []
   };
 
   public filePath: string | null = null;
@@ -1615,28 +1646,80 @@ export class MemoryDbClient {
 
   // Users & Sessions
   getUsers(): UserRecord[] { return [...this.data.users]; }
-  findUserByEmail(email: string): UserRecord | undefined { return this.data.users.find(u => u.email.toLowerCase() === email.toLowerCase()); }
+  findUserByEmail(email: string): UserRecord | undefined {
+    const clean = email.trim().toLowerCase();
+    return this.data.users.find(u => u.email.trim().toLowerCase() === clean);
+  }
+  findUserByUsername(username: string): UserRecord | undefined {
+    const clean = username.trim().toLowerCase();
+    return this.data.users.find(u => u.username && u.username.trim().toLowerCase() === clean);
+  }
   findUserByUsernameOrEmail(identifier: string): UserRecord | undefined {
     const clean = identifier.trim().toLowerCase();
+    if (!clean) return undefined;
     return this.data.users.find(u =>
-      (u.username && u.username.toLowerCase() === clean) ||
-      (u.email && u.email.toLowerCase() === clean) ||
-      (u.mobile && u.mobile === clean)
+      (u.username && u.username.trim().toLowerCase() === clean) ||
+      (u.email && u.email.trim().toLowerCase() === clean) ||
+      (u.mobile && u.mobile.trim() !== "" && u.mobile.trim().toLowerCase() === clean)
     );
   }
   findUserById(id: string): UserRecord | undefined { return this.data.users.find(u => u.id === id); }
   insertUser(user: UserRecord) {
-    if (!this.data.users.some(u => u.id === user.id || u.email === user.email || (user.username && u.username === user.username))) {
-      this.data.users.push(user);
+    const cleanUsername = (user.username || "").trim().toLowerCase();
+    const cleanEmail = (user.email || "").trim().toLowerCase();
+    const normalized: UserRecord = {
+      ...user,
+      username: cleanUsername,
+      email: cleanEmail,
+      mobile: user.mobile && String(user.mobile).trim() ? String(user.mobile).trim() : null,
+      additional_roles: undefined
+    };
+    const duplicate = this.data.users.some(u =>
+      u.id === normalized.id ||
+      u.email.trim().toLowerCase() === cleanEmail ||
+      (u.username && cleanUsername !== "" && u.username.trim().toLowerCase() === cleanUsername)
+    );
+    if (!duplicate) {
+      this.data.users.push(normalized);
       this.save();
     }
   }
   updateUser(id: string, updates: Partial<UserRecord>) {
     const user = this.data.users.find(u => u.id === id);
     if (user) {
-      Object.assign(user, updates, { updated_at: new Date().toISOString() });
+      const nextUpdates: Partial<UserRecord> = { ...updates };
+      if (typeof nextUpdates.username === "string") {
+        nextUpdates.username = nextUpdates.username.trim().toLowerCase();
+      }
+      if (typeof nextUpdates.email === "string") {
+        nextUpdates.email = nextUpdates.email.trim().toLowerCase();
+      }
+      if (nextUpdates.mobile !== undefined) {
+        nextUpdates.mobile = nextUpdates.mobile && String(nextUpdates.mobile).trim() ? String(nextUpdates.mobile).trim() : null;
+      }
+      Object.assign(user, nextUpdates, { updated_at: new Date().toISOString() });
       this.save();
     }
+  }
+
+  getActiveUserSessions(userId: string, nowIso = new Date().toISOString()): UserSessionRecord[] {
+    return this.data.userSessions.filter(
+      s =>
+        s.user_id === userId &&
+        !s.is_revoked &&
+        (!s.expires_at || s.expires_at >= nowIso) &&
+        (!s.absolute_expires_at || s.absolute_expires_at >= nowIso)
+    );
+  }
+  getStaffPushDevices(): any[] {
+    if (!(this.data as any).staffPushDevices) {
+      (this.data as any).staffPushDevices = [];
+    }
+    return (this.data as any).staffPushDevices;
+  }
+  setStaffPushDevices(list: any[]) {
+    (this.data as any).staffPushDevices = list;
+    this.save();
   }
 
   insertSession(session: UserSessionRecord) {
@@ -2842,7 +2925,7 @@ export class MemoryDbClient {
     payload: CreateOrderPayload,
     staffUserId?: string,
     source: "waiter" | "reception" | "guest_portal" = "waiter"
-  ): { order: OrderRecord; items: OrderItemRecord[] } {
+  ): { order: OrderRecord; items: OrderItemRecord[]; kot?: KotRecord } {
     let stay: StayRecord | undefined;
     let room: RoomRecord | undefined;
 
@@ -2865,13 +2948,15 @@ export class MemoryDbClient {
     }
 
     const now = new Date().toISOString();
-    const todayStr = now.split("T")[0].replace(/-/g, "");
+    const todayStr = formatIstDateCompact(now);
     this.orderSequence += 1;
     const orderNumber = `KOT-${todayStr}-${String(this.orderSequence).padStart(3, "0")}`;
     const orderId = "ord_" + crypto.randomUUID();
+    const actorUser = staffUserId ? this.findUserById(staffUserId) : undefined;
 
     let subtotalPaise = 0;
     const orderItemsToInsert: OrderItemRecord[] = [];
+    let primaryStation: "kitchen" | "bar" = "kitchen";
 
     // Calculate items with strict price snapshotting
     for (const itemInput of payload.items) {
@@ -2883,6 +2968,10 @@ export class MemoryDbClient {
         throw new Error(`Item "${menuItem.name}" is currently sold out.`);
       }
 
+      if (menuItem.station === "bar") {
+        primaryStation = "bar";
+      }
+
       const totalItemPaise = menuItem.price_paise * itemInput.quantity;
       subtotalPaise += totalItemPaise;
 
@@ -2891,12 +2980,16 @@ export class MemoryDbClient {
         order_id: orderId,
         menu_item_id: menuItem.id,
         item_name: menuItem.name,
+        variant_name: (itemInput as any).variantName || undefined,
+        option_name: (itemInput as any).optionName || undefined,
+        modifiers: itemInput.modifiers || undefined,
+        notes: itemInput.notes || undefined,
         unit_price_paise: menuItem.price_paise,
         tax_percent: menuItem.tax_percent,
         quantity: itemInput.quantity,
         total_paise: totalItemPaise,
         created_at: now
-      });
+      } as any);
     }
 
     const taxPaise = Math.round(subtotalPaise * 0.05); // 5% Food GST
@@ -2917,7 +3010,8 @@ export class MemoryDbClient {
       room_id: room?.id || null,
       stay_id: stay?.id || null,
       room_number: payload.roomNumber || null,
-      guest_name: stay ? "Checked-in Guest" : "Takeaway",
+      table_number: payload.tableNumber || null,
+      guest_name: stay ? "Checked-in Guest" : (payload.targetType === "table" && payload.tableNumber ? `Table ${payload.tableNumber}` : "Takeaway"),
       status: isPendingApproval ? "pending_approval" : "placed",
       approval_status: isPendingApproval ? "pending" : "approved",
       approved_by: isPendingApproval ? null : (staffUserId || "System"),
@@ -2927,6 +3021,8 @@ export class MemoryDbClient {
       total_paise: totalPaise ?? 0,
       payment_status: paymentStatus,
       notes: payload.notes || null,
+      placed_by: staffUserId || payload.placedBy || null,
+      placed_by_name: actorUser?.full_name || null,
       created_by: (staffUserId || undefined) as any,
       created_at: now,
       updated_at: now
@@ -2953,8 +3049,44 @@ export class MemoryDbClient {
       }
     }
 
+    // Create a Kitchen Order Ticket (KOT) immediately for every approved/staff-placed order
+    let kot: KotRecord | undefined;
+    if (!isPendingApproval) {
+      if (!this.data.kots) this.data.kots = [];
+      const seq = this.data.kots.length + 1;
+      kot = {
+        id: "kot_" + crypto.randomUUID(),
+        order_id: orderId,
+        kot_number: orderNumber,
+        sequence: seq,
+        target_type: payload.targetType,
+        room_number: payload.roomNumber || null,
+        table_number: payload.tableNumber || null,
+        source,
+        station: primaryStation,
+        placed_by: staffUserId || payload.placedBy || null,
+        placed_by_name: actorUser?.full_name || null,
+        notes: payload.notes || null,
+        items: orderItemsToInsert.map((oi: any) => ({
+          menu_item_id: oi.menu_item_id,
+          item_name: oi.item_name,
+          variant_name: oi.variant_name,
+          option_name: oi.option_name,
+          quantity: oi.quantity,
+          modifiers: oi.modifiers,
+          notes: oi.notes,
+          is_sold_out: false
+        })),
+        item_checks: {},
+        status: "new",
+        created_at: now,
+        updated_at: now
+      };
+      this.data.kots.push(kot);
+    }
+
     this.save();
-    return { order: orderRecord, items: orderItemsToInsert };
+    return { order: orderRecord, items: orderItemsToInsert, kot };
   }
 
   findOrderById(id: string): OrderRecord | undefined {
@@ -2999,6 +3131,7 @@ export class MemoryDbClient {
       table_number: payload.tableNumber || null,
       target_type: payload.targetType || null,
       placed_by: payload.placedBy || null,
+      triggered_by: (payload as any).triggeredBy || null,
       order_id: (payload as any).orderId || (payload as any).order_id || null,
       alarm_type: (payload as any).alarmType || (payload as any).alarm_type || null,
       items_summary: (payload as any).itemsSummary || (payload as any).items_summary || null,
@@ -3013,6 +3146,14 @@ export class MemoryDbClient {
       offered_to_user_id: payload.offeredToUserId || null,
       offer_id: payload.offerId || null,
       expires_at: payload.expiresAt || null,
+      idempotency_key: (payload as any).idempotencyKey || null,
+      seen_by: [],
+      seen_at: null,
+      snooze_until: null,
+      snooze_until_by_user: {},
+      decision_reason: (payload as any).decisionReason || null,
+      job_state_at_trigger: (payload as any).jobStateAtTrigger || null,
+      is_test: Boolean((payload as any).isTest),
       created_at: now,
       updated_at: now
     };
@@ -3090,10 +3231,22 @@ export class MemoryDbClient {
     const escalated: AlarmRecord[] = [];
 
     for (const alarm of this.data.alarms) {
-      if (alarm.status !== "active") continue;
+      if (alarm.status !== "active" || alarm.is_test) continue;
+      // Do not escalate targeted routing-offer alarms directly (smart routing handles offer fallback & escalation)
+      if (alarm.offer_id) continue;
+      // Do not escalate alarms whose linked order or KOT is closed/cancelled/on hold
+      if (alarm.kot_id) {
+        const kot = this.findKotById(alarm.kot_id);
+        if (!kot || !["new", "preparing", "ready"].includes(kot.status)) continue;
+      }
+      if (alarm.order_id) {
+        const ord = this.findOrderById(alarm.order_id);
+        if (!ord || ["cancelled", "rejected", "delivered", "settled", "on_hold"].includes(ord.status)) continue;
+      }
+
       const elapsedSeconds = (now - new Date(alarm.created_at).getTime()) / 1000;
 
-      // Tier 3: >= 300s (5 mins) -> Emergency escalation to Manager & Owner
+      // Tier 3: >= 300s (5 mins) -> Escalate to Manager (& Owner only when urgent/outside quiet hours)
       if (elapsedSeconds >= 300 && alarm.escalation_level < 3) {
         alarm.escalation_level = 3;
         alarm.urgency = "critical";
@@ -3303,7 +3456,8 @@ export class MemoryDbClient {
       workQueue: [],
       jobOffers: [],
       jobAssignments: [],
-      alarmDeliveries: []
+      alarmDeliveries: [],
+      staffPushDevices: []
     };
     this.orderSequence = 0;
     this.invoiceSequence = 0;
@@ -7471,7 +7625,7 @@ export class MemoryDbClient {
     order.updated_at = now;
 
     if (!this.data.kots) this.data.kots = [];
-    const todayStr = now.split("T")[0].replace(/-/g, "");
+    const todayStr = formatIstDateCompact(now);
     const seq = (this.data.kots.length + 1);
     const kotNumber = "KOT-" + todayStr + "-" + String(seq).padStart(3, "0");
 
@@ -7485,16 +7639,19 @@ export class MemoryDbClient {
       room_number: order.room_number || null,
       table_number: order.table_number || null,
       source: "guest_portal",
+      station: "kitchen",
       placed_by: waiterId,
       placed_by_name: waiterName,
+      notes: order.notes || null,
       items: orderItems.map(oi => ({
         menu_item_id: oi.menu_item_id,
         item_name: oi.item_name,
         quantity: oi.quantity,
-        modifiers: oi.modifiers,
-        notes: oi.notes,
+        modifiers: (oi as any).modifiers,
+        notes: (oi as any).notes,
         is_sold_out: false
       })),
+      item_checks: {},
       status: "new",
       created_at: now,
       updated_at: now
@@ -7637,20 +7794,20 @@ export class MemoryDbClient {
     return { success: true, kot };
   }
 
-  rejectKotItem(kotId: string, menuItemId: string, reason: string, staffId: string, staffName: string): { success: boolean; kot?: KotRecord; menuItemName?: string; error?: string } {
+  rejectKotItem(kotId: string, menuItemId: string, reason: string, staffId: string, staffName: string): { success: boolean; kot?: KotRecord; menuItem?: MenuItemRecord; menuItemName?: string; error?: string } {
     const kot = this.findKotById(kotId);
     if (!kot) return { success: false, error: "KOT ticket not found." };
-    const item = kot.items?.find((i: any) => i.menu_item_id === menuItemId);
+    const item = kot.items?.find((i: any) => i.menu_item_id === menuItemId || i.item_name === menuItemId);
     if (item) {
       item.is_sold_out = true;
     }
-    const menuItem = this.findMenuItemById(menuItemId);
+    const menuItem = this.findMenuItemById(item?.menu_item_id || menuItemId);
     if (menuItem) {
       menuItem.is_sold_out = true;
     }
     kot.updated_at = new Date().toISOString();
     this.save();
-    return { success: true, kot, menuItemName: menuItem?.name || "Item" };
+    return { success: true, kot, menuItem: menuItem || undefined, menuItemName: menuItem?.name || item?.item_name || "Item" };
   }
 
   addOrderStatusHistory(orderId: string, fromStatus: string, toStatus: string, action: string, changedBy?: string, changedByRole?: string, reason?: string | null) {
@@ -7760,8 +7917,35 @@ export class MemoryDbClient {
   editPendingOrder(orderId: string, itemsInput: { menuItemId: string; quantity: number }[], notes?: string): { success: boolean; order?: OrderRecord; items?: OrderItemRecord[]; error?: string } {
     const order = this.data.orders.find(o => o.id === orderId);
     if (!order) return { success: false, error: "Order not found" };
-    order.notes = notes || order.notes;
-    order.updated_at = new Date().toISOString();
+    const now = new Date().toISOString();
+    if (Array.isArray(itemsInput) && itemsInput.length > 0) {
+      this.data.orderItems = this.data.orderItems.filter(oi => oi.order_id !== orderId);
+      let subtotal = 0;
+      for (const inp of itemsInput) {
+        const mi = this.findMenuItemById(inp.menuItemId);
+        if (!mi) continue;
+        const qty = Math.max(1, Math.floor(Number(inp.quantity) || 1));
+        const totalItem = mi.price_paise * qty;
+        subtotal += totalItem;
+        this.data.orderItems.push({
+          id: "oi_" + crypto.randomUUID(),
+          order_id: orderId,
+          menu_item_id: mi.id,
+          item_name: mi.name,
+          unit_price_paise: mi.price_paise,
+          tax_percent: mi.tax_percent,
+          quantity: qty,
+          total_paise: totalItem,
+          created_at: now
+        });
+      }
+      const tax = Math.round(subtotal * 0.05);
+      order.subtotal_paise = subtotal;
+      order.tax_paise = tax;
+      order.total_paise = subtotal + tax;
+    }
+    order.notes = notes !== undefined ? notes : order.notes;
+    order.updated_at = now;
     this.save();
     return { success: true, order, items: this.getOrderItems(orderId) };
   }
@@ -7829,7 +8013,7 @@ export class MemoryDbClient {
     const orderType: "food" | "room_items" = params.type === "room_items" ? "room_items" : "food";
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    const todayStr = now.split("T")[0].replace(/-/g, "");
+    const todayStr = formatIstDateCompact(nowMs);
     this.orderSequence += 1;
     const orderNumber = `KOT-${todayStr}-${String(this.orderSequence).padStart(3, "0")}`;
     const orderId = "ord_" + crypto.randomUUID();

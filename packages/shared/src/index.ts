@@ -538,16 +538,60 @@ export interface KotDTO {
   roomNumber?: string;
   tableNumber?: string;
   source: "waiter" | "reception" | "guest_portal";
+  station?: MenuStation;
   placedBy?: string;
   placedByName?: string;
+  waiterName?: string;
+  notes?: string | null;
   items: KotItemDTO[];
+  itemChecks?: Record<string, boolean>;
+  hasMissingItems?: boolean;
   status: "new" | "preparing" | "ready" | "cancelled";
   acceptedBy?: string | null;
   acceptedByName?: string | null;
   acceptedAt?: string | null;
   readyAt?: string | null;
   estimatedPrepMinutes?: number;
+  offeredToUserId?: string | null;
+  offerId?: string | null;
+  offerExpiresAt?: string | null;
+  offeredToMe?: boolean;
+  assignedToMe?: boolean;
+  canTakeOver?: boolean;
   createdAt: string;
+}
+
+export interface CookLoadEntryDTO {
+  assignmentId?: string;
+  kotId?: string;
+  kotNumber?: string;
+  orderId?: string;
+  title: string;
+  targetLabel: string;
+  weight: number;
+  acceptedAt?: string;
+  isUnknownJob: boolean;
+}
+
+export interface CookBoardResponseDTO {
+  cookId: string;
+  cookName: string;
+  serverTime: string;
+  bundleVersion: string;
+  status: StaffStatusDTO;
+  load: StaffLoadDTO & {
+    items: CookLoadEntryDTO[];
+    unknownJobs: CookLoadEntryDTO[];
+    hasMismatch: boolean;
+  };
+  incomingForYou: KotDTO[];
+  preparingMine: KotDTO[];
+  readyForPickup: KotDTO[];
+  allKitchen: KotDTO[];
+  timerThresholds: {
+    amberMinutes: number;
+    redMinutes: number;
+  };
 }
 
 export interface OrderDTO {
@@ -725,6 +769,7 @@ export interface AlarmDTO {
   tableNumber?: string;
   targetType?: "room" | "table" | "takeaway";
   placedBy?: string;
+  triggeredBy?: string;
   orderId?: string;
   kotId?: string;
   itemsSummary?: string;
@@ -738,6 +783,15 @@ export interface AlarmDTO {
   offeredToUserId?: string;
   offerId?: string;
   expiresAt?: string;
+  idempotencyKey?: string;
+  seenBy?: string[];
+  seenAt?: string;
+  snoozeUntil?: string;
+  decisionReason?: string;
+  jobStateAtTrigger?: string;
+  deliveryMode?: "ring_critical" | "ring_urgent" | "chime_normal" | "silent";
+  burstCount?: number;
+  isTest?: boolean;
   createdAt: string;
 }
 
@@ -755,16 +809,49 @@ export interface CreateAlarmPayload {
   tableNumber?: string;
   targetType?: "room" | "table" | "takeaway";
   placedBy?: string;
+  triggeredBy?: string;
   orderId?: string;
   kotId?: string;
   itemsSummary?: string;
+  idempotencyKey?: string;
+  decisionReason?: string;
+  jobStateAtTrigger?: string;
+  isTest?: boolean;
 }
 
 export interface AlarmEventPayload {
-  type: "alarm_created" | "alarm_claimed" | "alarm_silenced" | "alarm_escalated" | "alarm_resolved";
+  type: "alarm_created" | "alarm_claimed" | "alarm_silenced" | "alarm_escalated" | "alarm_resolved" | "alarm_seen" | "kitchen_updated";
   alarm: AlarmDTO;
   targetUserIds?: string[];
   message?: string;
+}
+
+export interface AlarmLogEntryDTO {
+  id: string;
+  title: string;
+  alarmType?: string | null;
+  category: string;
+  urgency: string;
+  recipientLabel: string;
+  recipientIds: string[];
+  decisionReason: string;
+  jobStateAtTrigger: string;
+  createdAt: string;
+  durationSec: number;
+  outcome: "accepted" | "rejected" | "seen" | "cancelled" | "timed_out" | "resolved" | "active";
+  unnecessaryFlags: string[];
+  isUnnecessary: boolean;
+}
+
+export interface AlarmLogResponseDTO {
+  entries: AlarmLogEntryDTO[];
+  summary: {
+    total: number;
+    unnecessaryCount: number;
+    countsPerDay: { date: string; total: number; unnecessary: number }[];
+    countsPerType: { type: string; total: number; unnecessary: number }[];
+    topCauses: { cause: string; count: number }[];
+  };
 }
 
 // Housekeeping & Shifts
@@ -1002,11 +1089,16 @@ export type LoginInput = z.infer<typeof LoginInputSchema>;
 
 export const AuthUserSchema = z.object({
   id: z.string(),
+  username: z.string().optional(),
   email: z.string().email(),
+  mobile: z.string().nullable().optional(),
   fullName: z.string(),
   role: RoleNameEnum,
   permissions: z.array(z.string()),
+  leadCook: z.boolean().optional(),
   totpEnabled: z.boolean(),
+  mustChangePassword: z.boolean().optional(),
+  mustEnroll2FA: z.boolean().optional(),
   isActive: z.boolean()
 });
 export type AuthUser = z.infer<typeof AuthUserSchema>;
@@ -1654,6 +1746,7 @@ export type JobAssignmentStatus = "active" | "finished" | "reassigned" | "releas
 
 export interface RoutingSettingsDTO {
   managerHasReceptionPermissions: boolean;
+  preferLeadCookOnEqualLoad: boolean;
   capacities: {
     waiter: number;
     cook: number;
@@ -1687,10 +1780,25 @@ export interface RoutingSettingsDTO {
     end: string;   // HH:mm
   };
   ownerAlwaysNotify: boolean;
+  kitchenTimers: {
+    amberMinutes: number;
+    redMinutes: number;
+  };
+  alarmRules: {
+    maxCriticalRingSec: number;
+    urgentRingSec: number;
+    seenReminderSec: number;
+    burstWindowSec: number;
+    perPersonCooldownSec: number;
+    orphanOfferMaxMinutes: number;
+    orphanJobMaxMinutes: number;
+    quietHoursOwnerOnly: boolean;
+  };
 }
 
 export const DEFAULT_ROUTING_SETTINGS: RoutingSettingsDTO = {
   managerHasReceptionPermissions: true,
+  preferLeadCookOnEqualLoad: true,
   capacities: {
     waiter: 3,
     cook: 4,
@@ -1723,7 +1831,21 @@ export const DEFAULT_ROUTING_SETTINGS: RoutingSettingsDTO = {
     start: "23:00",
     end: "07:00"
   },
-  ownerAlwaysNotify: false
+  ownerAlwaysNotify: false,
+  kitchenTimers: {
+    amberMinutes: 10,
+    redMinutes: 20
+  },
+  alarmRules: {
+    maxCriticalRingSec: 120,
+    urgentRingSec: 30,
+    seenReminderSec: 60,
+    burstWindowSec: 30,
+    perPersonCooldownSec: 10,
+    orphanOfferMaxMinutes: 5,
+    orphanJobMaxMinutes: 120,
+    quietHoursOwnerOnly: true
+  }
 };
 
 export interface StaffStatusDTO {

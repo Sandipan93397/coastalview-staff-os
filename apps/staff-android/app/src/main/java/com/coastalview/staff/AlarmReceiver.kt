@@ -17,11 +17,12 @@ class AlarmReceiver : BroadcastReceiver() {
 
         val serviceIntent = Intent(context, AlarmService::class.java).apply {
             action = AlarmService.ACTION_START_ALARM
-            putExtra(AlarmService.EXTRA_ROOM, "ROOM 302")
-            putExtra(AlarmService.EXTRA_GUEST_NAME, "Ananya Roy")
-            putExtra(AlarmService.EXTRA_CATEGORY, "TEST ALARM (10s TRIGGER)")
-            putExtra(AlarmService.EXTRA_ITEMS, "1x Crab Masala Fry\n2x Garlic Naan\n1x Sweet Lime Soda")
-            putExtra(AlarmService.EXTRA_PAYMENT, "Prepaid UPI (GooglePay)")
+            putExtra(AlarmService.EXTRA_IS_TEST, true)
+            putExtra(AlarmService.EXTRA_ROOM, "TEST (LOCAL ONLY)")
+            putExtra(AlarmService.EXTRA_GUEST_NAME, "Scheduled Test Check")
+            putExtra(AlarmService.EXTRA_CATEGORY, "TEST ALARM · 10s LOCAL")
+            putExtra(AlarmService.EXTRA_ITEMS, "Local lock-screen test.\nNo server record created.")
+            putExtra(AlarmService.EXTRA_PAYMENT, "TEST ONLY")
             putExtra(AlarmService.EXTRA_VERIFICATION, "verified")
         }
 

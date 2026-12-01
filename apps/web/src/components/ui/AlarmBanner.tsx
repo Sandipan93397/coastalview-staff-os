@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAlarm } from "../../context/AlarmContext";
 import { WebAlarmAudio } from "../../services/WebAlarmAudio";
-import { Bell, Volume2, VolumeX, ShieldCheck, Check, AlertTriangle, Monitor, X, ArrowRight, BellOff, Inbox } from "lucide-react";
+import { Bell, Volume2, VolumeX, ShieldCheck, Check, AlertTriangle, Monitor, X, ArrowRight, BellOff, Inbox, Eye } from "lucide-react";
 
 export const AlarmBanner: React.FC = () => {
   const navigate = useNavigate();
@@ -10,12 +10,15 @@ export const AlarmBanner: React.FC = () => {
     ringingAlarm,
     activeAlarms,
     claimedNotification,
+    testAlarmBanner,
     isAudioMuted,
     isAutoplayBlocked,
     isWakeLockActive,
     claimAlarm,
+    seenAlarm,
     resolveAlarm,
     silenceAllAlarms,
+    dismissTestAlarm,
     toggleAudioMute,
     toggleStationMode,
     dismissClaimNotification
@@ -24,7 +27,7 @@ export const AlarmBanner: React.FC = () => {
   const [claimLoading, setClaimLoading] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
 
-  if (!ringingAlarm && !claimedNotification) {
+  if (!ringingAlarm && !claimedNotification && !testAlarmBanner) {
     return null;
   }
 
@@ -76,6 +79,24 @@ export const AlarmBanner: React.FC = () => {
 
   return (
     <div className="z-50 sticky top-[57px] left-0 right-0 shadow-md">
+      {/* 0. Local-Only Test Alarm Banner */}
+      {testAlarmBanner && (
+        <div className="bg-indigo-700 text-white px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-2 border-b border-indigo-400">
+          <div className="flex items-center gap-2">
+            <span className="bg-white text-indigo-900 px-2 py-0.5 rounded font-black uppercase text-[10px]">
+              TEST
+            </span>
+            <span>{testAlarmBanner}</span>
+          </div>
+          <button
+            onClick={dismissTestAlarm}
+            className="bg-indigo-900 hover:bg-indigo-950 text-white px-3 py-1 rounded font-bold text-xs cursor-pointer"
+          >
+            Dismiss Test
+          </button>
+        </div>
+      )}
+
       {/* 1. Claimed Silence Notification Bar */}
       {claimedNotification && !ringingAlarm && (
         <div className="bg-[#2fa36b] text-white px-4 py-2 text-xs font-semibold flex justify-between items-center transition-all animate-in fade-in">
@@ -143,7 +164,7 @@ export const AlarmBanner: React.FC = () => {
                   </span>
                 )}
                 <span className="text-[11px] bg-black/30 px-2 py-0.5 rounded uppercase font-semibold">
-                  {ringingAlarm.category} · {activeAlarms.length} active
+                  {ringingAlarm.category} · {ringingAlarm.burstCount && ringingAlarm.burstCount > 1 ? `${ringingAlarm.burstCount} new orders` : `${activeAlarms.length} active`}
                 </span>
               </div>
               <p className="text-xs text-white/90 mt-0.5">
@@ -215,6 +236,17 @@ export const AlarmBanner: React.FC = () => {
                 <ArrowRight size={15} />
               </button>
             ) : null}
+
+            {/* Seen (Snooze 60s) Button */}
+            <button
+              onClick={() => seenAlarm(ringingAlarm.id)}
+              disabled={claimLoading}
+              className="bg-white/20 hover:bg-white/30 text-white font-bold text-xs px-3 py-2.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Silence ring for 60s while keeping job open"
+            >
+              <Eye size={14} />
+              <span>Seen (60s)</span>
+            </button>
 
             {/* Atomic Claim & Silence Button */}
             <button

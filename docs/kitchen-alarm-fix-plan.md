@@ -1,7 +1,7 @@
 # Kitchen Display & Alarm Fix Plan
 
-> **Status:** Awaiting your **"go"** before any code or data changes are made.
-> **Scope:** Fix the Cook Kitchen Display (orders not showing / load vs board mismatch) and stop unnecessary alarms. Reuse existing routing (`routing.service.ts`), alarm engine (`alarms.router.ts`, `AlarmContext.tsx`), Android app (`apps/staff-android`), waiter/housekeeping screens, Settings, and audit log (`audit.service.ts`).
+> **Status:** Approved ("go") with owner decisions & constraints A–F applied. Baseline committed to git before edits.
+> **Scope:** Fix the Cook Kitchen Display (orders not showing / load vs board mismatch) and stop unnecessary alarms. Reuse existing routing (`routing.service.ts`), alarm engine (`alarms.router.ts`, `AlarmContext.tsx`), Android app (`apps/staff-android`), waiter/housekeeping screens, Settings, and audit log (`audit.service.ts`). Keep existing SSE for live updates (do not switch to Socket.IO).
 
 ---
 

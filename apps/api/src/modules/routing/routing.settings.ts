@@ -41,6 +41,14 @@ export function getRoutingSettings(customDb: LocalJsonDb = db): RoutingSettingsD
     ownerQuietHours: {
       ...DEFAULT_ROUTING_SETTINGS.ownerQuietHours,
       ...(parsed.ownerQuietHours || {})
+    },
+    kitchenTimers: {
+      ...DEFAULT_ROUTING_SETTINGS.kitchenTimers,
+      ...(parsed.kitchenTimers || {})
+    },
+    alarmRules: {
+      ...DEFAULT_ROUTING_SETTINGS.alarmRules,
+      ...(parsed.alarmRules || {})
     }
   };
 }
@@ -57,7 +65,9 @@ export function updateRoutingSettings(
     capacities: { ...before.capacities, ...(patch.capacities || {}) },
     weights: { ...before.weights, ...(patch.weights || {}) },
     offerTimeoutsSec: { ...before.offerTimeoutsSec, ...(patch.offerTimeoutsSec || {}) },
-    ownerQuietHours: { ...before.ownerQuietHours, ...(patch.ownerQuietHours || {}) }
+    ownerQuietHours: { ...before.ownerQuietHours, ...(patch.ownerQuietHours || {}) },
+    kitchenTimers: { ...before.kitchenTimers, ...(patch.kitchenTimers || {}) },
+    alarmRules: { ...before.alarmRules, ...(patch.alarmRules || {}) }
   };
 
   const now = new Date().toISOString();

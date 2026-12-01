@@ -11,6 +11,7 @@ import {
   cancelJobBySubject
 } from "../routing/routing.service.js";
 import { getRoutingSettings } from "../routing/routing.settings.js";
+import { syncOrderLifecycleWithKitchenAndAlarms } from "../kitchen/kitchen.service.js";
 
 export const ordersRouter = Router();
 
@@ -86,8 +87,13 @@ ordersRouter.get("/menu", (req: Request, res: Response) => {
   res.json({ categories, items: result });
 });
 
-// 2. Toggle item sold out status (Manager / Owner)
+// 2. Toggle item sold out status (Lead Cook / Manager / Owner)
 ordersRouter.patch("/menu/:id/toggle-sold-out", requireAuth, requirePermission(PermissionCode.MENU_MANAGE), (req: Request, res: Response) => {
+  if (req.user?.role === "cook" && !req.user.leadCook) {
+    return res.status(403).json({
+      error: "Forbidden: Only the lead cook, manager, or owner can mark menu items sold out."
+    });
+  }
   const itemId = String(req.params.id);
   const item = db.findMenuItemById(itemId);
   if (!item) {
@@ -158,11 +164,28 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
           tableNumber: order.table_number || undefined,
           targetType: order.target_type,
           placedBy: req.user?.id,
+          triggeredBy: req.user?.id,
           orderId: order.id,
           kotId: kot?.id,
           itemsSummary
         }
       }, db);
+      broadcastAlarmEvent({
+        type: "kitchen_updated",
+        alarm: {
+          id: "kds_new_" + (kot?.id || order.id),
+          title: `New KOT ${kot?.kot_number || order.order_number}`,
+          description: itemsSummary,
+          category: "order",
+          urgency: "high",
+          targetRoles: ["cook"],
+          orderId: order.id,
+          kotId: kot?.id,
+          status: "active",
+          escalationLevel: 1,
+          createdAt: new Date().toISOString()
+        }
+      });
     } catch {
       // safe fallback
     }
@@ -193,11 +216,33 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
   }
 });
 
+function isOrderVisibleToWaiter(order: any, waiterId: string): boolean {
+  if (order.placed_by === waiterId || order.assigned_waiter_id === waiterId) return true;
+  if (order.assigned_waiter_id && order.assigned_waiter_id !== waiterId) return false;
+  const offers = (db.data.jobOffers || []).filter(
+    (jo: any) =>
+      jo.status === "offered" &&
+      (db.data.workQueue || []).some((wq: any) => wq.id === jo.job_id && wq.subject_id === order.id)
+  );
+  if (offers.length > 0 && offers.some((jo: any) => jo.user_id === waiterId)) return true;
+  const alarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === order.id);
+  if (
+    alarms.some(
+      a => a.offered_to_user_id === waiterId || (a.escalation_level >= 2 && a.target_roles.includes("waiter"))
+    )
+  ) {
+    return true;
+  }
+  return !order.assigned_waiter_id && offers.length === 0 && alarms.length === 0;
+}
+
 // 3b. Waiter My Open Orders
 ordersRouter.get("/my-orders", requireAuth, requirePermission(PermissionCode.POS_ORDER_VIEW), (req: Request, res: Response) => {
   const userId = req.user?.id;
   const allOrders = db.getOrders();
-  const myOrders = allOrders.filter(o => o.placed_by === userId && ["placed", "preparing", "ready"].includes(o.status));
+  const myOrders = allOrders.filter(
+    o => (o.placed_by === userId || o.assigned_waiter_id === userId) && ["placed", "waiter_assigned", "preparing", "ready", "on_the_way"].includes(o.status)
+  );
 
   const result: OrderDTO[] = myOrders.map(o => {
     const items = db.getOrderItems(o.id).map(oi => ({
@@ -231,9 +276,11 @@ ordersRouter.get("/my-orders", requireAuth, requirePermission(PermissionCode.POS
 });
 
 // 3c. Orders Waiting For Pickup
-ordersRouter.get("/waiting-pickup", requireAuth, requirePermission(PermissionCode.POS_ORDER_VIEW), (_req: Request, res: Response) => {
+ordersRouter.get("/waiting-pickup", requireAuth, requirePermission(PermissionCode.POS_ORDER_VIEW), (req: Request, res: Response) => {
   const allOrders = db.getOrders();
-  const readyOrders = allOrders.filter(o => o.status === "ready");
+  const readyOrders = allOrders
+    .filter(o => o.status === "ready")
+    .filter(o => req.user?.role !== "waiter" || isOrderVisibleToWaiter(o, req.user.id));
 
   const result: OrderDTO[] = readyOrders.map(o => {
     const items = db.getOrderItems(o.id).map(oi => ({
@@ -370,6 +417,14 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
   });
 
   db.save();
+  syncOrderLifecycleWithKitchenAndAlarms(
+    order.id,
+    "edited",
+    `Item ${item.item_name} cancelled: ${reason}`,
+    req.user!.id,
+    req.user!.fullName,
+    db
+  );
   res.json({ success: true, order, cancelledItem: item });
 });
 
@@ -377,13 +432,14 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
 ordersRouter.get("/kitchen-tickets", requireAuth, requirePermission(PermissionCode.KITCHEN_DISPLAY_VIEW), (req: Request, res: Response) => {
   const allOrders = db.getOrders();
   const liveOrders = allOrders.filter(o => ["placed", "preparing", "ready"].includes(o.status));
+  const isCookViewer = req.user?.role === "cook";
 
   const result: OrderDTO[] = liveOrders.map(o => {
     const items = db.getOrderItems(o.id).map(oi => ({
       name: oi.item_name,
       quantity: oi.quantity,
-      unitPricePaise: oi.unit_price_paise,
-      totalPaise: oi.total_paise
+      unitPricePaise: isCookViewer ? 0 : oi.unit_price_paise,
+      totalPaise: isCookViewer ? 0 : oi.total_paise
     }));
 
     return {
@@ -391,14 +447,14 @@ ordersRouter.get("/kitchen-tickets", requireAuth, requirePermission(PermissionCo
       orderNumber: o.order_number,
       targetType: o.target_type,
       roomNumber: o.room_number || undefined,
-      guestName: o.guest_name || undefined,
+      guestName: isCookViewer ? undefined : (o.guest_name || undefined),
       status: o.status,
       kitchenNotes: o.notes || undefined,
       items,
-      subtotalPaise: o.subtotal_paise ?? o.total_paise,
-      taxPaise: o.tax_paise ?? 0,
-      totalPaise: o.total_paise,
-      paymentStatus: o.payment_status,
+      subtotalPaise: isCookViewer ? 0 : (o.subtotal_paise ?? o.total_paise),
+      taxPaise: isCookViewer ? 0 : (o.tax_paise ?? 0),
+      totalPaise: isCookViewer ? 0 : o.total_paise,
+      paymentStatus: isCookViewer ? "redacted" : o.payment_status,
       createdAt: o.created_at
     };
   });
@@ -407,9 +463,13 @@ ordersRouter.get("/kitchen-tickets", requireAuth, requirePermission(PermissionCo
 });
 
 // 5. Update order state (Cook & Waiter)
-ordersRouter.patch("/:id/status", requireAuth, (req: Request, res: Response) => {
+ordersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager", "reception", "cook", "waiter"]), (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const { status } = req.body;
+
+  if (req.user?.role === "cook" && status === "delivered") {
+    return res.status(403).json({ error: "Cooks cannot mark orders as delivered." });
+  }
 
   if (!["placed", "preparing", "ready", "delivered", "cancelled"].includes(status)) {
     return res.status(400).json({ error: "Invalid status value." });
@@ -419,6 +479,16 @@ ordersRouter.patch("/:id/status", requireAuth, (req: Request, res: Response) => 
   if (!success) {
     return res.status(404).json({ error: "Order not found." });
   }
+  if (status === "cancelled") {
+    syncOrderLifecycleWithKitchenAndAlarms(
+      orderId,
+      "cancelled",
+      "Order status set to cancelled",
+      req.user?.id || "system",
+      req.user?.fullName || "Staff",
+      db
+    );
+  }
 
   res.json({ success: true, status });
 });
@@ -426,7 +496,11 @@ ordersRouter.patch("/:id/status", requireAuth, (req: Request, res: Response) => 
 // 6. Waiter Orders
 ordersRouter.get("/waiter-tickets", requireAuth, requirePermission(PermissionCode.POS_ORDER_VIEW), (req: Request, res: Response) => {
   const allOrders = db.getOrders();
-  const waiterOrders = allOrders.filter(o => o.status !== "cancelled").slice(-30);
+  const isWaiterViewer = req.user?.role === "waiter";
+  const waiterOrders = allOrders
+    .filter(o => o.status !== "cancelled")
+    .filter(o => !isWaiterViewer || isOrderVisibleToWaiter(o, req.user!.id))
+    .slice(-30);
 
   const result: OrderDTO[] = waiterOrders.map(o => {
     const items = db.getOrderItems(o.id).map(oi => ({
@@ -441,7 +515,7 @@ ordersRouter.get("/waiter-tickets", requireAuth, requirePermission(PermissionCod
       orderNumber: o.order_number,
       targetType: o.target_type,
       roomNumber: o.room_number || undefined,
-      guestName: o.guest_name || undefined,
+      guestName: isWaiterViewer ? undefined : (o.guest_name || undefined),
       status: o.status,
       kitchenNotes: o.notes || undefined,
       items,
@@ -608,6 +682,15 @@ ordersRouter.patch("/:id/edit", requireAuth, requirePermission(PermissionCode.OR
     },
     ipAddress: req.ip
   });
+
+  syncOrderLifecycleWithKitchenAndAlarms(
+    orderId,
+    "edited",
+    "Order items or notes edited",
+    req.user!.id,
+    req.user!.fullName,
+    db
+  );
 
   res.json({ success: true, order: mapOrderToStaffDTO(result.order), items: result.items });
 });
@@ -802,12 +885,21 @@ ordersRouter.post("/:id/hold", requireAuth, requirePermission(PermissionCode.ORD
     ipAddress: req.ip
   });
 
-  // Silence current alarm across all devices
+  // Silence current alarm & stop any open KOT/routing offers while held
+  syncOrderLifecycleWithKitchenAndAlarms(
+    order.id,
+    "held",
+    `Held by ${staffName}: ${reason}`,
+    staffId,
+    staffName,
+    db
+  );
+
   const activeAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === order.id);
   for (const alarm of activeAlarms) {
     db.claimAlarm(alarm.id, staffId, staffName);
     broadcastAlarmEvent({
-      type: "alarm_claimed",
+      type: "alarm_silenced",
       alarm: {
         id: alarm.id,
         title: alarm.title,
@@ -860,10 +952,18 @@ const handleCancelOrder = async (req: Request, res: Response) => {
     ipAddress: req.ip
   });
 
-  // Cancel any open routing jobs/offers for this order
+  // Cancel any open routing jobs/offers/KOTs/alarms for this order across all devices
   await cancelJobBySubject("order", order.id, cleanReason, staffId, db);
+  syncOrderLifecycleWithKitchenAndAlarms(
+    order.id,
+    "cancelled",
+    cleanReason,
+    staffId,
+    staffName,
+    db
+  );
 
-  // Silence all active alarms for this order
+  // Silence all remaining active alarms for this order
   const activeAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === order.id);
   for (const alarm of activeAlarms) {
     db.claimAlarm(alarm.id, staffId, staffName);
@@ -880,7 +980,7 @@ ordersRouter.patch("/:id/decline", requireAuth, requirePermission(PermissionCode
 // ==========================================
 
 // 9a. Waiter Accepts Order (First Waiter Wins -> Claims & Creates KOT for Cook)
-ordersRouter.post("/:id/waiter-accept", requireAuth, async (req: Request, res: Response) => {
+ordersRouter.post("/:id/waiter-accept", requireAuth, requireRole(["waiter", "manager", "owner"]), async (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const waiterId = req.user!.id;
   const waiterName = req.user!.fullName;
@@ -956,17 +1056,35 @@ ordersRouter.post("/:id/waiter-accept", requireAuth, async (req: Request, res: R
       category: "order",
       alarmType: "order_for_kitchen",
       roomNumber: order.room_number || undefined,
+      placedBy: waiterId,
+      triggeredBy: waiterId,
       orderId: order.id,
       kotId: kot.id,
       itemsSummary: itemsText
     }
   }, db);
+  broadcastAlarmEvent({
+    type: "kitchen_updated",
+    alarm: {
+      id: "kds_wa_" + kot.id,
+      title: `New KOT ${kot.kot_number}`,
+      description: itemsText,
+      category: "order",
+      urgency: "medium",
+      targetRoles: ["cook"],
+      orderId: order.id,
+      kotId: kot.id,
+      status: "active",
+      escalationLevel: 1,
+      createdAt: new Date().toISOString()
+    }
+  });
 
   res.json({ success: true, order: mapOrderToStaffDTO(order), kot });
 });
 
 // 9b. Waiter Picks Up Food (Status -> "on_the_way")
-ordersRouter.post("/:id/waiter-pickup", requireAuth, async (req: Request, res: Response) => {
+ordersRouter.post("/:id/waiter-pickup", requireAuth, requireRole(["waiter", "manager", "owner"]), async (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const waiterId = req.user!.id;
   const waiterName = req.user!.fullName;
@@ -993,7 +1111,7 @@ ordersRouter.post("/:id/waiter-pickup", requireAuth, async (req: Request, res: R
 });
 
 // 9c. Order Delivered to Room (Waiter or Housekeeper -> Posts to Folio exactly once!)
-ordersRouter.post("/:id/delivered", requireAuth, async (req: Request, res: Response) => {
+ordersRouter.post("/:id/delivered", requireAuth, requireRole(["waiter", "housekeeping", "manager", "owner"]), async (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const staffId = req.user!.id;
   const staffName = req.user!.fullName;

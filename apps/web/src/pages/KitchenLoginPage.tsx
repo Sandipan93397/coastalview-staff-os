@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { AlertCircle, Lock, User } from "lucide-react";
+import { getWebDeviceId } from "../utils/deviceId";
 
 export const KitchenLoginPage: React.FC = () => {
   const { user, login } = useAuth();
@@ -36,8 +37,8 @@ export const KitchenLoginPage: React.FC = () => {
     try {
       const res = await fetch("/api/v1/auth/login", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identifier, password, portal: "kitchen" })
+        headers: { "Content-Type": "application/json", "x-device-id": getWebDeviceId() },
+        body: JSON.stringify({ identifier, password, portal: "kitchen", deviceId: getWebDeviceId() })
       });
 
       const data = await res.json();

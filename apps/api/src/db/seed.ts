@@ -173,8 +173,10 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
             password_hash: passwordHash,
             pin_hash: pinHash,
             must_change_password: false,
+            require_2fa_setup: false,
             totp_secret: null,
             totp_enabled: false,
+            is_demo: true,
             is_active: true,
             failed_login_count: 0,
             failed_pin_count: 0,
@@ -573,11 +575,16 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     });
   }
 
-  // 13. Seed Tables and Staff Shifts
+  // 13. Seed Tables and Staff Shifts (demo shifts only when in test mode or explicitly seeded active)
   customDb.ensureTables();
-  customDb.toggleStaffShift("usr_waiter", true);
-  customDb.toggleStaffShift("usr_cook", true);
-  customDb.toggleStaffShift("usr_housekeeping", true);
+  if (process.env.NODE_ENV === "test" || options?.forceSeedUsers) {
+    for (const uid of ["usr_waiter", "usr_cook", "usr_housekeeping"]) {
+      const u = customDb.findUserById(uid);
+      if (u && u.is_active !== false) {
+        customDb.toggleStaffShift(uid, true);
+      }
+    }
+  }
 
   console.log("Database seeded: 16 rooms, 2 floors, room types, CA tax slabs, sample stays, F&B menu, tables, shifts.");
 }

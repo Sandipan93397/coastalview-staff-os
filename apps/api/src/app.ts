@@ -22,6 +22,8 @@ import { reportsRouter } from "./modules/reports/reports.router.js";
 import { onlineBookingsRouter } from "./modules/online-bookings/online-bookings.router.js";
 import { tablesRouter } from "./modules/tables/tables.router.js";
 import { kitchenRouter } from "./modules/kitchen/kitchen.router.js";
+import { kitchenDiagnosticsRouter } from "./modules/kitchen/kitchen.diagnostics.js";
+import { APP_BUNDLE_VERSION } from "./modules/kitchen/kitchen.service.js";
 import { housekeepingRouter } from "./modules/housekeeping/housekeeping.router.js";
 import { devicesRouter } from "./modules/devices/devices.router.js";
 import { settingsRouter } from "./modules/settings/settings.router.js";
@@ -168,6 +170,14 @@ app.get("/api/v1/settings/public", (req, res) => {
   res.json({ settings: settingsObj });
 });
 
+// Never serve stale cached data for API endpoints and expose bundle version for WebView cache checks
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("X-App-Bundle-Version", APP_BUNDLE_VERSION);
+  next();
+});
+
 // Module routes
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/users", usersRouter);
@@ -185,6 +195,7 @@ app.use("/api/v1/reports", reportsRouter);
 app.use("/api/v1/online-bookings", onlineBookingsRouter);
 app.use("/api/v1/tables", tablesRouter);
 app.use("/api/v1/kitchen", kitchenRouter);
+app.use("/api/v1/dev", kitchenDiagnosticsRouter);
 app.use("/api/v1/housekeeping", housekeepingRouter);
 app.use("/api/v1/devices", devicesRouter);
 app.use("/api/devices", devicesRouter);

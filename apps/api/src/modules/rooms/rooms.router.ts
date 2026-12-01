@@ -9,6 +9,8 @@ export const roomsRouter = Router();
 
 // 1. Get all 16 rooms with floor, type, status, and current stay (if occupied)
 roomsRouter.get("/", requireAuth, requirePermission(PermissionCode.ROOMS_VIEW), (req: Request, res: Response) => {
+  const role = req.user?.role;
+  const hideGuestAndBilling = role === "housekeeping" || role === "cook" || role === "waiter";
   const allRooms = db.getRooms();
   const roomTypes = db.getRoomTypes();
   const typeMap = new Map(roomTypes.map(rt => [rt.id, rt]));
@@ -21,7 +23,7 @@ roomsRouter.get("/", requireAuth, requirePermission(PermissionCode.ROOMS_VIEW), 
     const rType = typeMap.get(r.room_type_id);
 
     let currentStay: RoomDTO["currentStay"] = undefined;
-    if (r.status === "occupied") {
+    if (r.status === "occupied" && !hideGuestAndBilling) {
       const activeStay = reservationRooms.find(rr =>
         rr.room_id === r.id &&
         ["confirmed", "checked_in"].includes(rr.status)
@@ -50,10 +52,10 @@ roomsRouter.get("/", requireAuth, requirePermission(PermissionCode.ROOMS_VIEW), 
       roomTypeId: r.room_type_id,
       roomTypeName: rType?.name || "Standard Room",
       status: r.status,
-      baseRatePaise: r.custom_rate_paise || rType?.base_rate_paise || 250000,
-      customRatePaise: r.custom_rate_paise ?? null,
-      onlineRatePaise: rType?.base_rate_paise || 250000,
-      extraBedRatePaise: rType?.extra_bed_rate_paise || 50000,
+      baseRatePaise: hideGuestAndBilling ? 0 : (r.custom_rate_paise || rType?.base_rate_paise || 250000),
+      customRatePaise: hideGuestAndBilling ? null : (r.custom_rate_paise ?? null),
+      onlineRatePaise: hideGuestAndBilling ? 0 : (rType?.base_rate_paise || 250000),
+      extraBedRatePaise: hideGuestAndBilling ? 0 : (rType?.extra_bed_rate_paise || 50000),
       maxOccupancy: rType?.max_occupancy || 3,
       isActive: r.is_active !== false,
       isBlocked: r.is_blocked === true || r.status === "maintenance",
@@ -396,7 +398,7 @@ roomsRouter.patch("/:id/status", requireAuth, requirePermission(PermissionCode.R
 });
 
 // 4. Update room price manually (Reception / Desk / Manager)
-roomsRouter.patch("/:id/rate", requireAuth, (req: Request, res: Response) => {
+roomsRouter.patch("/:id/rate", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const roomId = String(req.params.id);
   const { ratePaise, rateRupees } = req.body;
   const targetPaise = ratePaise !== undefined ? Number(ratePaise) : Number(rateRupees) * 100;
@@ -427,7 +429,7 @@ roomsRouter.patch("/:id/rate", requireAuth, (req: Request, res: Response) => {
 });
 
 // 5. Update Online Booking Price for a Room Type (Manager only)
-roomsRouter.patch("/room-types/:id/price", requireAuth, (req: Request, res: Response) => {
+roomsRouter.patch("/room-types/:id/price", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const typeId = String(req.params.id);
   const { baseRatePaise, baseRateRupees } = req.body;
   const targetPaise = baseRatePaise !== undefined ? Number(baseRatePaise) : Number(baseRateRupees) * 100;
@@ -467,7 +469,7 @@ roomsRouter.post("/seed", requireAuth, async (req: Request, res: Response) => {
   }
   db.save();
 
-  await seedDatabase(db, { forceSeedUsers: true });
+  await seedDatabase(db);
   const rooms = db.getRooms();
   logAudit({
     userId: req.user?.id,

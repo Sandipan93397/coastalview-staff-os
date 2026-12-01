@@ -750,8 +750,13 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
         category: "name_mismatch",
         urgency: "high",
         targetRoles: ["manager", "reception"],
-        roomNumber: session.room_number_entered
+        roomNumber: session.room_number_entered,
+        orderId: order.id,
+        decisionReason: "name_mismatch_guest_order"
       });
+      const mgrRecIds = db.getUsers()
+        .filter(u => u.is_active !== false && ["manager", "reception"].includes(db.findRoleById(u.role_id)?.name || ""))
+        .map(u => u.id);
       broadcastAlarmEvent({
         type: "alarm_created",
         alarm: {
@@ -762,10 +767,12 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
           urgency: alarm.urgency,
           targetRoles: alarm.target_roles,
           roomNumber: session.room_number_entered,
+          orderId: order.id,
           status: alarm.status,
           escalationLevel: alarm.escalation_level,
           createdAt: alarm.created_at
         },
+        targetUserIds: mgrRecIds,
         message: `NAME MISMATCH order from Room ${session.room_number_entered}`
       });
     } else {

@@ -1,0 +1,32 @@
+{
+  "settings": {
+    "managerHasReceptionPermissions": true,
+    "preferLeadCookOnEqualLoad": true
+  },
+  "staff": [
+    {
+      "fullName": "Owner Name",
+      "username": "owner_username",
+      "role": "owner",
+      "portal": "/manager",
+      "mobile": null,
+      "leadCook": false
+    },
+    {
+      "fullName": "Manager Name",
+      "username": "manager_username",
+      "role": "manager",
+      "portal": "/manager",
+      "mobile": null,
+      "leadCook": false
+    },
+    {
+      "fullName": "Lead Cook Name",
+      "username": "lead_cook_username",
+      "role": "cook",
+      "portal": "/kitchen",
+      "mobile": null,
+      "leadCook": true
+    }
+  ]
+}

@@ -144,26 +144,50 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
         val kind = remoteMessage.data["kind"]
 
         if (kind == "alarm") {
-            // High priority server alarm: start looping AlarmService immediately!
-            Log.i(TAG, "Starting urgent server alarm for: ${remoteMessage.data["room"]}")
+            val alarmId = remoteMessage.data["alarmId"] ?: ""
+            val isTest = remoteMessage.data["isTest"] == "true"
+            if (isTest || alarmId.isEmpty()) {
+                Log.i(TAG, "Ignoring test or empty-id server alarm push")
+                return
+            }
+
+            // Drop expired pushes using short server TTL
+            val sentAtMs = remoteMessage.data["timestamp"]?.toLongOrNull() ?: 0L
+            val ttlSec = remoteMessage.data["ttl"]?.toLongOrNull() ?: 60L
+            if (sentAtMs > 0L && (System.currentTimeMillis() - sentAtMs) > ttlSec * 1000L) {
+                Log.i(TAG, "Dropping expired FCM alarm push $alarmId (age > ${ttlSec}s)")
+                return
+            }
+
+            // Device-time verification before starting sound so stale/cancelled/off-duty alarms NEVER ring
+            val verifyResult = verifyAlarmWithServer(alarmId)
+            if (!verifyResult.allowRing) {
+                Log.i(TAG, "Server verify denied alarm $alarmId: ${verifyResult.reason}")
+                return
+            }
+
+            Log.i(TAG, "Verified active server alarm $alarmId (mode=${verifyResult.deliveryMode})")
             val alarmIntent = Intent(applicationContext, AlarmService::class.java).apply {
                 action = AlarmService.ACTION_START_ALARM
-                putExtra(AlarmService.EXTRA_ALARM_ID, remoteMessage.data["alarmId"] ?: "")
+                putExtra(AlarmService.EXTRA_ALARM_ID, alarmId)
                 putExtra(AlarmService.EXTRA_ROOM, remoteMessage.data["room"] ?: "ROOM")
                 putExtra(AlarmService.EXTRA_GUEST_NAME, remoteMessage.data["guest"] ?: "Guest")
                 putExtra(AlarmService.EXTRA_CATEGORY, remoteMessage.data["category"] ?: "NEW ALARM")
                 putExtra(AlarmService.EXTRA_ITEMS, remoteMessage.data["summary"] ?: "Urgent alarm requires action")
                 putExtra(AlarmService.EXTRA_PAYMENT, remoteMessage.data["payment"] ?: "Pending")
                 putExtra(AlarmService.EXTRA_VERIFICATION, remoteMessage.data["verification"] ?: "verified")
+                putExtra(AlarmService.EXTRA_DELIVERY_MODE, verifyResult.deliveryMode)
+                putExtra(AlarmService.EXTRA_IS_TEST, false)
             }
             ContextCompat.startForegroundService(applicationContext, alarmIntent)
             return
         }
 
         if (kind == "cancel") {
-            // Cancel message: another staff member already handled it, silence immediately
+            // Cancel message: another staff member already handled it, silence immediately & remove notification
             Log.i(TAG, "Alarm cancelled by server: ${remoteMessage.data["alarmId"]}")
             AlarmService.stopAlarm(applicationContext)
+            NotificationManagerCompat.from(applicationContext).cancel(AlarmService.NOTIFICATION_ID)
             return
         }
 
@@ -212,6 +236,47 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
             notificationManager.notify(System.currentTimeMillis().toInt(), notification)
         } catch (e: SecurityException) {
             Log.e(TAG, "Missing notification permission to post alert: ${e.message}")
+        }
+    }
+
+    private data class VerifyResult(val allowRing: Boolean, val deliveryMode: String, val reason: String)
+
+    private fun verifyAlarmWithServer(alarmId: String): VerifyResult {
+        val baseUrl = ApiConfig.apiBase()
+        val endpoint = "$baseUrl/api/v1/alarms/$alarmId/verify"
+        val client = OkHttpClient.Builder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+        val reqBuilder = Request.Builder().withApiAccess().url(endpoint).get()
+        val cookie = try {
+            CookieManager.getInstance().getCookie(baseUrl)
+        } catch (_: Exception) {
+            null
+        }
+        if (!cookie.isNullOrEmpty()) {
+            reqBuilder.addHeader("Cookie", cookie)
+        } else {
+            return VerifyResult(false, "silent", "no_session_cookie")
+        }
+
+        return try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return VerifyResult(false, "silent", "http_${resp.code}")
+                }
+                val body = resp.body?.string() ?: "{}"
+                val json = JSONObject(body)
+                VerifyResult(
+                    allowRing = json.optBoolean("allowRing", false),
+                    deliveryMode = json.optString("deliveryMode", "silent"),
+                    reason = json.optString("reason", "unknown")
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed device-time alarm verify: ${e.message}")
+            VerifyResult(false, "silent", "verify_network_error")
         }
     }
 }

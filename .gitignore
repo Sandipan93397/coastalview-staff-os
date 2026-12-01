@@ -3,6 +3,10 @@ dist
 .env
 .env.local
 coastal_view.dev.json
+apps/api/coastal_view.dev.json
+db/seeds/staff.local.json
+db/seeds/*.local.json
+backups/*.enc
 coverage
 *.log
 .DS_Store
