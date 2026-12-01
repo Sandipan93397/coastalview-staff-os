@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { authenticator } from "otplib";
 import QRCode from "qrcode";
 import { db, UserRecord } from "../../db/client.js";
+import { flushPostgresWrites, refreshAuthFromPostgres } from "../../db/pg-store.js";
 import { logAudit } from "../audit/audit.service.js";
 import {
   requireAuth,
@@ -266,6 +267,7 @@ authRouter.post("/login", async (req: Request, res: Response) => {
     return res.status(400).json({ error: "Username and password are required" });
   }
 
+  await refreshAuthFromPostgres(db);
   const user = db.findUserByUsernameOrEmail(identifier);
   const now = new Date();
 
@@ -407,12 +409,14 @@ authRouter.post("/login", async (req: Request, res: Response) => {
     portal
   });
   if (sessionRes.blockedByDeviceLimit) {
+    await flushPostgresWrites(db);
     return res.status(403).json({
       error: `Device limit reached (maximum ${MAX_DEVICES_PER_USER} devices per person). Sign out on another device first.`,
       code: "DEVICE_LIMIT_REACHED"
     });
   }
 
+  await flushPostgresWrites(db);
   res.json({
     success: true,
     redirectUrl: getRoleHomeUrl(roleName),
@@ -490,12 +494,14 @@ authRouter.post("/2fa/verify-login", async (req: Request, res: Response) => {
     portal: challenge.portal
   });
   if (sessionRes.blockedByDeviceLimit) {
+    await flushPostgresWrites(db);
     return res.status(403).json({
       error: `Device limit reached (maximum ${MAX_DEVICES_PER_USER} devices per person).`,
       code: "DEVICE_LIMIT_REACHED"
     });
   }
 
+  await flushPostgresWrites(db);
   res.json({
     success: true,
     redirectUrl: getRoleHomeUrl(roleName),
@@ -518,6 +524,7 @@ authRouter.post("/2fa/setup", requireAuth, requireRole(["owner", "manager"]), as
 
   const otpauthUri = authenticator.keyuri(user.username || user.email, "Coastal View OS", secret);
   const qrDataUrl = await QRCode.toDataURL(otpauthUri, { width: 220, margin: 1 });
+  await flushPostgresWrites(db);
 
   res.json({
     success: true,
@@ -576,6 +583,7 @@ authRouter.post("/2fa/verify-setup", requireAuth, requireRole(["owner", "manager
   });
 
   const updatedUser = db.findUserById(user.id)!;
+  await flushPostgresWrites(db);
   res.json({
     success: true,
     recoveryCodes: plainRecoveryCodes,
@@ -592,6 +600,7 @@ authRouter.post("/owner-recovery", async (req: Request, res: Response) => {
     return res.status(400).json({ error: "Owner username, recovery code, and new password are required." });
   }
 
+  await refreshAuthFromPostgres(db);
   const user = db.findUserByUsernameOrEmail(String(identifier));
   const now = new Date();
 
@@ -679,6 +688,7 @@ authRouter.post("/owner-recovery", async (req: Request, res: Response) => {
     ipAddress
   });
 
+  await flushPostgresWrites(db);
   res.json({
     success: true,
     message: reset2FA
@@ -707,6 +717,7 @@ authRouter.post("/pin-login", async (req: Request, res: Response) => {
   }
 
   // 2. Find user
+  await refreshAuthFromPostgres(db);
   const user = db.findUserByUsernameOrEmail(identifier);
   const now = new Date();
 
@@ -799,12 +810,14 @@ authRouter.post("/pin-login", async (req: Request, res: Response) => {
   });
 
   if (sessionRes.blockedByDeviceLimit) {
+    await flushPostgresWrites(db);
     return res.status(403).json({
       error: `Device limit reached (maximum ${MAX_DEVICES_PER_USER} devices per person).`,
       code: "DEVICE_LIMIT_REACHED"
     });
   }
 
+  await flushPostgresWrites(db);
   res.json({
     success: true,
     redirectUrl: getRoleHomeUrl(roleName),
@@ -862,6 +875,7 @@ authRouter.post("/change-password", requireAuth, async (req: Request, res: Respo
   });
 
   const updated = db.findUserById(user.id)!;
+  await flushPostgresWrites(db);
   res.json({
     success: true,
     message: "Password updated successfully.",
@@ -893,11 +907,12 @@ authRouter.post("/my-pin", requireAuth, async (req: Request, res: Response) => {
     reason: "Staff member updated their device PIN",
     ipAddress: req.ip
   });
+  await flushPostgresWrites(db);
   res.json({ success: true, message: "Your device PIN has been updated." });
 });
 
 // 4. Logout
-authRouter.post("/logout", requireAuth, (req: Request, res: Response) => {
+authRouter.post("/logout", requireAuth, async (req: Request, res: Response) => {
   if (req.user?.sessionId) {
     db.revokeSession(req.user.sessionId);
     logAudit({
@@ -907,6 +922,7 @@ authRouter.post("/logout", requireAuth, (req: Request, res: Response) => {
       entityId: req.user.sessionId,
       ipAddress: req.ip
     });
+    await flushPostgresWrites(db);
   }
 
   res.clearCookie("coastal_session", { path: "/" });

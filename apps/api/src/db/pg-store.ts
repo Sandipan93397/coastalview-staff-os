@@ -1,0 +1,1013 @@
+import pg from "pg";
+import { config } from "../config/env.js";
+import type { MemoryDbClient, DatabaseState } from "./client.js";
+
+// Keep DATE (OID 1082) columns as plain YYYY-MM-DD strings without timezone shift
+pg.types.setTypeParser(1082, (val: string) => val);
+
+let pool: pg.Pool | null = null;
+let testPoolOverride: pg.Pool | null = null;
+let initialized = false;
+let initPromise: Promise<void> | null = null;
+let persistChain: Promise<void> = Promise.resolve();
+let periodicTimer: NodeJS.Timeout | null = null;
+
+const lastSavedJsonByKey = new Map<string, string>();
+const syncedAuditIds = new Set<string>();
+const syncedInvoiceIds = new Set<string>();
+const syncedPaymentIds = new Set<string>();
+
+export function isPostgresStoreEnabled(): boolean {
+  return Boolean(testPoolOverride) || (config.DATABASE_DIALECT === "postgres" && config.NODE_ENV !== "test");
+}
+
+export function setPostgresStorePoolForTest(customPool: pg.Pool | null): void {
+  testPoolOverride = customPool;
+  initialized = false;
+  initPromise = null;
+  persistChain = Promise.resolve();
+  lastSavedJsonByKey.clear();
+  syncedAuditIds.clear();
+  syncedInvoiceIds.clear();
+  syncedPaymentIds.clear();
+}
+
+function getPool(): pg.Pool {
+  if (testPoolOverride) return testPoolOverride;
+  if (!pool) {
+    pool = new pg.Pool({
+      connectionString: config.DATABASE_URL,
+      max: 15,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000
+    });
+  }
+  return pool;
+}
+
+function toIsoOrNull(val: unknown): string | null {
+  if (!val) return null;
+  if (val instanceof Date) return val.toISOString();
+  const s = String(val).trim();
+  return s || null;
+}
+
+function toIsoRequired(val: unknown, fallback = new Date().toISOString()): string {
+  return toIsoOrNull(val) ?? fallback;
+}
+
+function mapPgUserRow(row: any): any {
+  let recoveryCodes = row.totp_recovery_codes ?? [];
+  if (typeof recoveryCodes === "string") {
+    try { recoveryCodes = JSON.parse(recoveryCodes); } catch { recoveryCodes = []; }
+  }
+  let passwordHistory = row.password_history ?? [];
+  if (typeof passwordHistory === "string") {
+    try { passwordHistory = JSON.parse(passwordHistory); } catch { passwordHistory = []; }
+  }
+  return {
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    mobile: row.mobile ?? null,
+    full_name: row.full_name,
+    role_id: row.role_id,
+    lead_cook: Boolean(row.lead_cook),
+    password_hash: row.password_hash,
+    password_history: Array.isArray(passwordHistory) ? passwordHistory : [],
+    pin_hash: row.pin_hash ?? null,
+    must_change_password: Boolean(row.must_change_password),
+    temp_password_expires_at: toIsoOrNull(row.temp_password_expires_at),
+    require_2fa_setup: Boolean(row.require_2fa_setup),
+    totp_enabled: Boolean(row.totp_enabled),
+    totp_secret: row.totp_secret ?? null,
+    pending_totp_secret: row.pending_totp_secret ?? null,
+    totp_recovery_codes: Array.isArray(recoveryCodes) ? recoveryCodes : [],
+    is_demo: Boolean(row.is_demo),
+    is_active: row.is_active !== false,
+    failed_login_count: Number(row.failed_login_count ?? 0),
+    locked_until: toIsoOrNull(row.locked_until),
+    failed_pin_count: Number(row.failed_pin_count ?? 0),
+    pin_locked_until: toIsoOrNull(row.pin_locked_until),
+    last_login_at: toIsoOrNull(row.last_login_at),
+    created_at: toIsoRequired(row.created_at),
+    updated_at: toIsoRequired(row.updated_at)
+  };
+}
+
+function mapPgSessionRow(row: any): any {
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    token_hash: row.token_hash,
+    device_id: row.device_id ?? null,
+    device_key: row.device_key ?? null,
+    login_type: row.login_type || "password",
+    user_agent: row.user_agent ?? null,
+    ip_address: row.ip_address ?? null,
+    is_revoked: Boolean(row.is_revoked),
+    expires_at: toIsoRequired(row.expires_at),
+    idle_expires_at: toIsoOrNull(row.idle_expires_at),
+    absolute_expires_at: toIsoOrNull(row.absolute_expires_at),
+    created_at: toIsoRequired(row.created_at),
+    last_active_at: toIsoRequired(row.last_active_at)
+  };
+}
+
+function mergeById(existing: any[], incoming: any[], keyField = "id"): any[] {
+  const byKey = new Map<string, any>();
+  for (const item of existing) {
+    if (item && item[keyField] !== undefined) byKey.set(String(item[keyField]), item);
+  }
+  for (const item of incoming) {
+    if (item && item[keyField] !== undefined) {
+      const k = String(item[keyField]);
+      const prev = byKey.get(k);
+      byKey.set(k, prev ? { ...prev, ...item } : item);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+async function ensureSnapshotTable(client: pg.PoolClient): Promise<void> {
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS app_state_collections (
+        collection_key TEXT PRIMARY KEY,
+        payload JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+  } catch (err: any) {
+    // Least-privilege DB roles rely on migration 005; confirm table is readable
+    const check = await client.query(`SELECT to_regclass('public.app_state_collections') AS reg`);
+    if (!check.rows[0]?.reg) {
+      throw new Error(
+        `app_state_collections table missing and cannot be auto-created (${err.message}). Run node scripts/run-migrations.mjs first.`
+      );
+    }
+  }
+}
+
+async function hydrateFromPostgres(targetDb: MemoryDbClient, client: pg.PoolClient): Promise<void> {
+  // 1. Load full-fidelity JSONB state collections (preserves all fields & auxiliary arrays)
+  const snapRes = await client.query(`SELECT collection_key, payload FROM app_state_collections`);
+  const loadedKeys = new Set<string>();
+  for (const row of snapRes.rows) {
+    const key = row.collection_key as keyof DatabaseState;
+    if (key in targetDb.data && row.payload !== undefined && row.payload !== null) {
+      (targetDb.data as any)[key] = row.payload;
+      loadedKeys.add(String(key));
+    }
+  }
+
+  // 2. Authoritative overlay from relational Auth & Settings tables
+  //    (Ensures scripts like staff:create, owner:recover, and SQL tools take effect immediately)
+  const [
+    rolesRes,
+    permsRes,
+    rolePermsRes,
+    usersRes,
+    sessionsRes,
+    shiftsRes,
+    statusesRes,
+    settingsRes,
+    auditRes,
+    invRes,
+    payRes
+  ] = await Promise.all([
+    client.query(`SELECT id, name, description, created_at FROM roles`),
+    client.query(`SELECT id, code, description FROM permissions`),
+    client.query(`SELECT role_id, permission_id FROM role_permissions`),
+    client.query(`SELECT * FROM users`),
+    client.query(`SELECT * FROM user_sessions WHERE expires_at > NOW() - INTERVAL '1 day'`),
+    client.query(`SELECT * FROM staff_shifts`).catch(() => ({ rows: [] })),
+    client.query(`SELECT * FROM staff_statuses`).catch(() => ({ rows: [] })),
+    client.query(`SELECT * FROM system_settings`),
+    client.query(`SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 2000`),
+    client.query(`SELECT * FROM invoices ORDER BY created_at ASC`),
+    client.query(`SELECT * FROM external_payments ORDER BY created_at ASC`)
+  ]);
+
+  if (rolesRes.rows.length > 0) {
+    targetDb.data.roles = mergeById(
+      targetDb.data.roles,
+      rolesRes.rows.map(r => ({ ...r, created_at: toIsoRequired(r.created_at) }))
+    );
+  }
+  if (permsRes.rows.length > 0) {
+    targetDb.data.permissions = mergeById(targetDb.data.permissions, permsRes.rows);
+  }
+  if (rolePermsRes.rows.length > 0) {
+    const seen = new Set(targetDb.data.rolePermissions.map(rp => `${rp.role_id}:${rp.permission_id}`));
+    for (const rp of rolePermsRes.rows) {
+      const k = `${rp.role_id}:${rp.permission_id}`;
+      if (!seen.has(k)) {
+        targetDb.data.rolePermissions.push({ role_id: rp.role_id, permission_id: rp.permission_id });
+        seen.add(k);
+      }
+    }
+  }
+
+  // Users in relational table are authoritative over snapshot (staff:create / owner:recover write here)
+  if (usersRes.rows.length > 0) {
+    const pgUsers = usersRes.rows.map(mapPgUserRow);
+    targetDb.data.users = mergeById(targetDb.data.users, pgUsers);
+  }
+
+  if (sessionsRes.rows.length > 0) {
+    targetDb.data.userSessions = mergeById(targetDb.data.userSessions, sessionsRes.rows.map(mapPgSessionRow));
+  }
+
+  if (shiftsRes.rows.length > 0) {
+    const normalizedShifts = shiftsRes.rows.map((s: any) => ({
+      ...s,
+      staff_id: s.staff_id || s.user_id,
+      user_id: s.user_id || s.staff_id,
+      on_duty: Boolean(s.on_duty),
+      shift_start: toIsoOrNull(s.shift_start || s.started_at),
+      shift_end: toIsoOrNull(s.shift_end || s.ended_at),
+      updated_at: toIsoRequired(s.updated_at)
+    }));
+    targetDb.data.staffShifts = mergeById(targetDb.data.staffShifts, normalizedShifts, "staff_id");
+  }
+
+  if (statusesRes.rows.length > 0) {
+    const normalizedStatuses = statusesRes.rows.map((st: any) => ({
+      ...st,
+      on_duty: Boolean(st.on_duty),
+      updated_at: toIsoRequired(st.updated_at)
+    }));
+    targetDb.data.staffStatuses = mergeById(targetDb.data.staffStatuses ?? [], normalizedStatuses, "user_id");
+  }
+
+  if (settingsRes.rows.length > 0) {
+    targetDb.data.systemSettings = mergeById(
+      targetDb.data.systemSettings,
+      settingsRes.rows.map((s: any) => ({ ...s, updated_at: toIsoRequired(s.updated_at) })),
+      "key"
+    );
+  }
+
+  if (auditRes.rows.length > 0) {
+    const pgAudits = [...auditRes.rows].reverse().map((a: any) => ({
+      ...a,
+      before_state: a.before_state ?? (a.old_value ? JSON.stringify(a.old_value) : null),
+      after_state: a.after_state ?? (a.new_value ? JSON.stringify(a.new_value) : null),
+      created_at: toIsoRequired(a.created_at)
+    }));
+    for (const a of pgAudits) syncedAuditIds.add(a.id);
+    targetDb.data.auditLogs = mergeById(targetDb.data.auditLogs, pgAudits);
+  }
+
+  if (invRes.rows.length > 0) {
+    const pgInvoices = invRes.rows.map((inv: any) => ({
+      ...inv,
+      total_paise: inv.total_paise ?? Number(inv.total_receipt_paise ?? 0),
+      amount_in_words: inv.amount_in_words ?? inv.total_in_words,
+      created_at: toIsoRequired(inv.created_at)
+    }));
+    for (const inv of pgInvoices) syncedInvoiceIds.add(inv.id);
+    targetDb.data.invoices = mergeById(targetDb.data.invoices, pgInvoices);
+  }
+
+  if (payRes.rows.length > 0) {
+    const pgPayments = payRes.rows.map((p: any) => ({
+      ...p,
+      amount_paise: Number(p.amount_paise ?? 0),
+      verified: Boolean(p.verified),
+      created_at: toIsoRequired(p.created_at)
+    }));
+    for (const p of pgPayments) syncedPaymentIds.add(p.id);
+    targetDb.data.externalPayments = mergeById(targetDb.data.externalPayments, pgPayments);
+  }
+
+  // 3. Fallback hydration from core PMS/POS relational tables when snapshot has not been written yet
+  if (!loadedKeys.has("rooms")) {
+    const [rtRes, rmRes, gstRes, resvRes, rrRes, stayRes] = await Promise.all([
+      client.query(`SELECT * FROM room_types`),
+      client.query(`SELECT * FROM rooms`),
+      client.query(`SELECT * FROM guests`),
+      client.query(`SELECT * FROM reservations`),
+      client.query(`SELECT * FROM reservation_rooms`),
+      client.query(`SELECT * FROM stays`)
+    ]);
+    if (rtRes.rows.length > 0) targetDb.data.roomTypes = rtRes.rows;
+    if (rmRes.rows.length > 0) {
+      targetDb.data.rooms = rmRes.rows.map((r: any) => ({
+        ...r,
+        created_at: toIsoRequired(r.updated_at),
+        updated_at: toIsoRequired(r.updated_at)
+      }));
+    }
+    if (gstRes.rows.length > 0) {
+      targetDb.data.guests = gstRes.rows.map((g: any) => ({ ...g, created_at: toIsoRequired(g.created_at) }));
+    }
+    if (resvRes.rows.length > 0) {
+      targetDb.data.reservations = resvRes.rows.map((r: any) => ({
+        ...r,
+        created_at: toIsoRequired(r.created_at),
+        updated_at: toIsoRequired(r.updated_at)
+      }));
+    }
+    if (rrRes.rows.length > 0) {
+      targetDb.data.reservationRooms = rrRes.rows.map((rr: any) => ({
+        ...rr,
+        gst_rate_percent: Number(rr.gst_rate_percent ?? 12),
+        created_at: toIsoRequired(rr.created_at)
+      }));
+    }
+    if (stayRes.rows.length > 0) {
+      targetDb.data.stays = stayRes.rows.map((s: any) => ({
+        ...s,
+        rent_per_night_paise: Number(s.rate_per_night_paise ?? 0),
+        expected_check_in_at: toIsoOrNull(s.expected_check_in_at),
+        expected_check_out_at: toIsoOrNull(s.expected_check_out_at),
+        actual_check_out_at: toIsoOrNull(s.actual_check_out_at),
+        created_at: toIsoRequired(s.created_at),
+        updated_at: toIsoRequired(s.updated_at)
+      }));
+    }
+  }
+}
+
+async function syncRelationalTables(
+  targetDb: MemoryDbClient,
+  client: pg.PoolClient,
+  dirtyKeys: Set<string>
+): Promise<void> {
+  const validRoleIds = new Set(targetDb.data.roles.map(r => r.id));
+  const validUserIds = new Set(targetDb.data.users.map(u => u.id));
+  const validRoomTypeIds = new Set(targetDb.data.roomTypes.map(rt => rt.id));
+  const validRoomIds = new Set(targetDb.data.rooms.map(r => r.id));
+  const validGuestIds = new Set(targetDb.data.guests.map(g => g.id));
+  const validReservationIds = new Set(targetDb.data.reservations.map(r => r.id));
+
+  if (dirtyKeys.has("roles")) {
+    for (const r of targetDb.data.roles) {
+      await client.query(
+        `INSERT INTO roles (id, name, description, created_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (name) DO NOTHING`,
+        [r.id, r.name, r.description ?? null, toIsoRequired(r.created_at)]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("permissions")) {
+    for (const p of targetDb.data.permissions) {
+      await client.query(
+        `INSERT INTO permissions (id, code, description)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (code) DO NOTHING`,
+        [p.id, p.code, p.description ?? null]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("users")) {
+    for (const u of targetDb.data.users) {
+      if (!validRoleIds.has(u.role_id)) continue;
+      await client.query(
+        `INSERT INTO users (
+           id, username, email, mobile, full_name, role_id, lead_cook, password_hash, password_history,
+           pin_hash, must_change_password, temp_password_expires_at, require_2fa_setup, totp_enabled,
+           totp_secret, pending_totp_secret, totp_recovery_codes, is_demo, is_active,
+           failed_login_count, locked_until, failed_pin_count, pin_locked_until, last_login_at,
+           created_at, updated_at
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,
+           $10,$11,$12,$13,$14,
+           $15,$16,$17::jsonb,$18,$19,
+           $20,$21,$22,$23,$24,
+           $25,$26
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           username = EXCLUDED.username,
+           email = EXCLUDED.email,
+           mobile = EXCLUDED.mobile,
+           full_name = EXCLUDED.full_name,
+           role_id = EXCLUDED.role_id,
+           lead_cook = EXCLUDED.lead_cook,
+           password_hash = EXCLUDED.password_hash,
+           password_history = EXCLUDED.password_history,
+           pin_hash = EXCLUDED.pin_hash,
+           must_change_password = EXCLUDED.must_change_password,
+           temp_password_expires_at = EXCLUDED.temp_password_expires_at,
+           require_2fa_setup = EXCLUDED.require_2fa_setup,
+           totp_enabled = EXCLUDED.totp_enabled,
+           totp_secret = EXCLUDED.totp_secret,
+           pending_totp_secret = EXCLUDED.pending_totp_secret,
+           totp_recovery_codes = EXCLUDED.totp_recovery_codes,
+           is_demo = EXCLUDED.is_demo,
+           is_active = EXCLUDED.is_active,
+           failed_login_count = EXCLUDED.failed_login_count,
+           locked_until = EXCLUDED.locked_until,
+           failed_pin_count = EXCLUDED.failed_pin_count,
+           pin_locked_until = EXCLUDED.pin_locked_until,
+           last_login_at = EXCLUDED.last_login_at,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          u.id,
+          u.username,
+          u.email,
+          u.mobile ?? null,
+          u.full_name,
+          u.role_id,
+          Boolean(u.lead_cook),
+          u.password_hash,
+          JSON.stringify(u.password_history ?? []),
+          u.pin_hash ?? null,
+          Boolean(u.must_change_password),
+          toIsoOrNull(u.temp_password_expires_at),
+          Boolean(u.require_2fa_setup),
+          Boolean(u.totp_enabled),
+          u.totp_secret ?? null,
+          u.pending_totp_secret ?? null,
+          JSON.stringify(u.totp_recovery_codes ?? []),
+          Boolean(u.is_demo),
+          u.is_active !== false,
+          Number(u.failed_login_count ?? 0),
+          toIsoOrNull(u.locked_until),
+          Number(u.failed_pin_count ?? 0),
+          toIsoOrNull(u.pin_locked_until),
+          toIsoOrNull(u.last_login_at),
+          toIsoRequired(u.created_at),
+          toIsoRequired(u.updated_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("userSessions")) {
+    for (const s of targetDb.data.userSessions) {
+      if (!validUserIds.has(s.user_id)) continue;
+      await client.query(
+        `INSERT INTO user_sessions (
+           id, user_id, token_hash, device_id, device_key, login_type, user_agent, ip_address,
+           is_revoked, expires_at, idle_expires_at, absolute_expires_at, created_at, last_active_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+         ON CONFLICT (id) DO UPDATE SET
+           is_revoked = EXCLUDED.is_revoked,
+           idle_expires_at = EXCLUDED.idle_expires_at,
+           last_active_at = EXCLUDED.last_active_at`,
+        [
+          s.id,
+          s.user_id,
+          s.token_hash,
+          s.device_id ?? null,
+          s.device_key ?? null,
+          s.login_type || "password",
+          s.user_agent ?? null,
+          s.ip_address ?? null,
+          Boolean(s.is_revoked),
+          toIsoRequired(s.expires_at),
+          toIsoOrNull(s.idle_expires_at),
+          toIsoOrNull(s.absolute_expires_at),
+          toIsoRequired(s.created_at),
+          toIsoRequired(s.last_active_at || s.last_activity_at || s.created_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("staffShifts")) {
+    for (const sh of targetDb.data.staffShifts as any[]) {
+      const sid = sh.staff_id || sh.user_id;
+      if (!sid || !validUserIds.has(sid)) continue;
+      const u = targetDb.data.users.find(x => x.id === sid);
+      const roleName = sh.role || targetDb.data.roles.find(r => r.id === u?.role_id)?.name || "staff";
+      await client.query(
+        `INSERT INTO staff_shifts (id, user_id, staff_id, staff_name, role, on_duty, shift_start, shift_end, updated_at)
+         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (staff_id) DO UPDATE SET
+           on_duty = EXCLUDED.on_duty,
+           shift_start = EXCLUDED.shift_start,
+           shift_end = EXCLUDED.shift_end,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          sh.id || `shf_${sid}`,
+          sid,
+          sh.staff_name || u?.full_name || "Staff",
+          roleName,
+          Boolean(sh.on_duty),
+          toIsoOrNull(sh.shift_start || sh.started_at),
+          toIsoOrNull(sh.shift_end || sh.ended_at),
+          toIsoRequired(sh.updated_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("staffStatuses")) {
+    for (const st of targetDb.data.staffStatuses as any[]) {
+      if (!st.user_id || !validUserIds.has(st.user_id)) continue;
+      await client.query(
+        `INSERT INTO staff_statuses (user_id, on_duty, status, manual_override, auto_off_duty, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (user_id) DO UPDATE SET
+           on_duty = EXCLUDED.on_duty,
+           status = EXCLUDED.status,
+           manual_override = EXCLUDED.manual_override,
+           auto_off_duty = EXCLUDED.auto_off_duty,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          st.user_id,
+          Boolean(st.on_duty),
+          st.status || "OFF_DUTY",
+          Boolean(st.manual_override),
+          Boolean(st.auto_off_duty),
+          toIsoRequired(st.updated_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("systemSettings")) {
+    for (const s of targetDb.data.systemSettings as any[]) {
+      await client.query(
+        `INSERT INTO system_settings (key, value, category, description, updated_by, updated_by_name, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (key) DO UPDATE SET
+           value = EXCLUDED.value,
+           category = COALESCE(EXCLUDED.category, system_settings.category),
+           updated_by = EXCLUDED.updated_by,
+           updated_by_name = EXCLUDED.updated_by_name,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          s.key,
+          String(s.value ?? ""),
+          s.category ?? null,
+          s.description ?? null,
+          s.updated_by ?? null,
+          s.updated_by_name ?? null,
+          toIsoRequired(s.updated_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("roomTypes")) {
+    for (const rt of targetDb.data.roomTypes as any[]) {
+      await client.query(
+        `INSERT INTO room_types (id, name, base_rate_paise, base_occupancy, max_occupancy, extra_bed_rate_paise)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (id) DO UPDATE SET
+           name = EXCLUDED.name,
+           base_rate_paise = EXCLUDED.base_rate_paise,
+           base_occupancy = EXCLUDED.base_occupancy,
+           max_occupancy = EXCLUDED.max_occupancy,
+           extra_bed_rate_paise = EXCLUDED.extra_bed_rate_paise`,
+        [
+          rt.id,
+          rt.name,
+          Math.round(Number(rt.base_rate_paise ?? 0)),
+          Number(rt.base_occupancy ?? 2),
+          Number(rt.max_occupancy ?? 3),
+          Math.round(Number(rt.extra_bed_rate_paise ?? 50000))
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("rooms")) {
+    for (const rm of targetDb.data.rooms as any[]) {
+      if (!validRoomTypeIds.has(rm.room_type_id)) continue;
+      await client.query(
+        `INSERT INTO rooms (id, room_number, floor, room_type_id, status, base_rate_paise, notes, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           base_rate_paise = EXCLUDED.base_rate_paise,
+           notes = EXCLUDED.notes,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          rm.id,
+          String(rm.room_number),
+          Number(rm.floor ?? 1),
+          rm.room_type_id,
+          rm.status || "available",
+          rm.base_rate_paise != null ? Math.round(Number(rm.base_rate_paise)) : null,
+          rm.notes ?? null,
+          toIsoRequired(rm.updated_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("guests")) {
+    for (const g of targetDb.data.guests as any[]) {
+      await client.query(
+        `INSERT INTO guests (id, full_name, mobile, email, nationality, id_type, id_number, address, visits_count, do_not_message, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+         ON CONFLICT (id) DO UPDATE SET
+           full_name = EXCLUDED.full_name,
+           mobile = EXCLUDED.mobile,
+           email = EXCLUDED.email,
+           id_type = EXCLUDED.id_type,
+           id_number = EXCLUDED.id_number,
+           address = EXCLUDED.address,
+           visits_count = EXCLUDED.visits_count,
+           do_not_message = EXCLUDED.do_not_message`,
+        [
+          g.id,
+          g.full_name || "Guest",
+          g.mobile || "",
+          g.email ?? null,
+          g.nationality || "India",
+          g.id_type ?? null,
+          g.id_number ?? null,
+          g.address ?? null,
+          Number(g.visits_count ?? 1),
+          Boolean(g.do_not_message),
+          toIsoRequired(g.created_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("reservations")) {
+    for (const resv of targetDb.data.reservations as any[]) {
+      if (!validGuestIds.has(resv.guest_id)) continue;
+      await client.query(
+        `INSERT INTO reservations (
+           id, guest_id, status, booked_by, source, external_reference, booking_reference,
+           special_requests, idempotency_key, cancel_reason, cancellation_fee_paise, is_test, room_change_log,
+           created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)
+         ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           special_requests = EXCLUDED.special_requests,
+           cancel_reason = EXCLUDED.cancel_reason,
+           cancellation_fee_paise = EXCLUDED.cancellation_fee_paise,
+           room_change_log = EXCLUDED.room_change_log,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          resv.id,
+          resv.guest_id,
+          resv.status || "confirmed",
+          resv.booked_by ?? null,
+          resv.source ?? null,
+          resv.external_reference ?? null,
+          resv.booking_reference ?? null,
+          resv.special_requests ?? null,
+          resv.idempotency_key ?? null,
+          resv.cancel_reason ?? null,
+          Math.round(Number(resv.cancellation_fee_paise ?? 0)),
+          Boolean(resv.is_test),
+          JSON.stringify(resv.room_change_log ?? []),
+          toIsoRequired(resv.created_at),
+          toIsoRequired(resv.updated_at || resv.created_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("reservationRooms")) {
+    for (const rr of targetDb.data.reservationRooms as any[]) {
+      if (!validReservationIds.has(rr.reservation_id) || !validRoomIds.has(rr.room_id)) continue;
+      await client.query(
+        `INSERT INTO reservation_rooms (
+           id, reservation_id, room_id, check_in_date, check_out_date, rate_per_night_paise, gst_rate_percent, status, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         ON CONFLICT (id) DO UPDATE SET
+           room_id = EXCLUDED.room_id,
+           check_in_date = EXCLUDED.check_in_date,
+           check_out_date = EXCLUDED.check_out_date,
+           rate_per_night_paise = EXCLUDED.rate_per_night_paise,
+           status = EXCLUDED.status`,
+        [
+          rr.id,
+          rr.reservation_id,
+          rr.room_id,
+          String(rr.check_in_date).slice(0, 10),
+          String(rr.check_out_date).slice(0, 10),
+          Math.round(Number(rr.rate_per_night_paise ?? 0)),
+          Number(rr.gst_rate_percent ?? 12),
+          rr.status || "confirmed",
+          toIsoRequired(rr.created_at)
+        ]
+      );
+    }
+  }
+
+  if (dirtyKeys.has("stays")) {
+    for (const s of targetDb.data.stays as any[]) {
+      if (!validRoomIds.has(s.room_id)) continue;
+      const inDate = String(s.check_in_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const outDate = String(s.check_out_date || new Date(Date.now() + 86400000).toISOString().slice(0, 10)).slice(0, 10);
+      const expIn = toIsoOrNull(s.expected_check_in_at) || `${inDate}T12:00:00+05:30`;
+      let expOut = toIsoOrNull(s.expected_check_out_at) || `${outDate}T09:30:00+05:30`;
+      if (new Date(expOut).getTime() <= new Date(expIn).getTime()) {
+        expOut = new Date(new Date(expIn).getTime() + 3600_000).toISOString();
+      }
+      const resvId = s.reservation_id && validReservationIds.has(s.reservation_id) ? s.reservation_id : null;
+      const leadGuestId = s.lead_guest_id && validGuestIds.has(s.lead_guest_id) ? s.lead_guest_id : null;
+      await client.query(
+        `INSERT INTO stays (
+           id, reservation_id, room_id, room_number, lead_guest_id, check_in_date, check_out_date,
+           rate_per_night_paise, status, stay_type, billing_unit, hours_booked,
+           expected_check_in_at, expected_check_out_at, actual_check_out_at,
+           price_mode, price_set_by, price_reason, do_not_message, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+         ON CONFLICT (id) DO UPDATE SET
+           status = EXCLUDED.status,
+           check_out_date = EXCLUDED.check_out_date,
+           expected_check_out_at = EXCLUDED.expected_check_out_at,
+           actual_check_out_at = EXCLUDED.actual_check_out_at,
+           rate_per_night_paise = EXCLUDED.rate_per_night_paise,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          s.id,
+          resvId,
+          s.room_id,
+          String(s.room_number),
+          leadGuestId,
+          inDate,
+          outDate,
+          Math.round(Number(s.rate_per_night_paise ?? s.rent_per_night_paise ?? 0)),
+          s.status || "active",
+          s.stay_type === "hourly" ? "hourly" : "overnight",
+          s.billing_unit === "hour" ? "hour" : "night",
+          s.hours_booked != null ? Number(s.hours_booked) : null,
+          expIn,
+          expOut,
+          toIsoOrNull(s.actual_check_out_at),
+          s.price_mode === "manual" ? "manual" : "rate_plan",
+          s.price_set_by ?? null,
+          s.price_reason ?? null,
+          Boolean(s.do_not_message),
+          toIsoRequired(s.created_at),
+          toIsoRequired(s.updated_at || s.created_at)
+        ]
+      );
+    }
+  }
+
+  // Append-only tables: strictly INSERT ... ON CONFLICT DO NOTHING for new rows ONLY
+  if (dirtyKeys.has("auditLogs")) {
+    for (const a of targetDb.data.auditLogs as any[]) {
+      if (!a?.id || syncedAuditIds.has(a.id)) continue;
+      await client.query(
+        `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, before_state, after_state, reason, ip_address, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          a.id,
+          a.user_id ?? null,
+          a.action || "audit:event",
+          a.entity_type || "system",
+          a.entity_id ?? null,
+          a.before_state != null ? String(a.before_state) : null,
+          a.after_state != null ? String(a.after_state) : null,
+          a.reason ?? null,
+          a.ip_address ?? null,
+          toIsoRequired(a.created_at)
+        ]
+      );
+      syncedAuditIds.add(a.id);
+    }
+  }
+
+  if (dirtyKeys.has("invoices")) {
+    for (const inv of targetDb.data.invoices as any[]) {
+      const invId = inv?.id || inv?.invoice_number;
+      if (!invId || syncedInvoiceIds.has(invId)) continue;
+      await client.query(
+        `INSERT INTO invoices (
+           id, invoice_number, financial_year, sequence_number, stay_id, group_booking_id,
+           customer_name, customer_mobile, customer_gstin, no_of_pax, total_rooms,
+           invoice_date, check_in_date, check_out_date, nights, items,
+           subtotal_paise, cgst_paise, sgst_paise, igst_paise,
+           advance_paise, guest_charges_paise, cancellation_charges_paise,
+           total_receipt_paise, total_in_words, payment_mode, payment_reference, settled_by, created_at
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,
+           $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29
+         )
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          invId,
+          inv.invoice_number,
+          inv.financial_year || "26-27",
+          Number(inv.sequence_number ?? 1),
+          inv.stay_id || "",
+          inv.group_booking_id ?? null,
+          inv.customer_name || "Guest",
+          inv.customer_mobile || "",
+          inv.customer_gstin ?? null,
+          String(inv.no_of_pax ?? "1"),
+          String(inv.total_rooms ?? "1"),
+          String(inv.invoice_date || ""),
+          String(inv.check_in_date || ""),
+          String(inv.check_out_date || ""),
+          Number(inv.nights ?? 1),
+          JSON.stringify(inv.items ?? []),
+          Math.round(Number(inv.subtotal_paise ?? 0)),
+          Math.round(Number(inv.cgst_paise ?? 0)),
+          Math.round(Number(inv.sgst_paise ?? 0)),
+          Math.round(Number(inv.igst_paise ?? 0)),
+          Math.round(Number(inv.advance_paise ?? 0)),
+          Math.round(Number(inv.guest_charges_paise ?? 0)),
+          Math.round(Number(inv.cancellation_charges_paise ?? 0)),
+          Math.round(Number(inv.total_receipt_paise ?? inv.total_paise ?? 0)),
+          String(inv.total_in_words ?? inv.amount_in_words ?? ""),
+          String(inv.payment_mode ?? "Cash"),
+          inv.payment_reference ?? null,
+          inv.settled_by ?? inv.created_by ?? null,
+          toIsoRequired(inv.created_at)
+        ]
+      );
+      syncedInvoiceIds.add(invId);
+    }
+  }
+
+  if (dirtyKeys.has("externalPayments")) {
+    for (const p of targetDb.data.externalPayments as any[]) {
+      if (!p?.id || syncedPaymentIds.has(p.id)) continue;
+      await client.query(
+        `INSERT INTO external_payments (id, reservation_id, gateway_reference, amount_paise, payment_mode, verified, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          p.id,
+          p.reservation_id ?? null,
+          String(p.gateway_reference ?? p.id),
+          Math.round(Number(p.amount_paise ?? 0)),
+          String(p.payment_mode ?? "UPI"),
+          Boolean(p.verified),
+          toIsoRequired(p.created_at)
+        ]
+      );
+      syncedPaymentIds.add(p.id);
+    }
+  }
+}
+
+async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
+  if (!isPostgresStoreEnabled()) return;
+
+  const dirtyEntries: Array<[string, string]> = [];
+  const dirtyKeys = new Set<string>();
+  for (const key of Object.keys(targetDb.data) as Array<Extract<keyof DatabaseState, string>>) {
+    const serialized = JSON.stringify(targetDb.data[key]);
+    if (lastSavedJsonByKey.get(key) !== serialized) {
+      dirtyEntries.push([key, serialized]);
+      dirtyKeys.add(key);
+    }
+  }
+  if (dirtyEntries.length === 0) return;
+
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    for (const [key, serialized] of dirtyEntries) {
+      await client.query(
+        `INSERT INTO app_state_collections (collection_key, payload, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (collection_key) DO UPDATE SET
+           payload = EXCLUDED.payload,
+           updated_at = NOW()`,
+        [key, serialized]
+      );
+    }
+    await syncRelationalTables(targetDb, client, dirtyKeys);
+    await client.query("COMMIT");
+
+    for (const [key, serialized] of dirtyEntries) {
+      lastSavedJsonByKey.set(key, serialized);
+    }
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("[PG-Store] Persistence transaction failed:", (err as Error).message);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export function enqueuePostgresPersist(targetDb: MemoryDbClient): Promise<void> {
+  if (!isPostgresStoreEnabled() || !initialized) return Promise.resolve();
+  persistChain = persistChain
+    .then(() => persistDirtyToPostgres(targetDb))
+    .catch(err => {
+      console.error("[PG-Store] Background flush error:", (err as Error).message);
+    });
+  return persistChain;
+}
+
+export async function flushPostgresWrites(targetDb: MemoryDbClient): Promise<void> {
+  if (!isPostgresStoreEnabled() || !initialized) return;
+  await enqueuePostgresPersist(targetDb);
+}
+
+/**
+ * Reloads roles, users, active sessions, shifts & statuses from PostgreSQL so
+ * external scripts (npm run staff:create, owner:recover) take effect without restarting the server.
+ */
+export async function refreshAuthFromPostgres(targetDb: MemoryDbClient): Promise<void> {
+  if (!isPostgresStoreEnabled()) return;
+  if (initialized) {
+    await flushPostgresWrites(targetDb);
+  }
+  const client = await getPool().connect();
+  try {
+    const [rolesRes, usersRes, sessionsRes, shiftsRes, statusesRes] = await Promise.all([
+      client.query(`SELECT id, name, description, created_at FROM roles`),
+      client.query(`SELECT * FROM users`),
+      client.query(`SELECT * FROM user_sessions WHERE expires_at > NOW() - INTERVAL '1 day'`),
+      client.query(`SELECT * FROM staff_shifts`).catch(() => ({ rows: [] })),
+      client.query(`SELECT * FROM staff_statuses`).catch(() => ({ rows: [] }))
+    ]);
+    if (rolesRes.rows.length > 0) {
+      targetDb.data.roles = mergeById(
+        targetDb.data.roles,
+        rolesRes.rows.map(r => ({ ...r, created_at: toIsoRequired(r.created_at) }))
+      );
+    }
+    if (usersRes.rows.length > 0) {
+      targetDb.data.users = mergeById(targetDb.data.users, usersRes.rows.map(mapPgUserRow));
+    }
+    if (sessionsRes.rows.length > 0) {
+      targetDb.data.userSessions = mergeById(targetDb.data.userSessions, sessionsRes.rows.map(mapPgSessionRow));
+    }
+    if (shiftsRes.rows.length > 0) {
+      targetDb.data.staffShifts = mergeById(
+        targetDb.data.staffShifts,
+        shiftsRes.rows.map((s: any) => ({
+          ...s,
+          staff_id: s.staff_id || s.user_id,
+          user_id: s.user_id || s.staff_id,
+          on_duty: Boolean(s.on_duty),
+          shift_start: toIsoOrNull(s.shift_start || s.started_at),
+          shift_end: toIsoOrNull(s.shift_end || s.ended_at),
+          updated_at: toIsoRequired(s.updated_at)
+        })),
+        "staff_id"
+      );
+    }
+    if (statusesRes.rows.length > 0) {
+      targetDb.data.staffStatuses = mergeById(
+        targetDb.data.staffStatuses ?? [],
+        statusesRes.rows.map((st: any) => ({
+          ...st,
+          on_duty: Boolean(st.on_duty),
+          updated_at: toIsoRequired(st.updated_at)
+        })),
+        "user_id"
+      );
+    }
+    for (const key of ["roles", "users", "userSessions", "staffShifts", "staffStatuses"] as Array<Extract<keyof DatabaseState, string>>) {
+      lastSavedJsonByKey.set(key, JSON.stringify(targetDb.data[key]));
+    }
+  } finally {
+    client.release();
+  }
+}
+
+export async function initPostgresRuntimeStore(targetDb: MemoryDbClient): Promise<void> {
+  if (!isPostgresStoreEnabled()) return;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    const client = await getPool().connect();
+    try {
+      await ensureSnapshotTable(client);
+      await hydrateFromPostgres(targetDb, client);
+      for (const key of Object.keys(targetDb.data) as Array<Extract<keyof DatabaseState, string>>) {
+        lastSavedJsonByKey.set(key, JSON.stringify(targetDb.data[key]));
+      }
+      initialized = true;
+      targetDb.setSaveHook(() => {
+        void enqueuePostgresPersist(targetDb);
+      });
+      if (!periodicTimer) {
+        periodicTimer = setInterval(() => {
+          void enqueuePostgresPersist(targetDb);
+        }, 5000);
+        periodicTimer.unref();
+      }
+      console.log(
+        `[PG-Store] Hydrated PostgreSQL runtime store (${targetDb.data.users.length} users, ${targetDb.data.rooms.length} rooms, ${targetDb.data.reservations.length} reservations, ${targetDb.data.invoices.length} invoices).`
+      );
+    } finally {
+      client.release();
+    }
+  })();
+
+  return initPromise;
+}
+
+export async function closePostgresRuntimeStore(targetDb: MemoryDbClient): Promise<void> {
+  if (periodicTimer) {
+    clearInterval(periodicTimer);
+    periodicTimer = null;
+  }
+  await flushPostgresWrites(targetDb);
+  if (pool) {
+    await pool.end();
+    pool = null;
+  }
+  initialized = false;
+  initPromise = null;
+}

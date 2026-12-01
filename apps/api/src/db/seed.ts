@@ -216,8 +216,9 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
   });
 
   // 6. Seed 16 Rooms Across 2 Floors (1st Floor: 101-107, 2nd Floor: 201-209)
+  const isProdSeed = process.env.NODE_ENV === "production" && !options?.forceSeedUsers;
   for (let r = 101; r <= 107; r++) {
-    const status = (r === 101 || r === 102) ? "occupied" : (r === 105 ? "dirty" : "available");
+    const status = isProdSeed ? "available" : ((r === 101 || r === 102) ? "occupied" : (r === 105 ? "dirty" : "available"));
     customDb.insertRoom({
       id: `rm_${r}`,
       room_number: String(r),
@@ -230,7 +231,7 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
   }
 
   for (let r = 201; r <= 209; r++) {
-    const status = r === 204 ? "maintenance" : "available";
+    const status = isProdSeed ? "available" : (r === 204 ? "maintenance" : "available");
     customDb.insertRoom({
       id: `rm_${r}`,
       room_number: String(r),
@@ -323,7 +324,8 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     customDb.insertServiceExtraItem(srv);
   }
 
-  // 8. Seed Sample Guests & Stays for 101 & 102
+  // 8. Seed Sample Guests & Stays for 101 & 102 (non-production / test only)
+  if (process.env.NODE_ENV !== "production" || options?.forceSeedUsers) {
   customDb.insertGuest({
     id: "gst_101",
     full_name: "Rahul Sen",
@@ -436,6 +438,7 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     }
   } catch {
     // Stays exist
+  }
   }
 
   // 9 & 10. Seed Coastal View Food Menu (Single Source of Truth from db/seeds/menu.csv)

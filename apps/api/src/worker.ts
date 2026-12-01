@@ -1,5 +1,6 @@
 import { config } from "./config/env.js";
 import { db } from "./db/client.js";
+import { closePostgresRuntimeStore, flushPostgresWrites, initPostgresRuntimeStore } from "./db/pg-store.js";
 import { seedDatabase } from "./db/seed.js";
 import { routingDispatcher } from "./modules/routing/routing.pgboss.js";
 import { recoverDispatcherOnStartup, tickDispatcher } from "./modules/routing/routing.service.js";
@@ -14,7 +15,9 @@ process.on("unhandledRejection", (reason) => {
 });
 
 async function startWorker() {
+  await initPostgresRuntimeStore(db);
   await seedDatabase(undefined);
+  await flushPostgresWrites(db);
   assertProductionSafeStartup(db, { devRoleSwitcherEnabled: config.ENABLE_DEV_ROLE_SWITCHER });
   await recoverDispatcherOnStartup(db);
   await routingDispatcher.start((nowMs) => tickDispatcher(db, nowMs));
@@ -24,6 +27,7 @@ async function startWorker() {
 const shutdown = async (signal: string) => {
   console.log(`[Worker] Received ${signal}, shutting down cleanly...`);
   await routingDispatcher.stop();
+  await closePostgresRuntimeStore(db).catch(() => {});
   process.exit(0);
 };
 

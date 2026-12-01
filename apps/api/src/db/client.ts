@@ -1345,6 +1345,11 @@ export class MemoryDbClient {
   public filePath: string | null = null;
   private orderSequence = 0;
   private invoiceSequence = 0;
+  private saveHook: (() => void) | null = null;
+
+  public setSaveHook(hook: (() => void) | null) {
+    this.saveHook = hook;
+  }
 
   constructor(filePath?: string) {
     if (filePath && filePath !== ":memory:") {
@@ -1605,6 +1610,13 @@ export class MemoryDbClient {
         fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2), "utf-8");
       } catch (err) {
         console.error("Could not persist DB state", err);
+      }
+    }
+    if (this.saveHook) {
+      try {
+        this.saveHook();
+      } catch (err) {
+        console.error("Error in saveHook:", err);
       }
     }
   }

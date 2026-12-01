@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import crypto from "crypto";
 import { db, UserRecord } from "../db/client.js";
+import { isPostgresStoreEnabled, refreshAuthFromPostgres } from "../db/pg-store.js";
 import { PermissionCode, RoleName } from "@coastal-view/shared";
 
 export interface AuthenticatedUser {
@@ -92,7 +93,12 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   const tokenHash = crypto.createHash("sha256").update(sessionToken).digest("hex");
-  const session = db.findSessionByTokenHash(tokenHash);
+  let session = db.findSessionByTokenHash(tokenHash);
+
+  if (!session && isPostgresStoreEnabled()) {
+    await refreshAuthFromPostgres(db);
+    session = db.findSessionByTokenHash(tokenHash);
+  }
 
   if (!session) {
     return res.status(401).json({ error: "Invalid or revoked session" });
