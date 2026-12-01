@@ -1,4 +1,4 @@
-# Coastal View OS — Windows Reception PC Launcher (Option 2: Free Cloudflare Tunnel)
+﻿# Coastal View OS — Windows Reception PC Launcher (Option 2: Free Cloudflare Tunnel)
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\windows\start-coastalview.ps1
 
@@ -42,7 +42,7 @@ if ($cloudflared) {
     Write-Host "[3/3] Starting Cloudflare Tunnel (coastalview)..." -ForegroundColor Cyan
     Write-Host "Press Ctrl+C to stop Tunnel, API, and Worker." -ForegroundColor Gray
     try {
-        & cloudflared tunnel run coastalview
+        & cloudflared tunnel --protocol http2 run coastalview
     } finally {
         if (-not $apiProc.HasExited) { Stop-Process -Id $apiProc.Id -Force }
         if (-not $workerProc.HasExited) { Stop-Process -Id $workerProc.Id -Force }
