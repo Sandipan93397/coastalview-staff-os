@@ -20,8 +20,7 @@ async function main() {
   await routingDispatcher.start((nowMs) => tickDispatcher(db, nowMs));
 
   app.listen(config.PORT, "0.0.0.0", () => {
-    console.log(`Coastal View OS API server running on port ${config.PORT}`);
-    console.log(`Health endpoint: http://192.168.0.100:${config.PORT}/health`);
+    console.log(`Coastal View OS API server listening on 0.0.0.0:${config.PORT} (env=${config.NODE_ENV})`);
   });
 }
 

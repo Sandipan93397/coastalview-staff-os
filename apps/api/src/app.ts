@@ -38,6 +38,7 @@ import { floorsRouter } from "./modules/floors/floors.router.js";
 import { routingRouter } from "./modules/routing/routing.router.js";
 import { expensesRouter } from "./modules/expenses/expenses.router.js";
 import { db } from "./db/client.js";
+import { checkPostgresHealth } from "./db/pg-health.js";
 
 export const app = express();
 
@@ -47,29 +48,84 @@ app.use(helmet({
   xFrameOptions: { action: "deny" },
   xContentTypeOptions: true,
   hidePoweredBy: true,
-  hsts: { maxAge: 31536000, includeSubDomains: true, preload: true }
+  hsts: { maxAge: 31536000, includeSubDomains: true, preload: false }
 }));
 
 if (config.TRUST_PROXY_HOPS > 0) {
   app.set("trust proxy", config.TRUST_PROXY_HOPS);
 }
 
+// Enforce X-Robots-Tag: noindex on staff, portal, API, and unlaunched public web hosts
+app.use((req, res, next) => {
+  const host = (req.hostname || "").toLowerCase();
+  const isPublicLaunchedSite =
+    config.SITE_LAUNCHED &&
+    config.PUBLIC_WEB_HOST &&
+    (host === config.PUBLIC_WEB_HOST.toLowerCase() || host === `www.${config.PUBLIC_WEB_HOST.toLowerCase()}`);
+
+  if (config.NODE_ENV === "production" && !isPublicLaunchedSite) {
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+  }
+  next();
+});
+
+// Host-based separation: block staff API endpoints when accessed via guest portal host
+const STAFF_ONLY_PREFIXES = [
+  "/api/v1/auth",
+  "/api/v1/users",
+  "/api/v1/audit",
+  "/api/v1/rooms",
+  "/api/v1/reservations",
+  "/api/v1/checkin",
+  "/api/v1/checkout",
+  "/api/v1/staff",
+  "/api/v1/reports",
+  "/api/v1/online-bookings",
+  "/api/v1/tables",
+  "/api/v1/kitchen",
+  "/api/v1/housekeeping",
+  "/api/v1/devices",
+  "/api/devices",
+  "/api/v1/settings",
+  "/api/v1/printing",
+  "/api/v1/scan-lab",
+  "/api/v1/email",
+  "/api/v1/calendar",
+  "/api/v1/reminders",
+  "/api/v1/whatsapp",
+  "/api/v1/floors",
+  "/api/v1/expenses",
+  "/api/v1/routing"
+];
+
+app.use((req, res, next) => {
+  if (config.PORTAL_HOST && (req.hostname || "").toLowerCase() === config.PORTAL_HOST.toLowerCase()) {
+    if (STAFF_ONLY_PREFIXES.some(p => req.path.startsWith(p))) {
+      return res.status(403).json({ error: "Staff endpoints are not accessible from the guest portal host." });
+    }
+  }
+  next();
+});
+
 const extraOrigins = config.CORS_EXTRA_ORIGINS.split(",").map(s => s.trim()).filter(Boolean);
+const devOrigins = config.NODE_ENV === "production"
+  ? []
+  : [
+      "http://localhost:3000",
+      "http://localhost:5173",
+      "http://localhost:5174",
+      "http://127.0.0.1:3000",
+      "http://127.0.0.1:5173",
+      "http://127.0.0.1:5174",
+      "capacitor://localhost",
+      "http://localhost",
+      "http://127.0.0.1"
+    ];
 
 const allowedOrigins = [
   config.CLIENT_ORIGIN,
   ...extraOrigins,
-  "http://localhost:3000",
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://127.0.0.1:3000",
-  "http://127.0.0.1:5173",
-  "http://127.0.0.1:5174",
-  "capacitor://localhost",
-  "http://localhost",
-  "http://127.0.0.1",
-  "http://192.168.0.100:5173",
-  "http://192.168.0.100:4000"
+  ...devOrigins
 ].filter(Boolean);
 
 app.use(cors({
@@ -77,12 +133,14 @@ app.use(cors({
     if (!origin || allowedOrigins.includes(origin) || config.NODE_ENV === "test") {
       callback(null, true);
     } else {
-      try {
-        const url = new URL(origin);
-        if (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname.startsWith("192.168.")) {
-          return callback(null, true);
-        }
-      } catch {}
+      if (config.NODE_ENV !== "production") {
+        try {
+          const url = new URL(origin);
+          if (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname.startsWith("192.168.")) {
+            return callback(null, true);
+          }
+        } catch {}
+      }
       callback(new Error(`CORS blocked for origin: ${origin}`));
     }
   },
@@ -124,16 +182,44 @@ const guestSafetyNetIpLimiter = rateLimit({
 });
 app.use("/api/v1/guest", guestSafetyNetIpLimiter);
 
-// Health check with UTC and IST timestamps
+// Health check (liveness) with UTC and IST timestamps + build version stamp
 app.get("/health", (req, res) => {
   const now = new Date();
   const istString = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
   res.json({
     status: "healthy",
+    version: config.APP_BUILD_VERSION || APP_BUNDLE_VERSION,
     uptime: process.uptime(),
     timestampUTC: now.toISOString(),
     timestampIST: istString,
     hotel: "Coastal View Luxury Stay & Dining"
+  });
+});
+
+// Readiness check (database, queue, storage)
+app.get("/ready", async (req, res) => {
+  const dbCheck = config.DATABASE_DIALECT === "postgres"
+    ? await checkPostgresHealth()
+    : { ok: true, mode: "local-test" };
+
+  let storageOk = true;
+  try {
+    const vaultDir = path.resolve(process.cwd(), "vault");
+    fs.mkdirSync(vaultDir, { recursive: true });
+    fs.accessSync(vaultDir, fs.constants.W_OK);
+  } catch {
+    storageOk = false;
+  }
+
+  const ready = dbCheck.ok && storageOk;
+  res.status(ready ? 200 : 503).json({
+    status: ready ? "ready" : "not_ready",
+    version: config.APP_BUILD_VERSION || APP_BUNDLE_VERSION,
+    checks: {
+      database: dbCheck,
+      queue: { mode: config.ENABLE_PGBOSS ? "pg-boss" : "in-process" },
+      storage: { ok: storageOk }
+    }
   });
 });
 

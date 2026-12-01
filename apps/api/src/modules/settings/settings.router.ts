@@ -20,9 +20,6 @@ function verifyOwnerSettingsTotp(user: ReturnType<typeof db.findUserById>, totpC
   if (user.totp_enabled && secret) {
     return authenticator.check(code, secret);
   }
-  if (process.env.NODE_ENV === "test" && !user.totp_enabled) {
-    return code === "123456";
-  }
   return false;
 }
 

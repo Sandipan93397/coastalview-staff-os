@@ -1,0 +1,11 @@
+# PostgreSQL 17 Host-Based Authentication (pg_hba.conf) for Coastal View OS
+# Restrict all TCP connections to loopback only with scram-sha-256.
+# Replace /etc/postgresql/17/main/pg_hba.conf rules with these (keeping local peer for postgres admin):
+
+# TYPE  DATABASE        USER                 ADDRESS         METHOD
+local   all             postgres                             peer
+local   all             all                                  scram-sha-256
+host    all             coastalview_app      127.0.0.1/32    scram-sha-256
+host    all             coastalview_app      ::1/128         scram-sha-256
+host    all             coastalview_readonly 127.0.0.1/32    scram-sha-256
+host    all             coastalview_readonly ::1/128         scram-sha-256

@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import request from "supertest";
+import { authenticator } from "otplib";
 import { app } from "../src/app.js";
 import { db } from "../src/db/client.js";
 import { seedDatabase } from "../src/db/seed.js";
+import { encryptTotpSecret } from "../src/utils/password.js";
 import {
   validateGSTIN,
   validateInvoicePrefix,
@@ -16,6 +18,7 @@ describe("Settings Module & GST Engine Comprehensive Test Suite", () => {
   let ownerCookie: string[];
   let managerCookie: string[];
   let receptionCookie: string[];
+  let ownerTotpSecret: string;
 
   beforeAll(async () => {
     db.reset();
@@ -27,6 +30,15 @@ describe("Settings Module & GST Engine Comprehensive Test Suite", () => {
       .send({ email: "owner@coastalview.local", password: "Owner@123456" });
     expect(oRes.status).toBe(200);
     ownerCookie = oRes.headers["set-cookie"];
+
+    ownerTotpSecret = authenticator.generateSecret();
+    const ownerUser = db.findUserByEmail("owner@coastalview.local");
+    if (ownerUser) {
+      db.updateUser(ownerUser.id, {
+        totp_enabled: true,
+        totp_secret: encryptTotpSecret(ownerTotpSecret)
+      });
+    }
 
     // Manager Login
     const mRes = await request(app)
@@ -170,7 +182,7 @@ describe("Settings Module & GST Engine Comprehensive Test Suite", () => {
       .put("/api/v1/settings/accommodation-slabs")
       .set("Cookie", ownerCookie)
       .send({
-        totpCode: "123456",
+        totpCode: authenticator.generate(ownerTotpSecret),
         reason: "Govt GST rate adjustment for next quarter",
         slabs: [
           {
@@ -270,7 +282,7 @@ describe("Settings Module & GST Engine Comprehensive Test Suite", () => {
       .put("/api/v1/settings/tax")
       .set("Cookie", managerCookie)
       .send({
-        totpCode: "123456",
+        totpCode: authenticator.generate(ownerTotpSecret),
         reason: "Manager trying to alter tax",
         gstin: "19BDJPD6308M1Z9"
       });
@@ -290,7 +302,7 @@ describe("Settings Module & GST Engine Comprehensive Test Suite", () => {
       .put("/api/v1/settings/tax")
       .set("Cookie", ownerCookie)
       .send({
-        totpCode: "123456",
+        totpCode: authenticator.generate(ownerTotpSecret),
         reason: "ab", // Too short (< 5 chars)
         registrationType: "regular"
       });
@@ -312,7 +324,7 @@ describe("Settings Module & GST Engine Comprehensive Test Suite", () => {
       .put("/api/v1/settings/tax")
       .set("Cookie", ownerCookie)
       .send({
-        totpCode: "123456",
+        totpCode: authenticator.generate(ownerTotpSecret),
         reason: "Quarterly tax review approved by owner",
         registrationType: "regular",
         gstin: "19BDJPD6308M1Z9"

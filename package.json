@@ -7,8 +7,12 @@
     "packages/*",
     "apps/*"
   ],
+  "main": "apps/api/dist/server.js",
   "scripts": {
     "build": "npm run build --workspaces",
+    "build:prod": "node scripts/build-prod.mjs",
+    "start": "node apps/api/dist/server.js",
+    "start:worker": "node apps/api/dist/worker.js",
     "test": "npm run test --workspaces",
     "lint": "npm run lint --workspaces",
     "dev:api": "npm --prefix apps/api start",

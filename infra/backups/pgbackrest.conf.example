@@ -1,0 +1,41 @@
+# pgBackRest Configuration Template (/etc/pgbackrest/pgbackrest.conf)
+# Owner: postgres:postgres, Mode: 0640
+# Replace all REPLACE_WITH_* placeholders on the VPS; NEVER commit real keys to git.
+#
+# Recommended AWS S3 / S3-compatible IAM policy for pgBackRest backup user (Mumbai ap-south-1):
+#   Allow: s3:PutObject, s3:GetObject, s3:ListBucket, s3:GetBucketLocation
+#   Deny (explicit): s3:DeleteObject, s3:DeleteObjectVersion, s3:DeleteBucket
+#   (Enable S3 Object Lock / Bucket Versioning for ransomware & accidental-delete protection;
+#    use S3 Lifecycle rules for 30-day daily & 12-month monthly expiration instead of client deletes.)
+
+[global]
+repo1-type=s3
+repo1-s3-bucket=coastalview-pg-backups-mumbai
+repo1-s3-region=ap-south-1
+repo1-s3-endpoint=s3.ap-south-1.amazonaws.com
+repo1-s3-key=REPLACE_WITH_S3_WRITE_ONLY_ACCESS_KEY
+repo1-s3-key-secret=REPLACE_WITH_S3_WRITE_ONLY_SECRET_KEY
+repo1-path=/pgbackrest
+repo1-cipher-type=aes-256-cbc
+repo1-cipher-pass=REPLACE_WITH_STRONG_PGBACKREST_PASSPHRASE
+
+# Retention policy
+# Note: When S3 IAM denies s3:DeleteObject, pgBackRest's own expire step is skipped/ignored
+# and S3 Lifecycle Rules handle the 30-day daily & 365-day monthly archive retention cleanly.
+repo1-retention-full=30
+repo1-retention-full-type=count
+repo1-retention-archive=30
+repo1-retention-archive-type=full
+
+process-max=2
+log-level-console=info
+log-level-file=detail
+start-fast=y
+delta=y
+compress-type=zst
+compress-level=3
+
+[coastalview]
+pg1-path=/var/lib/postgresql/17/main
+pg1-port=5432
+pg1-user=postgres

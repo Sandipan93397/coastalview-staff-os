@@ -1,0 +1,23 @@
+[Unit]
+Description=Coastal View Public Guest Website (optional Node.js server on 127.0.0.1:3000)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=coastalview
+Group=coastalview
+WorkingDirectory=/opt/coastalview/website/current
+EnvironmentFile=/etc/coastalview/website.env
+ExecStart=/usr/bin/node /opt/coastalview/website/current/server.js
+Restart=on-failure
+RestartSec=5
+MemoryMax=768M
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=coastalview-website
+
+[Install]
+WantedBy=multi-user.target

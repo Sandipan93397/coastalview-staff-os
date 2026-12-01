@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Coastal View OS Health Monitor every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+Unit=coastalview-monitor.service
+
+[Install]
+WantedBy=timers.target

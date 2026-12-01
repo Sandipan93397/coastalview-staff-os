@@ -33,6 +33,15 @@ const EnvSchema = z.object({
   // Force the Secure flag on the session cookie (set true when served over HTTPS)
   COOKIE_SECURE: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false),
 
+  // Production host separation & build metadata
+  SITE_LAUNCHED: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false),
+  STAFF_HOST: z.string().default(""),
+  PORTAL_HOST: z.string().default(""),
+  API_HOST: z.string().default(""),
+  PUBLIC_WEB_HOST: z.string().default(""),
+  APP_BUILD_VERSION: z.string().default(""),
+  ENABLE_PGBOSS: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false),
+
   // Outbound Email / SMTP Configuration
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().default(587),
@@ -49,12 +58,26 @@ const EnvSchema = z.object({
 
 const parsed = EnvSchema.parse(process.env);
 
-// Production guard: Fail fast if production is configured with development mail catchers
-if (parsed.NODE_ENV === "production" && parsed.SMTP_HOST) {
-  const hostLower = parsed.SMTP_HOST.toLowerCase();
-  const catcherHosts = ["localhost", "127.0.0.1", "mailpit", "mailhog", "smtp4dev"];
-  if (catcherHosts.some(catcher => hostLower.includes(catcher))) {
-    throw new Error(`FATAL: Production environment cannot use local development mail catcher (${parsed.SMTP_HOST}) as SMTP_HOST`);
+// Production guards
+if (parsed.NODE_ENV === "production") {
+  if (parsed.DATABASE_DIALECT !== "postgres") {
+    throw new Error("FATAL: Production environment requires DATABASE_DIALECT=postgres (JSON/SQLite store is forbidden).");
+  }
+  if (process.env.DATA_FILE && process.env.DATA_FILE.trim() !== "") {
+    throw new Error("FATAL: Production environment refuses to start when DATA_FILE is configured.");
+  }
+  if (parsed.DATABASE_URL.includes("coastal_secret_password")) {
+    throw new Error("FATAL: Production environment cannot use default database password.");
+  }
+  if (parsed.SESSION_SECRET.includes("coastal-view-session-secret-at-least-32-chars-long") || parsed.SESSION_SECRET.length < 32) {
+    throw new Error("FATAL: Production environment requires a strong, unique SESSION_SECRET (32+ chars).");
+  }
+  if (parsed.SMTP_HOST) {
+    const hostLower = parsed.SMTP_HOST.toLowerCase();
+    const catcherHosts = ["localhost", "127.0.0.1", "mailpit", "mailhog", "smtp4dev"];
+    if (catcherHosts.some(catcher => hostLower.includes(catcher))) {
+      throw new Error(`FATAL: Production environment cannot use local development mail catcher (${parsed.SMTP_HOST}) as SMTP_HOST`);
+    }
   }
 }
 

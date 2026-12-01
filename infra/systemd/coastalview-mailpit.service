@@ -1,0 +1,20 @@
+[Unit]
+Description=Mailpit Test Mailbox Catcher for Coastal View Staging
+After=network.target
+
+[Service]
+Type=simple
+User=coastalview
+Group=coastalview
+ExecStart=/usr/local/bin/mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025 --max 500
+Restart=on-failure
+RestartSec=5
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=coastalview-mailpit
+
+[Install]
+WantedBy=multi-user.target

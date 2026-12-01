@@ -1,0 +1,37 @@
+# PostgreSQL 17 Production Tuning Snippet for Hostinger VPS (~4 vCPU, 8 GB RAM, NVMe/SSD)
+# Place in /etc/postgresql/17/main/conf.d/coastalview.conf
+
+# --- Network Security: Listen on localhost ONLY ---
+listen_addresses = '127.0.0.1'
+port = 5432
+max_connections = 100
+
+# --- Memory Tuning (8 GB RAM system, leaving ~5 GB for Node API, Worker, Nginx, OS) ---
+shared_buffers = 2GB
+effective_cache_size = 5GB
+work_mem = 16MB
+maintenance_work_mem = 256MB
+wal_buffers = 16MB
+
+# --- Checkpoints & SSD I/O ---
+checkpoint_completion_target = 0.9
+min_wal_size = 1GB
+max_wal_size = 4GB
+random_page_cost = 1.1
+effective_io_concurrency = 200
+default_statistics_target = 100
+
+# --- Continuous Archiving / PITR (pgBackRest) ---
+wal_level = replica
+archive_mode = on
+archive_command = 'pgbackrest --stanza=coastalview archive-push %p'
+archive_timeout = 300
+
+# --- Observability & Slow Query Diagnostics ---
+shared_preload_libraries = 'pg_stat_statements'
+pg_stat_statements.track = all
+log_min_duration_statement = 500
+log_checkpoints = on
+log_lock_waits = on
+log_timezone = 'UTC'
+timezone = 'UTC'

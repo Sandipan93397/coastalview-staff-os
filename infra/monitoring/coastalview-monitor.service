@@ -1,0 +1,10 @@
+[Unit]
+Description=Coastal View OS Health & SLA Monitor
+After=network-online.target coastalview-api.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/coastalview/current/infra/monitoring/healthcheck-monitor.sh
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=coastalview-monitor
