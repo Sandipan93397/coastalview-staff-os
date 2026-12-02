@@ -1,4 +1,4 @@
-﻿# Coastal View OS — Windows Reception PC Launcher (Option 2: Free Cloudflare Tunnel)
+# Coastal View OS — Windows Reception PC Launcher (Option 2: Free Cloudflare Tunnel)
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\windows\start-coastalview.ps1
 
