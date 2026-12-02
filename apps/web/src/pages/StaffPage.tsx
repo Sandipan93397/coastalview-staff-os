@@ -12,7 +12,9 @@ import {
   Trash2,
   CheckCircle2,
   XCircle,
-  X
+  X,
+  BarChart3,
+  Download
 } from "lucide-react";
 
 interface StaffMember {
@@ -47,6 +49,21 @@ interface AttendanceRecord {
   source: string;
 }
 
+interface WorkloadRecord {
+  staffId: string;
+  fullName: string;
+  role: string;
+  onDuty: boolean;
+  punchCount: number;
+  totalDutyMinutes: number;
+  completedWork: number;
+  inProgressWork: number;
+  rejectedOrMissed: number;
+  workSummary: string;
+  rank: number;
+  activityStatus: "top" | "active" | "idle";
+}
+
 interface DeviceItem {
   id: string;
   userId: string;
@@ -71,10 +88,11 @@ function formatDuration(mins: number | null): string {
 
 export default function StaffPage() {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"roster" | "attendance" | "devices">("roster");
+  const [activeTab, setActiveTab] = useState<"roster" | "attendance" | "workload" | "devices">("roster");
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [workload, setWorkload] = useState<WorkloadRecord[]>([]);
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -108,9 +126,10 @@ export default function StaffPage() {
       if (attendanceDate) attParams.set("date", attendanceDate);
       if (attendanceStaffId) attParams.set("staffId", attendanceStaffId);
 
-      const [rRes, aRes, dRes] = await Promise.all([
+      const [rRes, aRes, wRes, dRes] = await Promise.all([
         fetch("/api/v1/staff/roster"),
         fetch(`/api/v1/staff/attendance?${attParams.toString()}`),
+        fetch(`/api/v1/staff/workload?${attParams.toString()}`),
         fetch("/api/v1/devices")
       ]);
 
@@ -126,6 +145,10 @@ export default function StaffPage() {
       if (aRes.ok) {
         const aData = await aRes.json();
         setAttendance(aData.attendance || []);
+      }
+      if (wRes.ok) {
+        const wData = await wRes.json();
+        setWorkload(wData.workload || []);
       }
       if (dRes.ok) {
         const dData = await dRes.json();
@@ -383,6 +406,7 @@ export default function StaffPage() {
           {[
             { id: "roster", label: "Accounts & Shifts", icon: Users },
             { id: "attendance", label: "Attendance Log", icon: Clock },
+            { id: "workload", label: "Work & Activity", icon: BarChart3 },
             { id: "devices", label: "Registered Devices", icon: Smartphone }
           ].map(tab => {
             const Icon = tab.icon;
@@ -530,6 +554,37 @@ export default function StaffPage() {
                     Clear Filters
                   </button>
                 )}
+                {attendance.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const csvRows = [
+                        ["Staff", "Role", "Date", "On Duty (In)", "Off Duty (Out)", "Duration (min)", "Source"].join(","),
+                        ...attendance.map(r =>
+                          [
+                            `"${r.staff_name}"`,
+                            r.role,
+                            r.date,
+                            `"${new Date(r.punch_in_at).toLocaleString()}"`,
+                            r.punch_out_at ? `"${new Date(r.punch_out_at).toLocaleString()}"` : `"Active"`,
+                            r.duration_minutes ?? "",
+                            r.source
+                          ].join(",")
+                        )
+                      ];
+                      const blob = new Blob([csvRows.join("\n")], { type: "text/csv" });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `staff-attendance-${attendanceDate || "all"}.csv`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="ml-auto px-3 py-1.5 text-xs font-semibold rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 flex items-center gap-1.5"
+                  >
+                    <Download size={14} /> Export CSV
+                  </button>
+                )}
               </div>
 
               {attendance.length === 0 ? (
@@ -549,11 +604,14 @@ export default function StaffPage() {
                           <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-600 ml-1">
                             {rec.role}
                           </span>
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-[#14307a] ml-1">
+                            {rec.source === "manager" ? "By Manager" : "Self"}
+                          </span>
                         </div>
                         <div className="text-[11px] text-neutral-500 mt-0.5">
-                          In: {new Date(rec.punch_in_at).toLocaleString()}
+                          On Duty: {new Date(rec.punch_in_at).toLocaleString()}
                           {rec.punch_out_at
-                            ? ` • Out: ${new Date(rec.punch_out_at).toLocaleString()}`
+                            ? ` • Off Duty: ${new Date(rec.punch_out_at).toLocaleString()}`
                             : " • Currently On Shift"}
                         </div>
                       </div>
@@ -572,6 +630,103 @@ export default function StaffPage() {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* TAB 2b: WORK & ACTIVITY (Who does more work vs who does not) */}
+          {activeTab === "workload" && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60">
+                  <div className="text-[11px] font-bold uppercase text-emerald-800">Most Active Staff</div>
+                  <div className="text-base font-extrabold text-neutral-900 mt-1">
+                    {workload.find(w => w.completedWork > 0)?.fullName || "No completed work yet"}
+                  </div>
+                  <div className="text-xs text-emerald-700 mt-0.5">
+                    {workload.find(w => w.completedWork > 0)?.workSummary || "0 tasks"}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/60">
+                  <div className="text-[11px] font-bold uppercase text-rose-800">Idle / No Work Recorded</div>
+                  <div className="text-base font-extrabold text-neutral-900 mt-1">
+                    {workload.filter(w => w.activityStatus === "idle").length} staff
+                  </div>
+                  <div className="text-xs text-rose-700 mt-0.5 truncate">
+                    {workload.filter(w => w.activityStatus === "idle").map(w => w.fullName).join(", ") || "All staff active"}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl border border-neutral-200 bg-neutral-50">
+                  <div className="text-[11px] font-bold uppercase text-neutral-600">Total Completed Work</div>
+                  <div className="text-base font-extrabold text-[#14307a] mt-1">
+                    {workload.reduce((s, w) => s + w.completedWork, 0)} tasks/orders
+                  </div>
+                  <div className="text-xs text-neutral-500 mt-0.5">Ranked highest to lowest</div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-neutral-200 rounded-xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-neutral-50 border-b border-neutral-200 text-neutral-500 uppercase text-[11px]">
+                      <th className="p-3">#</th>
+                      <th className="p-3">Staff Member</th>
+                      <th className="p-3">Role</th>
+                      <th className="p-3">Duty Time</th>
+                      <th className="p-3">Completed Work</th>
+                      <th className="p-3">In Progress</th>
+                      <th className="p-3">Missed / Rejected</th>
+                      <th className="p-3">Activity</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-200 bg-white">
+                    {workload.map(w => {
+                      const maxW = Math.max(1, workload[0]?.completedWork || 1);
+                      const pct = Math.round((w.completedWork / maxW) * 100);
+                      return (
+                        <tr key={w.staffId} className="hover:bg-neutral-50">
+                          <td className="p-3 font-bold text-neutral-500">#{w.rank}</td>
+                          <td className="p-3">
+                            <div className="font-bold text-neutral-900">{w.fullName}</div>
+                            <div className="text-[11px] text-neutral-500">{w.workSummary}</div>
+                          </td>
+                          <td className="p-3 uppercase text-[11px] font-semibold text-neutral-600">{w.role}</td>
+                          <td className="p-3 tabular-nums">
+                            {formatDuration(w.totalDutyMinutes)}
+                            <span className="text-[10px] text-neutral-400 ml-1">({w.punchCount} shifts)</span>
+                          </td>
+                          <td className="p-3 min-w-[140px]">
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold text-neutral-900 tabular-nums w-6">{w.completedWork}</span>
+                              <div className="flex-1 h-2 rounded-full bg-neutral-100 overflow-hidden">
+                                <div className="h-full bg-[#14307a]" style={{ width: `${pct}%` }} />
+                              </div>
+                            </div>
+                          </td>
+                          <td className="p-3 tabular-nums font-semibold">{w.inProgressWork}</td>
+                          <td className="p-3 tabular-nums font-semibold text-rose-600">{w.rejectedOrMissed}</td>
+                          <td className="p-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                w.activityStatus === "top"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : w.activityStatus === "active"
+                                    ? "bg-blue-100 text-blue-800"
+                                    : "bg-rose-100 text-rose-800"
+                              }`}
+                            >
+                              {w.activityStatus === "top"
+                                ? "Top Performer"
+                                : w.activityStatus === "active"
+                                  ? "Active"
+                                  : "Idle / No Work"}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
