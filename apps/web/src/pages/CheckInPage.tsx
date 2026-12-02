@@ -598,29 +598,42 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
           setNameMismatchModalOpen(true);
         }
 
-        // Apply OCR data to target guest
-        setAllocations(prev => {
-          const next = [...prev];
-          const g = next[roomIndex].guests[guestIndex];
-          g.name = p.name || g.name;
-          g.dob = p.dob || g.dob;
-          g.age = p.age || g.age;
-          g.sex = p.sex || g.sex;
-          g.nationality = p.nationality || g.nationality;
-          g.idType = p.idType || g.idType;
-          g.idNumber = p.idNumberMasked || p.idNumber;
-          g.idPhotoUrl = scan.croppedImageData;
-          g.idPhotoCroppedUrl = scan.croppedImageData;
-          g.idPhotoOriginalUrl = scan.imageData;
-          g.fromIdFields = p.fromIdFields || [];
-          g.lowConfidenceFields = p.lowConfidenceFields || [];
-          g.address = p.address;
-
-          if (roomIndex === 0 && guestIndex === 0) {
-            setLeadName(g.name);
-          }
-          return next;
-        });
+        // Apply OCR data to target guest (immutable update so React always re-renders fields)
+        let updatedLeadName: string | null = null;
+        setAllocations(prev =>
+          prev.map((room, rIdx) => {
+            if (rIdx !== roomIndex) return room;
+            return {
+              ...room,
+              guests: room.guests.map((guestItem, gIdx) => {
+                if (gIdx !== guestIndex) return guestItem;
+                const nextName = p.name && p.name !== "Unverified Guest" ? p.name : guestItem.name;
+                if (roomIndex === 0 && guestIndex === 0 && nextName) {
+                  updatedLeadName = nextName;
+                }
+                return {
+                  ...guestItem,
+                  name: nextName,
+                  dob: p.dob || guestItem.dob,
+                  age: p.age || guestItem.age,
+                  sex: p.sex || guestItem.sex,
+                  nationality: p.nationality || guestItem.nationality,
+                  idType: p.idType || guestItem.idType,
+                  idNumber: p.idNumberMasked || p.idNumber || guestItem.idNumber,
+                  idPhotoUrl: scan.croppedImageData,
+                  idPhotoCroppedUrl: scan.croppedImageData,
+                  idPhotoOriginalUrl: scan.imageData,
+                  fromIdFields: p.fromIdFields || [],
+                  lowConfidenceFields: p.lowConfidenceFields || [],
+                  address: p.address || guestItem.address
+                };
+              })
+            };
+          })
+        );
+        if (updatedLeadName) {
+          setLeadName(updatedLeadName);
+        }
 
         // Trigger Under-18 Alert if computed age < 18
         if (p.age !== undefined && p.age < 18) {

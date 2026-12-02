@@ -1,3 +1,6 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { createWorker, Worker } from "tesseract.js";
 import { OcrProvider, OcrEngineResult, OcrEngineWord } from "./ocr-provider.interface.js";
 
@@ -21,7 +24,16 @@ export class TesseractOcrProvider implements OcrProvider {
     let worker: Worker | null = null;
 
     try {
-      worker = await createWorker(this.languages);
+      const bundledDir = [
+        process.cwd(),
+        path.resolve(process.cwd(), "apps/api"),
+        path.resolve(process.cwd(), "../..")
+      ].find(d => fs.existsSync(path.join(d, "eng.traineddata")));
+
+      worker = await createWorker(this.languages, 1, {
+        cachePath: process.env.OCR_CACHE_DIR || bundledDir || os.tmpdir(),
+        logger: () => {}
+      });
       const ret = await worker.recognize(imageBuffer);
       const duration = Date.now() - start;
 
