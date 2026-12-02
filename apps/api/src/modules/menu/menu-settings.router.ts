@@ -1,5 +1,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import { db, MenuItemRecord, MenuCategoryRecord } from "../../db/client.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
@@ -131,7 +133,9 @@ function formatItemDTO(item: MenuItemRecord, catMap: Map<string, MenuCategoryRec
     options,
     modifiers,
     finalPricePaise,
-    appliedGstPercent: taxRate
+    appliedGstPercent: taxRate,
+    isPopular: Boolean((item as any).is_popular),
+    isChefsPick: Boolean((item as any).is_chefs_pick)
   };
 }
 
@@ -388,6 +392,8 @@ menuSettingsRouter.post("/items", (req: any, res: any) => {
     show_in_pos: showInPos !== false,
     show_in_portal: showInPortal !== false,
     by_weight: byWeight === true,
+    is_popular: req.body?.isPopular === true,
+    is_chefs_pick: req.body?.isChefsPick === true,
     needs_confirm: false,
     created_at: now,
     updated_at: now
@@ -470,6 +476,9 @@ menuSettingsRouter.put("/items/:id", (req: any, res: any) => {
   if (updates.showInPos !== undefined) allowedUpdates.show_in_pos = updates.showInPos;
   if (updates.showInPortal !== undefined) allowedUpdates.show_in_portal = updates.showInPortal;
   if (updates.byWeight !== undefined) allowedUpdates.by_weight = updates.byWeight;
+  if (updates.isSoldOut !== undefined) allowedUpdates.is_sold_out = Boolean(updates.isSoldOut);
+  if (updates.isPopular !== undefined) (allowedUpdates as any).is_popular = Boolean(updates.isPopular);
+  if (updates.isChefsPick !== undefined) (allowedUpdates as any).is_chefs_pick = Boolean(updates.isChefsPick);
 
   db.updateMenuItem(id, allowedUpdates);
   logAudit({
@@ -483,6 +492,36 @@ menuSettingsRouter.put("/items/:id", (req: any, res: any) => {
 
   const catMap = new Map(db.getMenuCategories().map(c => [c.id, c]));
   res.json({ success: true, item: formatItemDTO(db.findMenuItemById(id)!, catMap) } as any);
+});
+
+// Upload resized WebP photo for a menu item
+menuSettingsRouter.post("/items/:id/photo", (req: any, res: any) => {
+  const id = String(req.params.id);
+  const item = db.findMenuItemById(id);
+  if (!item) return res.status(404).json({ error: "Menu item not found" });
+
+  const dataUrl = String(req.body?.dataUrl || "");
+  const match = dataUrl.match(/^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    return res.status(400).json({ error: "Please upload a valid WebP image." });
+  }
+
+  const buf = Buffer.from(match[1], "base64");
+  if (buf.length > 512 * 1024) {
+    return res.status(400).json({ error: "Compressed WebP image must be under 512 KB." });
+  }
+
+  const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const photoDir = path.resolve(process.cwd(), "vault", "menu-photos");
+  fs.mkdirSync(photoDir, { recursive: true });
+  const fileName = `${safeId}.webp`;
+  fs.writeFileSync(path.join(photoDir, fileName), buf);
+
+  const photoUrl = `/api/v1/guest/menu-photos/${fileName}?v=${Date.now()}`;
+  db.updateMenuItem(id, { photo_url: photoUrl });
+
+  const catMap = new Map(db.getMenuCategories().map(c => [c.id, c]));
+  res.json({ success: true, photoUrl, item: formatItemDTO(db.findMenuItemById(id)!, catMap) });
 });
 
 // Inline price change for single item

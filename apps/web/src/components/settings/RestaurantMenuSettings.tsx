@@ -23,8 +23,36 @@ import {
   Save,
   X,
   TrendingUp,
-  AlertCircle
+  AlertCircle,
+  Image as ImageIcon,
+  Sparkles,
+  Award
 } from "lucide-react";
+
+async function resizeImageToWebP(file: File, maxDim = 480, quality = 0.8): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = dataUrl;
+  });
+  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas unavailable");
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL("image/webp", quality);
+}
 
 interface Props {
   userRole?: string;
@@ -43,6 +71,7 @@ export const RestaurantMenuSettings: React.FC<Props> = ({ userRole }) => {
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [successMsg, setSuccessMsg] = useState<string>("");
+  const [pendingPhotoDataUrl, setPendingPhotoDataUrl] = useState<string | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -1767,7 +1796,7 @@ export const RestaurantMenuSettings: React.FC<Props> = ({ userRole }) => {
                 </label>
               </div>
 
-              <div className="pt-2">
+              <div className="pt-2 flex flex-wrap gap-4">
                 <label className="flex items-center gap-1.5 cursor-pointer text-gray-700">
                   <input
                     type="checkbox"
@@ -1778,6 +1807,77 @@ export const RestaurantMenuSettings: React.FC<Props> = ({ userRole }) => {
                   />
                   <span>Priced by weight (per kg)</span>
                 </label>
+
+                <label className="flex items-center gap-1.5 cursor-pointer text-amber-700 font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={editingItem.isPopular ?? false}
+                    onChange={e =>
+                      setEditingItem({ ...editingItem, isPopular: e.target.checked })
+                    }
+                  />
+                  <Sparkles size={13} />
+                  <span>Popular</span>
+                </label>
+
+                <label className="flex items-center gap-1.5 cursor-pointer text-[#14307a] font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={editingItem.isChefsPick ?? false}
+                    onChange={e =>
+                      setEditingItem({ ...editingItem, isChefsPick: e.target.checked })
+                    }
+                  />
+                  <Award size={13} />
+                  <span>Chef&rsquo;s pick</span>
+                </label>
+              </div>
+
+              {/* Dish Photo (WebP Upload & Resize) */}
+              <div className="pt-2 border-t space-y-2">
+                <label className="block font-semibold text-gray-700">Dish Photo (auto-resized to WebP)</label>
+                <div className="flex items-center gap-3">
+                  {(pendingPhotoDataUrl || editingItem.photoUrl) ? (
+                    <img
+                      src={pendingPhotoDataUrl || editingItem.photoUrl}
+                      alt={editingItem.name || "Dish preview"}
+                      className="w-16 h-16 rounded-lg object-cover border"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-lg bg-gray-100 border flex items-center justify-center text-gray-400">
+                      <ImageIcon size={20} />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={async e => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const webp = await resizeImageToWebP(file, 480, 0.8);
+                          setPendingPhotoDataUrl(webp);
+                        } catch {
+                          showError("Could not process image file.");
+                        }
+                      }}
+                      className="text-xs"
+                    />
+                    {(pendingPhotoDataUrl || editingItem.photoUrl) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingPhotoDataUrl(null);
+                          setEditingItem({ ...editingItem, photoUrl: "" });
+                        }}
+                        className="text-xs text-rose-600 underline"
+                      >
+                        Remove photo
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t">
@@ -1786,6 +1886,7 @@ export const RestaurantMenuSettings: React.FC<Props> = ({ userRole }) => {
                   onClick={() => {
                     setActiveModal("none");
                     setEditingItem(null);
+                    setPendingPhotoDataUrl(null);
                   }}
                   className="px-3 py-1.5 text-xs text-gray-600 hover:text-gray-800"
                 >
@@ -1809,9 +1910,19 @@ export const RestaurantMenuSettings: React.FC<Props> = ({ userRole }) => {
                         body: JSON.stringify(editingItem)
                       });
                       if (res.ok) {
+                        const saved = await res.json();
+                        const targetId = saved.item?.id || editingItem.id;
+                        if (pendingPhotoDataUrl && targetId) {
+                          await fetch(`/api/v1/settings/menu/items/${targetId}/photo`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ dataUrl: pendingPhotoDataUrl })
+                          });
+                        }
                         showSuccess("Item saved successfully");
                         setActiveModal("none");
                         setEditingItem(null);
+                        setPendingPhotoDataUrl(null);
                         fetchData();
                       } else {
                         const d = await res.json();

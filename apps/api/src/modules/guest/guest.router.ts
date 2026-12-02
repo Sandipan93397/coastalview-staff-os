@@ -1,5 +1,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import { db, GuestPortalSessionRecord, GuestRecord } from "../../db/client.js";
 import { config } from "../../config/env.js";
 import { requireAuth, requirePermission } from "../../middleware/auth.js";
@@ -209,6 +211,21 @@ guestRouter.get("/config", (_req: Request, res: Response) => {
   };
 
   res.json({ config: cfg });
+});
+
+// 1b. Public Dish WebP Photos (cached)
+guestRouter.get("/menu-photos/:fileName", (req: Request, res: Response) => {
+  const safeName = path.basename(String(req.params.fileName || ""));
+  if (!/^[a-zA-Z0-9_-]+\.webp$/.test(safeName)) {
+    return res.status(400).json({ error: "Invalid photo filename." });
+  }
+  const fullPath = path.resolve(process.cwd(), "vault", "menu-photos", safeName);
+  if (!fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: "Photo not found." });
+  }
+  res.setHeader("Content-Type", "image/webp");
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.sendFile(fullPath);
 });
 
 // 2. Room Number + Name (+ optional mobile last 4) check & session creation
