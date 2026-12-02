@@ -491,10 +491,28 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     { key: "invoice_duplicate_label", value: JSON.stringify("DUPLICATE FOR RECIPIENT"), category: "invoice_print" },
     { key: "invoice_footer_text", value: JSON.stringify("CHECK OUT TIME 9:30 A.M."), category: "invoice_print" },
 
-    // e) Restaurant Settings
+    // e) Restaurant & Waiter Settings
     { key: "restaurant_service_charge_enabled", value: JSON.stringify(false), category: "restaurant" },
     { key: "restaurant_service_charge_percent", value: JSON.stringify(0), category: "restaurant" },
     { key: "restaurant_tips_handling", value: JSON.stringify("separate_cash_pool"), category: "restaurant" },
+    { key: "waiter_can_take_payments", value: JSON.stringify(false), category: "restaurant" },
+    { key: "waiter_pickup_amber_seconds", value: JSON.stringify(180), category: "restaurant" },
+    { key: "waiter_pickup_red_seconds", value: JSON.stringify(360), category: "restaurant" },
+    { key: "waiter_table_idle_minutes", value: JSON.stringify(20), category: "restaurant" },
+    { key: "waiter_edit_approval_paise", value: JSON.stringify(50000), category: "restaurant" },
+    { key: "waiter_void_approval_paise", value: JSON.stringify(30000), category: "restaurant" },
+    { key: "waiter_team_pickup_target_seconds", value: JSON.stringify(180), category: "restaurant" },
+    { key: "waiter_team_delivery_target_seconds", value: JSON.stringify(300), category: "restaurant" },
+    { key: "waiter_delivery_checklist", value: JSON.stringify(["Cutlery", "Napkins", "Sauces", "Drinks", "Room bill slip"]), category: "restaurant" },
+    { key: "waiter_quick_notes", value: JSON.stringify(["Less spicy", "No onion", "No garlic", "Extra spicy", "Pack separately"]), category: "restaurant" },
+    { key: "waiter_quick_messages", value: JSON.stringify([
+      { key: "rush", target: "cook", text: "Rush please — guest waiting" },
+      { key: "allergy", target: "cook", text: "Guest allergy — please check ticket" },
+      { key: "hold_main", target: "cook", text: "Hold the main course until starter is served" },
+      { key: "remake", target: "cook", text: "Remake please — guest reported issue" },
+      { key: "clear_table", target: "housekeeping", text: "Please clear & sanitize table" },
+      { key: "extra_water", target: "housekeeping", text: "Guest needs water / napkins" }
+    ]), category: "restaurant" },
 
     // g) Payments & Bank
     { key: "payment_enabled_modes", value: JSON.stringify(["cash", "upi", "card", "multi"]), category: "payments" },

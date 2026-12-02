@@ -1172,6 +1172,16 @@ export interface DatabaseState {
   expenseCategories?: ExpenseCategoryRecord[];
   expenseVendors?: ExpenseVendorRecord[];
   expenses?: ExpenseRecord[];
+  tableAssignments?: any[];
+  tableReservations?: any[];
+  orderEdits?: any[];
+  orderIssues?: any[];
+  quickMessages?: any[];
+  shiftHandoverNotes?: any[];
+  tips?: any[];
+  waiterFavouriteItems?: any[];
+  orderDraftKeys?: any[];
+  waiterCashCollections?: any[];
 }
 
 export interface ExpenseCategoryRecord {
@@ -1339,7 +1349,17 @@ export class MemoryDbClient {
     jobOffers: [],
     jobAssignments: [],
     alarmDeliveries: [],
-    staffPushDevices: []
+    staffPushDevices: [],
+    tableAssignments: [],
+    tableReservations: [],
+    orderEdits: [],
+    orderIssues: [],
+    quickMessages: [],
+    shiftHandoverNotes: [],
+    tips: [],
+    waiterFavouriteItems: [],
+    orderDraftKeys: [],
+    waiterCashCollections: []
   };
 
   public filePath: string | null = null;
@@ -3469,7 +3489,17 @@ export class MemoryDbClient {
       jobOffers: [],
       jobAssignments: [],
       alarmDeliveries: [],
-      staffPushDevices: []
+      staffPushDevices: [],
+      tableAssignments: [],
+      tableReservations: [],
+      orderEdits: [],
+      orderIssues: [],
+      quickMessages: [],
+      shiftHandoverNotes: [],
+      tips: [],
+      waiterFavouriteItems: [],
+      orderDraftKeys: [],
+      waiterCashCollections: []
     };
     this.orderSequence = 0;
     this.invoiceSequence = 0;

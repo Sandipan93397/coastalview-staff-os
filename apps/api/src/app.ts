@@ -21,6 +21,7 @@ import { websiteRouter } from "./modules/integrations/website.router.js";
 import { reportsRouter } from "./modules/reports/reports.router.js";
 import { onlineBookingsRouter } from "./modules/online-bookings/online-bookings.router.js";
 import { tablesRouter } from "./modules/tables/tables.router.js";
+import { waiterRouter } from "./modules/waiter/waiter.router.js";
 import { kitchenRouter } from "./modules/kitchen/kitchen.router.js";
 import { kitchenDiagnosticsRouter } from "./modules/kitchen/kitchen.diagnostics.js";
 import { verifyLabRouter } from "./modules/dev/verify-lab.router.js";
@@ -282,6 +283,7 @@ app.use("/api/v1/integrations/website", websiteRouter);
 app.use("/api/v1/reports", reportsRouter);
 app.use("/api/v1/online-bookings", onlineBookingsRouter);
 app.use("/api/v1/tables", tablesRouter);
+app.use("/api/v1/waiter", waiterRouter);
 app.use("/api/v1/kitchen", kitchenRouter);
 app.use("/api/v1/dev", kitchenDiagnosticsRouter);
 if (config.NODE_ENV !== "production" && process.env.ENABLE_DEV_VERIFY_LAB !== "false") {
