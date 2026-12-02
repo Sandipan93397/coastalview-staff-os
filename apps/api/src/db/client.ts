@@ -1182,6 +1182,8 @@ export interface DatabaseState {
   waiterFavouriteItems?: any[];
   orderDraftKeys?: any[];
   waiterCashCollections?: any[];
+  lostAndFoundItems?: any[];
+  linenRequests?: any[];
 }
 
 export interface ExpenseCategoryRecord {
@@ -1359,7 +1361,9 @@ export class MemoryDbClient {
     tips: [],
     waiterFavouriteItems: [],
     orderDraftKeys: [],
-    waiterCashCollections: []
+    waiterCashCollections: [],
+    lostAndFoundItems: [],
+    linenRequests: []
   };
 
   public filePath: string | null = null;
@@ -3499,7 +3503,9 @@ export class MemoryDbClient {
       tips: [],
       waiterFavouriteItems: [],
       orderDraftKeys: [],
-      waiterCashCollections: []
+      waiterCashCollections: [],
+      lostAndFoundItems: [],
+      linenRequests: []
     };
     this.orderSequence = 0;
     this.invoiceSequence = 0;

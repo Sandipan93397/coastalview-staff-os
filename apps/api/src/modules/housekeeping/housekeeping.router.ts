@@ -406,3 +406,173 @@ housekeepingRouter.post("/tasks/:id/inspect", requireAuth, requireRole(["manager
 
   res.json({ success: true, task: result.task });
 });
+
+// 9. GET /api/v1/housekeeping/floor-map — Privacy-safe visual floorplan & room status diagram data (NO guest names)
+housekeepingRouter.get("/floor-map", requireAuth, requireRole(["housekeeping", "manager", "owner", "reception"]), (_req: Request, res: Response) => {
+  const rooms = db.getRooms();
+  const tasks = db.getHousekeepingTasks();
+  const roomTypes = db.getRoomTypes();
+  const typeMap = new Map(roomTypes.map(rt => [rt.id, rt.name]));
+
+  const nodes = rooms.map((r: any) => {
+    const roomTasks = tasks
+      .filter((t: any) => t.room_number === r.room_number)
+      .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+    const activeTask = roomTasks.find((t: any) => ["to_do", "pending", "accepted", "in_progress"].includes(t.status)) || null;
+    const latestDone = !activeTask ? roomTasks.find((t: any) => ["done", "completed"].includes(t.status)) || null : null;
+
+    let diagramStage: "clean" | "occupied" | "dirty" | "in_progress" | "inspection" | "maintenance" | "dnd" = "clean";
+    if (r.dnd_active) diagramStage = "dnd";
+    else if (r.status === "maintenance" || r.status === "blocked") diagramStage = "maintenance";
+    else if (activeTask && ["accepted", "in_progress"].includes(activeTask.status)) diagramStage = "in_progress";
+    else if (r.status === "dirty" || activeTask?.status === "to_do" || activeTask?.status === "pending") diagramStage = "dirty";
+    else if (latestDone && latestDone.inspection_status !== "approved" && r.status === "available") diagramStage = "inspection";
+    else if (r.status === "occupied") diagramStage = "occupied";
+
+    return {
+      id: r.id,
+      roomNumber: r.room_number,
+      floor: r.floor,
+      roomTypeName: typeMap.get(r.room_type_id) || "Standard",
+      roomStatus: r.status,
+      dndActive: Boolean(r.dnd_active),
+      diagramStage,
+      activeTask: activeTask
+        ? {
+            id: activeTask.id,
+            type: activeTask.type,
+            priority: activeTask.priority,
+            status: activeTask.status,
+            acceptedByName: activeTask.accepted_by_name || null,
+            startedAt: activeTask.started_at || null,
+            checklist: activeTask.checklist || {}
+          }
+        : null
+    };
+  });
+
+  res.json({ rooms: nodes });
+});
+
+// 10. POST /api/v1/housekeeping/dnd — Toggle Do Not Disturb / Skip Cleaning on a room
+housekeepingRouter.post("/dnd", requireAuth, requireRole(["housekeeping", "manager", "owner", "reception"]), (req: Request, res: Response) => {
+  const { roomNumber, dndActive } = req.body || {};
+  const room = db.findRoomByNumber(String(roomNumber || "")) as any;
+  if (!room) return res.status(404).json({ error: "Room not found." });
+
+  room.dnd_active = dndActive !== undefined ? Boolean(dndActive) : !room.dnd_active;
+  db.save();
+
+  logAudit({
+    userId: req.user?.id,
+    action: "housekeeping:dnd_toggled",
+    entityType: "room",
+    entityId: room.room_number,
+    afterState: { dndActive: room.dnd_active },
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, roomNumber: room.room_number, dndActive: room.dnd_active });
+});
+
+// 11. GET / POST /api/v1/housekeeping/lost-found — Lost & Found Log
+housekeepingRouter.get("/lost-found", requireAuth, requireRole(["housekeeping", "manager", "owner", "reception"]), (_req: Request, res: Response) => {
+  const items = [...(db.data.lostAndFoundItems || [])].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+  res.json({ items });
+});
+
+housekeepingRouter.post("/lost-found", requireAuth, requireRole(["housekeeping", "manager", "owner", "reception"]), (req: Request, res: Response) => {
+  const { roomNumber, itemDescription, locationFound, notes } = req.body || {};
+  if (!String(roomNumber || "").trim() || !String(itemDescription || "").trim()) {
+    return res.status(400).json({ error: "Room number and item description are required." });
+  }
+  if (!db.data.lostAndFoundItems) db.data.lostAndFoundItems = [];
+  const rec = {
+    id: "lf_" + Date.now(),
+    room_number: String(roomNumber).trim(),
+    item_description: String(itemDescription).trim(),
+    location_found: String(locationFound || "Room").trim(),
+    notes: String(notes || "").trim(),
+    reported_by: req.user!.id,
+    reported_by_name: req.user!.fullName,
+    status: "logged",
+    created_at: new Date().toISOString()
+  };
+  db.data.lostAndFoundItems.push(rec);
+  db.save();
+
+  const alarm = db.createAlarm({
+    title: `Lost & Found · Room ${rec.room_number}`,
+    description: `${rec.reported_by_name} found "${rec.item_description}" (${rec.location_found}).`,
+    category: "housekeeping",
+    urgency: "low",
+    targetRoles: ["reception", "manager"],
+    roomNumber: rec.room_number
+  });
+  broadcastAlarmEvent({
+    type: "alarm_created",
+    alarm: {
+      id: alarm.id,
+      title: alarm.title,
+      description: alarm.description,
+      category: alarm.category,
+      urgency: alarm.urgency,
+      targetRoles: alarm.target_roles,
+      roomNumber: rec.room_number,
+      status: alarm.status,
+      escalationLevel: alarm.escalation_level,
+      createdAt: alarm.created_at
+    },
+    message: alarm.title
+  });
+
+  res.status(201).json({ success: true, item: rec });
+});
+
+// 12. POST /api/v1/housekeeping/linen-request — Quick Linen / Supply Restock Request
+housekeepingRouter.post("/linen-request", requireAuth, requireRole(["housekeeping", "manager", "owner"]), (req: Request, res: Response) => {
+  const { floor = 1, items = [], note = "" } = req.body || {};
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: "Select at least one linen or supply item." });
+  }
+  if (!db.data.linenRequests) db.data.linenRequests = [];
+  const rec = {
+    id: "lin_" + Date.now(),
+    floor: Number(floor) || 1,
+    items: items.map(String),
+    note: String(note || "").trim(),
+    requested_by: req.user!.id,
+    requested_by_name: req.user!.fullName,
+    status: "requested",
+    created_at: new Date().toISOString()
+  };
+  db.data.linenRequests.push(rec);
+  db.save();
+
+  const alarm = db.createAlarm({
+    title: `Supply Restock · Floor ${rec.floor}`,
+    description: `${rec.requested_by_name} needs: ${rec.items.join(", ")}${rec.note ? ` (${rec.note})` : ""}`,
+    category: "housekeeping",
+    urgency: "low",
+    targetRoles: ["manager", "owner"]
+  });
+  broadcastAlarmEvent({
+    type: "alarm_created",
+    alarm: {
+      id: alarm.id,
+      title: alarm.title,
+      description: alarm.description,
+      category: alarm.category,
+      urgency: alarm.urgency,
+      targetRoles: alarm.target_roles,
+      status: alarm.status,
+      escalationLevel: alarm.escalation_level,
+      createdAt: alarm.created_at
+    },
+    message: alarm.title
+  });
+
+  res.status(201).json({ success: true, request: rec });
+});
