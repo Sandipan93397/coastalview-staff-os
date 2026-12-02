@@ -7536,13 +7536,17 @@ export class MemoryDbClient {
     }
 
     const isRoomBill = order.payment_choice === "room_bill" || order.payment_status === "charged_to_room";
-    if (isRoomBill && (order.verification_status === "mismatch" || order.high_value_flag)) {
-      if (!order.call_confirmed_by) {
-        return {
-          success: false,
-          error: "NAME MISMATCH: A phone confirmation is required before this order can be placed on the room bill. Please call the room and record 'Confirmed by phone'."
-        };
-      }
+    if (isRoomBill && order.verification_status === "mismatch" && !order.call_confirmed_by) {
+      return {
+        success: false,
+        error: "NAME MISMATCH: A phone confirmation is required before this order can be placed on the room bill. Please call the room and record 'Confirmed by phone'."
+      };
+    }
+    if (isRoomBill && order.high_value_flag && !order.call_confirmed_by) {
+      return {
+        success: false,
+        error: "High-value order: A phone confirmation is required before this order can be placed on the room bill. Please call the room and record 'Confirmed by phone'."
+      };
     }
 
     const now = new Date().toISOString();
@@ -7909,14 +7913,95 @@ export class MemoryDbClient {
     this.save();
   }
 
-  recordVerificationAttempt(attempt: any): void { }
-  getRecentVerificationAttempts(minutes: number = 15): any[] { return []; }
-  isRoomUnverifiedPaused(roomNumber: string): boolean { return false; }
-  getLastRoomUnlockTime(roomNumber: string): string | null { return null; }
-  pauseRoomUnverified(roomNumber: string, reason?: string): void { }
-  unlockRoomUnverified(roomNumber: string, reason?: string): boolean { return true; }
-  getActivePausedRooms(): any[] { return []; }
-  purgeExpiredUnverifiedRequests(): void { }
+  recordVerificationAttempt(attempt: { room_number: string; session_id?: string; device_hash: string; result: string }): void {
+    if (!this.data.verificationAttempts) this.data.verificationAttempts = [];
+    this.data.verificationAttempts.push({
+      id: "va_" + crypto.randomUUID(),
+      room_number: attempt.room_number,
+      session_id: attempt.session_id || null,
+      device_hash: attempt.device_hash,
+      result: attempt.result,
+      attempted_at: new Date().toISOString()
+    });
+    this.save();
+  }
+
+  getRecentVerificationAttempts(minutes: number = 15): any[] {
+    const cutoffMs = Date.now() - minutes * 60 * 1000;
+    return (this.data.verificationAttempts || []).filter(
+      (a: any) => new Date(a.attempted_at).getTime() >= cutoffMs
+    );
+  }
+
+  isRoomUnverifiedPaused(roomNumber: string): any | undefined {
+    return (this.data.roomUnverifiedLocks || []).find(
+      (l: any) => l.room_number === roomNumber && l.is_paused
+    );
+  }
+
+  getLastRoomUnlockTime(roomNumber: string): string | null {
+    const lock = (this.data.roomUnverifiedLocks || []).find((l: any) => l.room_number === roomNumber);
+    return lock?.unlocked_at || null;
+  }
+
+  pauseRoomUnverified(roomNumber: string, reason?: string): void {
+    if (!this.data.roomUnverifiedLocks) this.data.roomUnverifiedLocks = [];
+    const existing = this.data.roomUnverifiedLocks.find((l: any) => l.room_number === roomNumber);
+    const now = new Date().toISOString();
+    if (existing) {
+      existing.is_paused = true;
+      existing.paused_at = now;
+      existing.reason = reason || existing.reason;
+    } else {
+      this.data.roomUnverifiedLocks.push({
+        id: "rul_" + crypto.randomUUID(),
+        room_number: roomNumber,
+        is_paused: true,
+        paused_at: now,
+        unlocked_at: null,
+        reason: reason || "Paused after failed verification attempts"
+      });
+    }
+    this.save();
+  }
+
+  unlockRoomUnverified(roomNumber: string, _reason?: string): boolean {
+    if (!this.data.roomUnverifiedLocks) return false;
+    const existing = this.data.roomUnverifiedLocks.find((l: any) => l.room_number === roomNumber);
+    const now = new Date().toISOString();
+    if (existing) {
+      existing.is_paused = false;
+      existing.unlocked_at = now;
+    } else {
+      this.data.roomUnverifiedLocks.push({
+        id: "rul_" + crypto.randomUUID(),
+        room_number: roomNumber,
+        is_paused: false,
+        paused_at: null,
+        unlocked_at: now,
+        reason: "Unlocked by staff"
+      });
+    }
+    this.save();
+    return true;
+  }
+
+  getActivePausedRooms(): any[] {
+    return (this.data.roomUnverifiedLocks || []).filter((l: any) => l.is_paused);
+  }
+
+  purgeExpiredUnverifiedRequests(): void {
+    const nowMs = Date.now();
+    const expiredIds = new Set(
+      (this.data.orders || [])
+        .filter((o: any) => o.is_unoccupied_room_request && o.expires_at && new Date(o.expires_at).getTime() <= nowMs)
+        .map((o: any) => o.id)
+    );
+    if (expiredIds.size === 0) return;
+    this.data.orders = (this.data.orders || []).filter((o: any) => !expiredIds.has(o.id));
+    this.data.orderItems = (this.data.orderItems || []).filter((oi: any) => !expiredIds.has(oi.order_id));
+    this.save();
+  }
   deleteUnverifiedRequest(id: string): boolean {
     const idx = (this.data.orders || []).findIndex(o => o.id === id);
     if (idx === -1) return false;
@@ -8073,14 +8158,23 @@ export class MemoryDbClient {
         if (menuItem.is_sold_out) {
           throw new Error(`Item "${menuItem.name}" is currently sold out.`);
         }
-        const totalItemPaise = menuItem.price_paise * qty;
+        let unitPrice = menuItem.price_paise;
+        let itemName = menuItem.name;
+        if ((itemInput as any).variantId) {
+          const variant = this.findMenuVariantById((itemInput as any).variantId);
+          if (variant && variant.item_id === menuItem.id) {
+            unitPrice = variant.price_paise;
+            itemName = `${menuItem.name} (${variant.name})`;
+          }
+        }
+        const totalItemPaise = unitPrice * qty;
         subtotalPaise += totalItemPaise;
         orderItemsToInsert.push({
           id: "oi_" + crypto.randomUUID(),
           order_id: orderId,
           menu_item_id: menuItem.id,
-          item_name: menuItem.name,
-          unit_price_paise: menuItem.price_paise,
+          item_name: itemName,
+          unit_price_paise: unitPrice,
           tax_percent: menuItem.tax_percent,
           quantity: qty,
           total_paise: totalItemPaise,

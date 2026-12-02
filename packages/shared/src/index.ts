@@ -421,6 +421,8 @@ export interface MenuItemDTO {
   modifiers: MenuItemModifierDTO[];
   finalPricePaise?: number;
   appliedGstPercent?: number;
+  isPopular?: boolean;
+  isChefsPick?: boolean;
 }
 
 export interface MenuPriceHistoryDTO {
@@ -910,6 +912,12 @@ export interface GuestPortalConfigDTO {
   portalEnabled?: boolean;
   onlinePaymentsEnabled?: boolean;
   orderingHours?: { start: string; end: string };
+  hotelName?: string;
+  hotelAddress?: string;
+  logoUrl?: string | null;
+  tagline?: string;
+  gstPricingMode?: "inclusive" | "exclusive";
+  hookahNoticeEnabled?: boolean;
 }
 
 export interface GuestSessionCreatePayload {

@@ -27,6 +27,28 @@ export const guestRouter = Router();
 export const NEUTRAL_MISMATCH_MESSAGE =
   "We couldn’t confirm these details. You can still send your order and our team will call your room to confirm, or call reception.";
 
+function getReceptionPhoneFromSettings(): string {
+  return String(
+    db.getSettingValue<string>(
+      "reception_phone",
+      db.getSettingValue<string>("contact_phone", "+91 78120 27551")
+    )
+  );
+}
+
+export function getNeutralMismatchMessage(): string {
+  const phone = getReceptionPhoneFromSettings();
+  return `We couldn’t confirm these details. You can still send your order and our team will call your room to confirm, or call reception ${phone}.`;
+}
+
+function getNameMatchSettings() {
+  return {
+    similarityThreshold: Number(db.getSettingValue<number>("guest_portal_name_similarity_threshold", 0.65)),
+    maxEditDistanceShort: Number(db.getSettingValue<number>("guest_portal_max_edit_distance_short", 1)),
+    maxEditDistanceLong: Number(db.getSettingValue<number>("guest_portal_max_edit_distance_long", 2))
+  };
+}
+
 const MIN_VERIFY_DURATION_MS = 60;
 const DUMMY_GUEST: GuestRecord = {
   id: "gst_dummy",
@@ -156,6 +178,17 @@ guestRouter.get("/config", (_req: Request, res: Response) => {
   const highValueThresholdPaise = db.getSettingValue<number>("guest_portal_high_value_paise", 300000);
   const maxItemsPerOrder = db.getSettingValue<number>("guest_portal_max_items_per_order", 20);
   const maxOrderValuePaise = db.getSettingValue<number>("guest_portal_max_order_value_paise", 1500000);
+  const portalEnabled = db.getSettingValue<boolean>("guest_portal_enabled", true);
+  const onlinePaymentsEnabled = db.getSettingValue<boolean>("ONLINE_PAYMENTS_ENABLED", false);
+  const orderingStart = db.getSettingValue<string>("guest_portal_ordering_start", "07:00");
+  const orderingEnd = db.getSettingValue<string>("guest_portal_ordering_end", "23:00");
+  const hotelName = db.getSettingValue<string>("hotel_name", "Hotel Coastal View");
+  const hotelAddress = db.getSettingValue<string>("hotel_address", "Mandarmani Beach Road, Purba Medinipur, West Bengal");
+  const logoUrl = db.getSettingValue<string>("logo_url", "/logo.png");
+  const tagline = db.getSettingValue<string>("guest_portal_tagline", "In-room dining and guest services");
+  const gstPricingMode = db.getSettingValue<"inclusive" | "exclusive">("gst_pricing_mode", "exclusive");
+  const notices = db.getMenuNotices();
+  const hookahNoticeEnabled = notices.some(n => n.enabled && /hookah/i.test(`${n.id} ${n.title} ${n.body}`));
 
   const cfg: GuestPortalConfigDTO = {
     requireMobileLast4: Boolean(requireMobileLast4),
@@ -163,7 +196,16 @@ guestRouter.get("/config", (_req: Request, res: Response) => {
     turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null,
     highValueThresholdPaise: Number(highValueThresholdPaise),
     maxItemsPerOrder: Number(maxItemsPerOrder),
-    maxOrderValuePaise: Number(maxOrderValuePaise)
+    maxOrderValuePaise: Number(maxOrderValuePaise),
+    portalEnabled: Boolean(portalEnabled),
+    onlinePaymentsEnabled: Boolean(onlinePaymentsEnabled),
+    orderingHours: { start: String(orderingStart), end: String(orderingEnd) },
+    hotelName: String(hotelName),
+    hotelAddress: String(hotelAddress),
+    logoUrl: logoUrl ? String(logoUrl) : null,
+    tagline: String(tagline),
+    gstPricingMode: gstPricingMode === "inclusive" ? "inclusive" : "exclusive",
+    hookahNoticeEnabled
   };
 
   res.json({ config: cfg });
@@ -223,17 +265,25 @@ guestRouter.post("/session", async (req: Request, res: Response) => {
   const requireMobileLast4 = db.getSettingValue<boolean>("guest_portal_require_mobile_last4", false);
   const room = db.findRoomByNumber(normalizedRoom);
   const isOccupied = Boolean(room && room.status === "occupied");
-  const activeStay = isOccupied ? db.findActiveStayByRoomNumber(normalizedRoom) : undefined;
+  const activeStay =
+    isOccupied && room
+      ? db.findActiveStayByRoomId(room.id) || db.findActiveStayByRoomNumber(room.room_number)
+      : undefined;
   const stayGuests = activeStay ? db.getStayGuestsOrdered(activeStay.id) : { leadGuest: null, allGuests: [] };
 
   // Always execute matcher work to prevent timing differences
   const guestsToCheck = stayGuests.allGuests.length > 0 ? stayGuests.allGuests : [DUMMY_GUEST];
-  const nameMatch = matchStayGuests(enteredName, guestsToCheck);
+  const nameMatch = matchStayGuests(enteredName, guestsToCheck, getNameMatchSettings());
 
   let mobileCheckPassed: boolean | null = null;
   if (requireMobileLast4) {
-    const leadMobile = stayGuests.leadGuest?.mobile || "";
-    mobileCheckPassed = Boolean(activeStay && checkMobileLast4(payload.mobileLast4, leadMobile));
+    const candidateMobiles = [
+      stayGuests.leadGuest?.mobile,
+      ...(stayGuests.allGuests || []).map((g: any) => g.mobile)
+    ].filter(Boolean);
+    mobileCheckPassed = Boolean(
+      activeStay && candidateMobiles.some(mob => checkMobileLast4(payload.mobileLast4, mob))
+    );
   }
 
   const isVerified = Boolean(
@@ -327,7 +377,7 @@ guestRouter.post("/session", async (req: Request, res: Response) => {
     roomNumberEntered: session.room_number_entered,
     enteredName: session.entered_name,
     verificationStatus: isVerified ? "verified" : "not_verified",
-    message: isVerified ? null : NEUTRAL_MISMATCH_MESSAGE,
+    message: isVerified ? null : getNeutralMismatchMessage(),
     turnstileRequired: false
   };
 
@@ -380,7 +430,7 @@ guestRouter.get("/room-items", (_req: Request, res: Response) => {
 
 // 5. F&B Menu Catalog
 guestRouter.get("/menu", (_req: Request, res: Response) => {
-  const items = db.getMenuItems(false, false).filter(i => !i.is_sold_out && i.show_in_portal !== false);
+  const items = db.getMenuItems(false, false).filter(i => i.show_in_portal !== false);
   const categories = db.getMenuCategories(false);
   const catMap = new Map(categories.map(c => [c.id, c]));
 
@@ -418,11 +468,18 @@ guestRouter.get("/menu", (_req: Request, res: Response) => {
       isVeg: m.diet === "V" || m.is_veg,
       pricePaise: m.price_paise,
       taxPercent: taxRate,
-      isSoldOut: false,
+      isSoldOut: Boolean(m.is_sold_out),
       prepTimeMinutes: m.prep_time_minutes ?? 10,
       note: m.note,
+      description: (m as any).description || m.note || undefined,
+      photoUrl: (m as any).photo_url || undefined,
+      spiceLevel: (m as any).spice_level ?? undefined,
+      allergens: (m as any).allergens ?? [],
+      isPopular: Boolean((m as any).is_popular),
+      isChefsPick: Boolean((m as any).is_chefs_pick),
       variants,
       options,
+      modifiers: (m as any).modifiers || [],
       finalPricePaise: Math.round(m.price_paise * (1 + taxRate / 100))
     };
   });
@@ -453,6 +510,7 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
   const orderType: "food" | "room_items" = type === "room_items" ? "room_items" : "food";
 
   // If no session from cookie/header, verify via popup fields
+  let createdFallbackToken: string | undefined;
   if (!session) {
     const enteredRoom = normalizeRoomNumber(roomNumber || "");
     const enteredGuestName = String(guestName || "").trim();
@@ -487,19 +545,27 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
       });
     }
 
-    // Room and stay verification
+    // Room and stay verification (canonical room.id lookup + all stay guests + Settings thresholds)
     const requireMobileLast4 = db.getSettingValue<boolean>("guest_portal_require_mobile_last4", false);
     const room = db.findRoomByNumber(enteredRoom);
     const isOccupied = Boolean(room && room.status === "occupied");
-    const activeStay = isOccupied ? db.findActiveStayByRoomNumber(enteredRoom) : undefined;
+    const activeStay =
+      isOccupied && room
+        ? db.findActiveStayByRoomId(room.id) || db.findActiveStayByRoomNumber(room.room_number)
+        : undefined;
     const stayGuests = activeStay ? db.getStayGuestsOrdered(activeStay.id) : { leadGuest: null, allGuests: [] };
     const guestsToCheck = stayGuests.allGuests.length > 0 ? stayGuests.allGuests : [DUMMY_GUEST];
-    const nameMatch = matchStayGuests(enteredGuestName, guestsToCheck);
+    const nameMatch = matchStayGuests(enteredGuestName, guestsToCheck, getNameMatchSettings());
 
     let mobileCheckPassed: boolean | null = null;
     if (requireMobileLast4) {
-      const leadMobile = stayGuests.leadGuest?.mobile || "";
-      mobileCheckPassed = Boolean(activeStay && checkMobileLast4(mobileLast4, leadMobile));
+      const candidateMobiles = [
+        stayGuests.leadGuest?.mobile,
+        ...(stayGuests.allGuests || []).map((g: any) => g.mobile)
+      ].filter(Boolean);
+      mobileCheckPassed = Boolean(
+        activeStay && candidateMobiles.some(mob => checkMobileLast4(mobileLast4, mob))
+      );
     }
 
     const isVerified = Boolean(
@@ -509,6 +575,7 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
     );
 
     const rawToken = crypto.randomBytes(32).toString("hex");
+    createdFallbackToken = rawToken;
     session = db.createGuestPortalSession({
       session_token_hash: hashToken(rawToken),
       room_number_entered: enteredRoom,
@@ -527,6 +594,26 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
       result: session?.verification_status
     });
 
+    const windowMinutes = db.getSettingValue<number>("guest_portal_failed_attempts_window_minutes", 15);
+    const maxFailed = db.getSettingValue<number>("guest_portal_max_failed_attempts_per_room", 5);
+    if (!isVerified) {
+      const lastUnlockMs = Number(db.getLastRoomUnlockTime(enteredRoom)) || 0;
+      const roomFailedCount = db
+        .getRecentVerificationAttempts(windowMinutes)
+        .filter(
+          a =>
+            a.room_number === enteredRoom &&
+            a.result === "mismatch" &&
+            new Date(a.attempted_at).getTime() > lastUnlockMs
+        ).length;
+      if (roomFailedCount >= maxFailed && !db.isRoomUnverifiedPaused(enteredRoom)) {
+        db.pauseRoomUnverified(
+          enteredRoom,
+          `Paused unverified sessions after ${roomFailedCount} failed verification attempts in ${windowMinutes} minutes`
+        );
+      }
+    }
+
     res.cookie("coastal_guest_session", rawToken, {
       httpOnly: true,
       secure: req.secure || config.NODE_ENV === "production",
@@ -536,6 +623,11 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
     });
 
     (req as any).guestSession = session;
+
+    const remaining = Math.max(0, MIN_VERIFY_DURATION_MS - (Date.now() - startMs));
+    if (remaining > 0) {
+      await new Promise(resolve => setTimeout(resolve, remaining));
+    }
   }
 
   // Honeypot silent drop
@@ -797,8 +889,13 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
       }, db);
     }
 
+    const isVerifiedSession = session.verification_status === "verified";
     return res.status(201).json({
       success: true,
+      verificationStatus: isVerifiedSession ? "verified" : "not_verified",
+      verificationMessage: isVerifiedSession ? "Details confirmed" : getNeutralMismatchMessage(),
+      sessionFallbackToken: createdFallbackToken,
+      roomNumber: session.room_number_entered,
       order: mapOrderToGuestDTO(order)
     });
   } catch (err: any) {

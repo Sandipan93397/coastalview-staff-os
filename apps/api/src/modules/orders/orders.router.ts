@@ -549,7 +549,9 @@ function mapOrderToStaffDTO(o: any): OrderDTO {
     : (o.room_number ? db.findActiveStayByRoomNumber(o.room_number) : undefined);
   if (stay) {
     const stayGuestsRes: any = db.getStayGuestsOrdered(stay.id);
-    const leadGuest = Array.isArray(stayGuestsRes) ? stayGuestsRes[0]?.guest : stayGuestsRes?.leadGuest;
+    const leadGuest =
+      stayGuestsRes?.leadGuest ??
+      (Array.isArray(stayGuestsRes) ? stayGuestsRes[0]?.guest || stayGuestsRes[0] : undefined);
     if (leadGuest) {
       realLeadGuestName = leadGuest.full_name;
       inHouseMobile = leadGuest.mobile;

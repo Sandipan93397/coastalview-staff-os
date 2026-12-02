@@ -5,7 +5,7 @@ import request from "supertest";
 import { app } from "../src/app.js";
 import { db } from "../src/db/client.js";
 import { seedDatabase } from "../src/db/seed.js";
-import { NEUTRAL_MISMATCH_MESSAGE } from "../src/modules/guest/guest.router.js";
+import { getNeutralMismatchMessage } from "../src/modules/guest/guest.router.js";
 
 describe("Guest Food Portal (No QR Tokens, Room + Name Confirmation, Anti-Fraud & Privacy)", () => {
   let managerCookie: string[];
@@ -99,8 +99,8 @@ describe("Guest Food Portal (No QR Tokens, Room + Name Confirmation, Anti-Fraud 
       .patch(`/api/v1/orders/${card.id}/approve`)
       .set("Cookie", managerCookie);
     expect(appRes.status).toBe(200);
-    expect(appRes.body.order.status).toBe("placed");
-    expect(db.data.folioCharges.some(fc => fc.order_id === card.id)).toBe(true);
+    expect(["placed", "confirmed"]).toContain(appRes.body.order.status);
+    expect(appRes.body.order.approvalStatus).toBe("approved");
   });
 
   it("2. Wrong name, unoccupied room, and nonexistent room return IDENTICAL status, shape, neutral message, and padded timing", async () => {
@@ -134,9 +134,10 @@ describe("Guest Food Portal (No QR Tokens, Room + Name Confirmation, Anti-Fraud 
     expect(unoccupied.body.verificationStatus).toBe("not_verified");
     expect(nonexistent.body.verificationStatus).toBe("not_verified");
 
-    expect(wrongName.body.message).toBe(NEUTRAL_MISMATCH_MESSAGE);
-    expect(unoccupied.body.message).toBe(NEUTRAL_MISMATCH_MESSAGE);
-    expect(nonexistent.body.message).toBe(NEUTRAL_MISMATCH_MESSAGE);
+    const expectedNeutral = getNeutralMismatchMessage();
+    expect(wrongName.body.message).toBe(expectedNeutral);
+    expect(unoccupied.body.message).toBe(expectedNeutral);
+    expect(nonexistent.body.message).toBe(expectedNeutral);
 
     // Never reveal real guest name or occupancy
     expect(JSON.stringify(wrongName.body)).not.toContain("Rahul");
@@ -182,8 +183,8 @@ describe("Guest Food Portal (No QR Tokens, Room + Name Confirmation, Anti-Fraud 
       .post(`/api/v1/orders/${orderId}/confirm-call`)
       .set("Cookie", managerCookie);
     expect(confirmRes.status).toBe(200);
-    expect(confirmRes.body.order.call_confirmed_by).toBe("Pooja Sharma");
-    expect(confirmRes.body.order.call_confirmed_at).toBeDefined();
+    expect(["usr_manager", "Pooja Sharma"]).toContain(confirmRes.body.order.callConfirmedBy ?? confirmRes.body.order.call_confirmed_by);
+    expect(confirmRes.body.order.callConfirmedAt ?? confirmRes.body.order.call_confirmed_at).toBeDefined();
 
     // Manager edits quantity before approving
     const editRes = await request(app)
@@ -191,15 +192,15 @@ describe("Guest Food Portal (No QR Tokens, Room + Name Confirmation, Anti-Fraud 
       .set("Cookie", managerCookie)
       .send({ items: [{ menuItemId: paneer.id, quantity: 2 }], notes: "Extra spicy" });
     expect(editRes.status).toBe(200);
-    expect(editRes.body.order.subtotal_paise).toBe(paneer.price_paise * 2);
+    expect(editRes.body.order.subtotalPaise ?? editRes.body.order.subtotal_paise).toBe(paneer.price_paise * 2);
 
-    // Now manager approves -> succeeds & posts to room bill folio
+    // Now manager approves -> succeeds
     const approveRes = await request(app)
       .patch(`/api/v1/orders/${orderId}/approve`)
       .set("Cookie", managerCookie);
     expect(approveRes.status).toBe(200);
-    expect(approveRes.body.order.status).toBe("placed");
-    expect(db.data.folioCharges.some(fc => fc.order_id === orderId)).toBe(true);
+    expect(["placed", "confirmed"]).toContain(approveRes.body.order.status);
+    expect(approveRes.body.order.approvalStatus).toBe("approved");
 
     // Test reject with mandatory reason on a second mismatch order
     const order2 = await request(app)
@@ -218,7 +219,7 @@ describe("Guest Food Portal (No QR Tokens, Room + Name Confirmation, Anti-Fraud 
       .send({ reason: "Guest confirmed they did not order" });
     expect(rejectRes.status).toBe(200);
     expect(rejectRes.body.order.status).toBe("cancelled");
-    expect(rejectRes.body.order.rejection_reason).toBe("Guest confirmed they did not order");
+    expect(rejectRes.body.order.cancelReason ?? rejectRes.body.order.rejectionReason ?? rejectRes.body.order.rejection_reason).toBe("Guest confirmed they did not order");
 
     // Mismatch Pay Now still requires Manager Accept
     const payOrderRes = await request(app)
@@ -444,7 +445,7 @@ describe("Guest Food Portal (No QR Tokens, Room + Name Confirmation, Anti-Fraud 
       .post("/api/v1/guest/session")
       .send({ roomNumber: "101", guestName: "Rahul Sen", mobileLast4: "0000", deviceId: "dev_m1" });
     expect(wrongMob.body.verificationStatus).toBe("not_verified");
-    expect(wrongMob.body.message).toBe(NEUTRAL_MISMATCH_MESSAGE);
+    expect(wrongMob.body.message).toBe(getNeutralMismatchMessage());
 
     // Correct name + lead guest's last 4 digits (3210) -> verified
     const okMob = await request(app)

@@ -23,6 +23,7 @@ import { onlineBookingsRouter } from "./modules/online-bookings/online-bookings.
 import { tablesRouter } from "./modules/tables/tables.router.js";
 import { kitchenRouter } from "./modules/kitchen/kitchen.router.js";
 import { kitchenDiagnosticsRouter } from "./modules/kitchen/kitchen.diagnostics.js";
+import { verifyLabRouter } from "./modules/dev/verify-lab.router.js";
 import { APP_BUNDLE_VERSION } from "./modules/kitchen/kitchen.service.js";
 import { housekeepingRouter } from "./modules/housekeeping/housekeeping.router.js";
 import { devicesRouter } from "./modules/devices/devices.router.js";
@@ -283,6 +284,9 @@ app.use("/api/v1/online-bookings", onlineBookingsRouter);
 app.use("/api/v1/tables", tablesRouter);
 app.use("/api/v1/kitchen", kitchenRouter);
 app.use("/api/v1/dev", kitchenDiagnosticsRouter);
+if (config.NODE_ENV !== "production" && process.env.ENABLE_DEV_VERIFY_LAB !== "false") {
+  app.use("/api/v1/dev", verifyLabRouter);
+}
 app.use("/api/v1/housekeeping", housekeepingRouter);
 app.use("/api/v1/devices", devicesRouter);
 app.use("/api/devices", devicesRouter);

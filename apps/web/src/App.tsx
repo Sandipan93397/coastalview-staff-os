@@ -34,6 +34,7 @@ import ExpensesPage from "./pages/ExpensesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ScanLabPage } from "./pages/ScanLabPage";
 import { KitchenDiagnosticsPage } from "./pages/KitchenDiagnosticsPage";
+import { VerifyLabPage } from "./pages/VerifyLabPage";
 import { AlarmLogPage } from "./pages/AlarmLogPage";
 import { RequestExtensionPage } from "./pages/RequestExtensionPage";
 import { TeamBoardPage } from "./pages/TeamBoardPage";
@@ -347,16 +348,28 @@ export const App: React.FC = () => {
                 }
               />
               {((import.meta as any).env?.DEV || (import.meta as any).env?.VITE_ENABLE_DEV_DIAGNOSTICS === "true") && (
-                <Route
-                  path="/dev/kitchen-diagnostics"
-                  element={
-                    <ProtectedLayout>
-                      <RequireRole allowedRoles={["owner", "manager"]}>
-                        <KitchenDiagnosticsPage />
-                      </RequireRole>
-                    </ProtectedLayout>
-                  }
-                />
+                <>
+                  <Route
+                    path="/dev/kitchen-diagnostics"
+                    element={
+                      <ProtectedLayout>
+                        <RequireRole allowedRoles={["owner", "manager"]}>
+                          <KitchenDiagnosticsPage />
+                        </RequireRole>
+                      </ProtectedLayout>
+                    }
+                  />
+                  <Route
+                    path="/dev/verify-lab"
+                    element={
+                      <ProtectedLayout>
+                        <RequireRole allowedRoles={["owner", "manager"]}>
+                          <VerifyLabPage />
+                        </RequireRole>
+                      </ProtectedLayout>
+                    }
+                  />
+                </>
               )}
 
               <Route path="*" element={<Navigate to="/" replace />} />

@@ -10,6 +10,8 @@ import type { GuestRecord } from "../src/db/client.js";
 describe("Guest Portal Fuzzy Name Matcher", () => {
   it("normalizes room numbers consistently", () => {
     expect(normalizeRoomNumber(" 101 ")).toBe("101");
+    expect(normalizeRoomNumber("Room 101")).toBe("101");
+    expect(normalizeRoomNumber("room no. 101")).toBe("101");
     expect(normalizeRoomNumber("a 202")).toBe("A202");
   });
 
@@ -27,7 +29,24 @@ describe("Guest Portal Fuzzy Name Matcher", () => {
     expect(fuzzyMatchGuestName("R. Sen", "Rahul Sen")).toBe(true);
     expect(fuzzyMatchGuestName("R S", "Rahul Sen")).toBe(true);
     expect(fuzzyMatchGuestName("Raul Sen", "Rahul Sen")).toBe(true);
+    expect(fuzzyMatchGuestName("Rahul Sain", "Rahul Sen")).toBe(true);
     expect(fuzzyMatchGuestName("Rahull Senn", "Rahul Sen")).toBe(true);
+  });
+
+  it("transliterates Hindi (Devanagari) and Bengali script names", () => {
+    expect(fuzzyMatchGuestName("राहुल सेन", "Rahul Sen")).toBe(true);
+    expect(fuzzyMatchGuestName("রাহুল সেন", "Rahul Sen")).toBe(true);
+    expect(fuzzyMatchGuestName("অনন্যা সেন", "Ananya Sen")).toBe(true);
+  });
+
+  it("accepts single first name ONLY when unique within the stay", () => {
+    const g1: GuestRecord = { id: "g1", full_name: "Rahul Sen", mobile: "9876543210", visits_count: 1, created_at: "" };
+    const g2: GuestRecord = { id: "g2", full_name: "Ananya Sen", mobile: "9876543219", visits_count: 1, created_at: "" };
+    const g3: GuestRecord = { id: "g3", full_name: "Rahul Das", mobile: "9876543299", visits_count: 1, created_at: "" };
+
+    expect(matchStayGuests("Rahul", [g1, g2])).toEqual({ matched: true, matchedGuestId: "g1" });
+    expect(matchStayGuests("Rahul", [g1, g3])).toEqual({ matched: false, matchedGuestId: null });
+    expect(matchStayGuests("Sen", [g1, g2])).toEqual({ matched: false, matchedGuestId: null });
   });
 
   it("rejects mismatched names and single-letter ambiguity", () => {

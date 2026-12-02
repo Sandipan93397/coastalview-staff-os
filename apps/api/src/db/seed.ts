@@ -525,6 +525,10 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     { key: "guest_portal_max_orders_per_room_per_hour", value: JSON.stringify(5), category: "guest_portal" },
     { key: "guest_portal_max_failed_attempts_per_room", value: JSON.stringify(5), category: "guest_portal" },
     { key: "guest_portal_failed_attempts_window_minutes", value: JSON.stringify(15), category: "guest_portal" },
+    { key: "guest_portal_name_similarity_threshold", value: JSON.stringify(0.65), category: "guest_portal" },
+    { key: "guest_portal_max_edit_distance_short", value: JSON.stringify(1), category: "guest_portal" },
+    { key: "guest_portal_max_edit_distance_long", value: JSON.stringify(2), category: "guest_portal" },
+    { key: "guest_portal_tagline", value: JSON.stringify("In-room dining and guest services"), category: "guest_portal" },
 
     // j) Compliance [CONFIRM WITH LAWYER]
     { key: "compliance_mandatory_id", value: JSON.stringify(true), category: "compliance" },

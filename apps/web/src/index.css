@@ -12,3 +12,11 @@ body {
   background-color: #f3ece0;
   color: #1b2a22;
 }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
