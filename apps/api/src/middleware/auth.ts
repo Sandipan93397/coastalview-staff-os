@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from "express";
 import crypto from "crypto";
 import { db, UserRecord } from "../db/client.js";
 import { isPostgresStoreEnabled, refreshAuthFromPostgres } from "../db/pg-store.js";
-import { PermissionCode, RoleName } from "@coastal-view/shared";
+import { PermissionCode, RoleDefaultPermissions, RoleName } from "@coastal-view/shared";
 
 export interface AuthenticatedUser {
   id: string;
@@ -62,6 +62,9 @@ export function getRoleTimeouts(role: RoleName): { idleMs: number; absoluteMs: n
 
 function getEffectivePermissions(role: RoleName, roleId: string): string[] {
   let permissions = db.getPermissionsForRole(roleId);
+  if (permissions.length === 0) {
+    permissions = [...(RoleDefaultPermissions[role] || [])];
+  }
   if (role === "manager") {
     const raw = db.getSettingValue<any>("manager_has_reception_permissions", "true");
     const enabled = !(raw === false || raw === "false");
