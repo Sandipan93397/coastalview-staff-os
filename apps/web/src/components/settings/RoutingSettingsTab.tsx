@@ -49,6 +49,34 @@ export const RoutingSettingsTab: React.FC = () => {
       )}
 
       <Card className="p-4 space-y-4">
+        <h3 className="font-bold text-slate-900">Housekeeping Dispatch</h3>
+        <div className="space-y-2">
+          <label className="block text-sm font-medium text-slate-700" htmlFor="hk-dispatch-mode">
+            Housekeeping dispatch mode
+          </label>
+          <select
+            id="hk-dispatch-mode"
+            className="w-full max-w-md rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            value={cfg.housekeepingDispatchMode ?? "one_at_a_time"}
+            onChange={e =>
+              setCfg({
+                ...cfg,
+                housekeepingDispatchMode: e.target.value as "one_at_a_time" | "ring_both",
+              })
+            }
+          >
+            <option value="one_at_a_time">One at a time (lowest load first, then escalate)</option>
+            <option value="ring_both">Ring both together (first accept wins)</option>
+          </select>
+          <p className="text-xs text-slate-500">
+            {(cfg.housekeepingDispatchMode ?? "one_at_a_time") === "ring_both"
+              ? "Current effect: all eligible on-duty housekeepers ring at once; the first to accept wins and other offers cancel immediately."
+              : "Current effect: offers go to the lowest-load eligible housekeeper first (with fairness alternation), then escalate to the next housekeeper after the offer timeout."}
+          </p>
+        </div>
+      </Card>
+
+      <Card className="p-4 space-y-4">
         <h3 className="font-bold text-slate-900">Team & Reception Permissions</h3>
         <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
           <input

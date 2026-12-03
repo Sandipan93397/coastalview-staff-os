@@ -38,10 +38,15 @@ devicesRouter.post(["/push", "/"], async (req: Request, res: Response) => {
   }
 
   try {
-    const deviceKey =
+    const rawDeviceKey =
       (typeof req.body.deviceId === "string" && req.body.deviceId.trim()) ||
       (typeof req.headers["x-device-id"] === "string" && req.headers["x-device-id"].trim()) ||
       undefined;
+    const deviceKey = rawDeviceKey
+      ? rawDeviceKey.startsWith("dev:") || rawDeviceKey.startsWith("ua:")
+        ? rawDeviceKey
+        : `dev:${rawDeviceKey}`
+      : undefined;
     const result = await registerDevice({
       userId,
       role,
@@ -50,7 +55,8 @@ devicesRouter.post(["/push", "/"], async (req: Request, res: Response) => {
       appVersion,
       appVersionCode,
       deviceName,
-      deviceKey
+      deviceKey,
+      confirmTakeover: req.body?.confirmTakeover === true
     });
 
     return res.status(201).json({
@@ -59,6 +65,9 @@ devicesRouter.post(["/push", "/"], async (req: Request, res: Response) => {
       deviceCredential: result.deviceCredential
     });
   } catch (err: any) {
+    if (err?.statusCode === 409) {
+      return res.status(409).json({ error: err.message, code: err.code || "DEVICE_OWNED_BY_OTHER" });
+    }
     if (err?.statusCode === 403) {
       return res.status(403).json({ error: err.message, code: "DEVICE_LIMIT_REACHED" });
     }

@@ -1755,6 +1755,7 @@ export type JobAssignmentStatus = "active" | "finished" | "reassigned" | "releas
 export interface RoutingSettingsDTO {
   managerHasReceptionPermissions: boolean;
   preferLeadCookOnEqualLoad: boolean;
+  housekeepingDispatchMode?: "one_at_a_time" | "ring_both";
   capacities: {
     waiter: number;
     cook: number;
@@ -1807,6 +1808,7 @@ export interface RoutingSettingsDTO {
 export const DEFAULT_ROUTING_SETTINGS: RoutingSettingsDTO = {
   managerHasReceptionPermissions: true,
   preferLeadCookOnEqualLoad: true,
+  housekeepingDispatchMode: "one_at_a_time",
   capacities: {
     waiter: 3,
     cook: 4,

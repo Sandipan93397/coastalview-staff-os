@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { db, LocalJsonDb, StaffStatusRecord, StaffLoadRecord, WorkQueueRecord, JobOfferRecord, JobAssignmentRecord, AlarmRecord } from "../../db/client.js";
+import { db, LocalJsonDb, StaffStatusRecord, StaffLoadRecord, WorkQueueRecord, JobOfferRecord, JobAssignmentRecord, AlarmRecord, setRoomDirtyDispatchHook } from "../../db/client.js";
 import {
   RoleName,
   RoutingJobType,
@@ -33,6 +33,28 @@ let lastReconcileAtMs = 0;
 export function setRoutingAlarmBroadcaster(fn: AlarmBroadcaster) {
   alarmBroadcaster = fn;
 }
+
+setRoomDirtyDispatchHook((task, room, customDb) => {
+  enqueueAndDispatchJob(
+    {
+      jobType: "housekeeping_clean",
+      targetRole: "housekeeping",
+      subjectId: task.id,
+      subjectType: "housekeeping_task",
+      weight: 1,
+      priority: task.priority === "urgent" ? "emergency" : task.priority === "priority" ? "priority" : "normal",
+      metadata: {
+        roomNumber: room.room_number,
+        title: `${task.priority === "priority" ? "PRIORITY: " : ""}Clean Room ${room.room_number}`,
+        description: task.note || `Room ${room.room_number} is dirty and needs cleaning.`,
+        category: "housekeeping"
+      }
+    },
+    customDb
+  ).catch(err => {
+    console.error("[RoomDirtyDispatch] enqueueAndDispatchJob error:", err);
+  });
+});
 
 function emitAlarmEvent(payload: AlarmEventPayload) {
   if (alarmBroadcaster) {
@@ -415,9 +437,10 @@ function createOfferForCandidate(
   candidateRole: RoleName,
   isPreferredOwner: boolean,
   customDb: LocalJsonDb,
-  nowMs: number
+  nowMs: number,
+  skipStepGuard: boolean = false
 ): JobOfferRecord | null {
-  if (!routingDispatcher.markStepDispatched(job.id, job.current_step)) {
+  if (!skipStepGuard && !routingDispatcher.markStepDispatched(job.id, job.current_step)) {
     return null; // Idempotent guard against duplicate dispatch on same step
   }
 
@@ -520,6 +543,31 @@ function createOfferForCandidate(
       ttl: timeoutSec,
       collapseKey: `job_${job.id}`
     }).catch(() => {});
+  } else {
+    // Record delivery suppression/failure so manager visibility & audit show why it did not ring
+    customDb.data.alarmDeliveries!.push({
+      id: "adel_" + crypto.randomUUID(),
+      alarm_id: alarm.id,
+      offer_id: offerId,
+      user_id: candidateUserId,
+      device_id: null,
+      channel: "failed",
+      delivered_at: nowIso,
+      cancelled_at: null,
+      reason: sendDecision.reason || "suppressed"
+    } as any);
+    if (job.job_type === "housekeeping_clean" || job.job_type === "housekeeping_service" || job.job_type === "housekeeping_delivery") {
+      const mgrIds = customDb
+        .getUsers()
+        .filter(u => u.is_active !== false && ["manager", "owner"].includes(getUserRoleName(u.id, customDb)))
+        .map(u => u.id);
+      emitAlarmEvent({
+        type: "alarm_escalated",
+        alarm: mapAlarmRecordToDTO(alarm),
+        targetUserIds: mgrIds,
+        message: `Housekeeping alarm for Room ${alarm.room_number || (job.metadata?.roomNumber as string) || "?"} could not be delivered (${sendDecision.reason || "suppressed"})`
+      });
+    }
   }
 
   if (job.job_type === "kitchen_ticket") {
@@ -634,6 +682,36 @@ export async function dispatchJobLocked(
     }
 
     const excluded = getRejectedOrExpiredUserIdsForJob(freshJob.id, customDb);
+    const settings = getRoutingSettings(customDb);
+
+    // "Ring both together" mode for housekeeping: offer to ALL eligible housekeepers simultaneously
+    if (freshJob.target_role === "housekeeping" && settings.housekeepingDispatchMode === "ring_both") {
+      const hkCandidates = customDb
+        .getUsers()
+        .filter(u => u.is_active !== false && getUserRoleName(u.id, customDb) === "housekeeping" && !excluded.has(u.id))
+        .filter(u => {
+          const st = getOrInitStaffStatus(u.id, customDb);
+          if (!st.on_duty || st.status !== "AVAILABLE") return false;
+          const loadRec = recomputeStaffLoad(u.id, customDb);
+          return loadRec.current_load < loadRec.capacity;
+        });
+
+      if (hkCandidates.length > 0) {
+        if (!routingDispatcher.markStepDispatched(freshJob.id, freshJob.current_step)) {
+          return { offered: false };
+        }
+        const offers: JobOfferRecord[] = [];
+        for (const u of hkCandidates) {
+          const offer = createOfferForCandidate(freshJob, u.id, "housekeeping", false, customDb, nowMs, true);
+          if (offer) offers.push(offer);
+        }
+        freshJob.status = "offered";
+        freshJob.updated_at = new Date(nowMs).toISOString();
+        customDb.save();
+        return { offered: true, offer: offers[0] };
+      }
+    }
+
     const candidate = selectCandidate(freshJob, excluded, customDb, nowMs);
 
     if (candidate) {
@@ -648,15 +726,25 @@ export async function dispatchJobLocked(
       return { offered: Boolean(offer), offer: offer || undefined };
     }
 
-    // Nobody could take it -> queue it
+    // Nobody could take it -> queue it with clear waitReason
     freshJob.status = "queued";
     freshJob.updated_at = new Date(nowMs).toISOString();
 
-    // Edge case: nobody of that role is on duty at all -> alert Manager & Owner at once
     const roleUsers = customDb.getUsers().filter(
       u => u.is_active !== false && getUserRoleName(u.id, customDb) === freshJob.target_role
     );
     const anyOnDuty = roleUsers.some(u => getOrInitStaffStatus(u.id, customDb).on_duty);
+    const anyAvailable = roleUsers.some(u => {
+      const st = getOrInitStaffStatus(u.id, customDb);
+      return st.on_duty && st.status === "AVAILABLE";
+    });
+    if (!freshJob.metadata) freshJob.metadata = {};
+    freshJob.metadata.waitReason = !anyOnDuty
+      ? `Nobody on duty (${freshJob.target_role})`
+      : !anyAvailable
+        ? `All ${freshJob.target_role} staff busy or on break`
+        : `All ${freshJob.target_role} staff at capacity or unreachable`;
+
     if (!anyOnDuty && freshJob.escalation_level < 1) {
       freshJob.escalation_level = 1;
       createManagerAlert(
@@ -720,6 +808,18 @@ export async function enqueueAndDispatchJob(
   nowMs: number = Date.now()
 ): Promise<WorkQueueRecord> {
   ensureCollections(customDb);
+  // Idempotency guard: if an active job already exists for this exact subject & type, do not duplicate it
+  const existingOpen = customDb.data.workQueue!.find(
+    j =>
+      j.job_type === params.jobType &&
+      j.subject_type === params.subjectType &&
+      j.subject_id === params.subjectId &&
+      (j.status === "queued" || j.status === "offered" || j.status === "assigned")
+  );
+  if (existingOpen) {
+    return existingOpen;
+  }
+
   const priority: WorkQueuePriority = params.priority || "normal";
   const nowIso = new Date(nowMs).toISOString();
 
@@ -1033,6 +1133,34 @@ export async function finishAssignmentsBySubject(
   );
   for (const a of matching) {
     await finishAssignment(a.id, actorId, customDb, nowMs);
+  }
+  // Also close any still-offered / queued jobs for this subject (e.g. task completed directly from task list)
+  const openJobs = customDb.data.workQueue!.filter(
+    j => j.subject_type === subjectType && j.subject_id === subjectId && (j.status === "queued" || j.status === "offered")
+  );
+  if (openJobs.length > 0) {
+    const nowIso = new Date(nowMs).toISOString();
+    const affectedRoles = new Set<RoleName>();
+    for (const job of openJobs) {
+      job.status = "completed";
+      job.updated_at = nowIso;
+      affectedRoles.add(job.target_role as RoleName);
+      for (const off of customDb.data.jobOffers!.filter(o => o.job_id === job.id && o.status === "offered")) {
+        off.status = "cancelled";
+        off.reason = "Completed directly";
+        off.responded_at = nowIso;
+        recomputeStaffLoad(off.user_id, customDb);
+        const alarm = customDb.findAlarmById(off.alarm_id);
+        if (alarm && alarm.status === "active") {
+          customDb.claimAlarm(alarm.id, actorId, "Staff");
+          emitAlarmEvent({ type: "alarm_silenced", alarm: mapAlarmRecordToDTO(alarm), message: "Task completed" });
+        }
+      }
+    }
+    customDb.save();
+    for (const r of affectedRoles) {
+      await drainQueueForRole(r, customDb, nowMs);
+    }
   }
 }
 

@@ -110,23 +110,37 @@ export async function registerDevice(params: {
   appVersionCode?: number;
   deviceName?: string;
   deviceKey?: string;
+  confirmTakeover?: boolean;
 }): Promise<{ deviceId: string; deviceCredential: string }> {
   const list = getStore();
   const now = new Date().toISOString();
   const deviceCredential = crypto.randomBytes(32).toString("hex");
 
-  const existing = list.find(d => d.fcmToken === params.fcmToken);
+  const existing = list.find(
+    d => d.fcmToken === params.fcmToken || (params.deviceKey && d.deviceKey === params.deviceKey)
+  );
   if (existing) {
     if (existing.userId !== params.userId) {
+      if (!params.confirmTakeover) {
+        const err: any = new Error("This device is currently registered to another staff member. Confirm to sign them out of this device.");
+        err.statusCode = 409;
+        err.code = "DEVICE_OWNED_BY_OTHER";
+        throw err;
+      }
       const targetActive = list.filter(d => d.userId === params.userId && d.approved !== false && d.status !== "revoked");
       if (targetActive.length >= MAX_DEVICES_PER_USER) {
         const err: any = new Error(`Device limit reached: each person may use at most ${MAX_DEVICES_PER_USER} devices.`);
         err.statusCode = 403;
         throw err;
       }
+      // Sign the previous user out of THIS device only (leave their other devices intact)
+      const oldUserId = existing.userId;
+      const keyToRevoke = params.deviceKey || existing.deviceKey || existing.id;
+      db.revokeUserSessionsForDevice(oldUserId, keyToRevoke);
     }
     existing.userId = params.userId;
     existing.role = params.role;
+    existing.fcmToken = params.fcmToken;
     existing.appVersion = params.appVersion || existing.appVersion;
     existing.appVersionCode = params.appVersionCode || existing.appVersionCode;
     existing.deviceName = params.deviceName || existing.deviceName;

@@ -25,6 +25,7 @@ import { waiterRouter } from "./modules/waiter/waiter.router.js";
 import { kitchenRouter } from "./modules/kitchen/kitchen.router.js";
 import { kitchenDiagnosticsRouter } from "./modules/kitchen/kitchen.diagnostics.js";
 import { verifyLabRouter } from "./modules/dev/verify-lab.router.js";
+import { jobDiagnosticsRouter } from "./modules/dev/job-diagnostics.router.js";
 import { APP_BUNDLE_VERSION } from "./modules/kitchen/kitchen.service.js";
 import { housekeepingRouter } from "./modules/housekeeping/housekeeping.router.js";
 import { devicesRouter } from "./modules/devices/devices.router.js";
@@ -286,6 +287,7 @@ app.use("/api/v1/tables", tablesRouter);
 app.use("/api/v1/waiter", waiterRouter);
 app.use("/api/v1/kitchen", kitchenRouter);
 app.use("/api/v1/dev", kitchenDiagnosticsRouter);
+app.use("/api/v1/dev", jobDiagnosticsRouter);
 if (config.NODE_ENV !== "production" && process.env.ENABLE_DEV_VERIFY_LAB !== "false") {
   app.use("/api/v1/dev", verifyLabRouter);
 }

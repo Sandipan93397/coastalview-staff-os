@@ -371,6 +371,9 @@ roomsRouter.patch("/:id/status", requireAuth, requirePermission(PermissionCode.R
   if (!parseResult.success) {
     return res.status(400).json({ error: "Invalid room status provided." });
   }
+  if (parseResult.data === "dirty" && (!reason || !String(reason).trim())) {
+    return res.status(400).json({ error: "Please provide a reason when marking a room dirty." });
+  }
 
   const room = db.findRoomById(roomId);
   if (!room) {

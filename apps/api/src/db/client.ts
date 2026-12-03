@@ -1,15 +1,20 @@
 
 export type ReminderScheduleCallback = (stayId: string) => void;
 export type ReminderCancelCallback = (stayId: string, reason: string) => void;
+export type RoomDirtyDispatchCallback = (task: any, room: any, dbInstance: any) => void;
 
 let reminderScheduleHook: ReminderScheduleCallback | null = null;
 let reminderCancelHook: ReminderCancelCallback | null = null;
+let roomDirtyDispatchHook: RoomDirtyDispatchCallback | null = null;
 
 export function setReminderScheduleHook(cb: ReminderScheduleCallback) {
   reminderScheduleHook = cb;
 }
 export function setReminderCancelHook(cb: ReminderCancelCallback) {
   reminderCancelHook = cb;
+}
+export function setRoomDirtyDispatchHook(cb: RoomDirtyDispatchCallback) {
+  roomDirtyDispatchHook = cb;
 }
 
 
@@ -1747,6 +1752,23 @@ export class MemoryDbClient {
         (!s.absolute_expires_at || s.absolute_expires_at >= nowIso)
     );
   }
+
+  revokeUserSessionsForDevice(userId: string, deviceKey: string): number {
+    let count = 0;
+    const rawId = deviceKey.startsWith("dev:") ? deviceKey.slice(4) : deviceKey;
+    for (const s of this.data.userSessions) {
+      if (
+        s.user_id === userId &&
+        !s.is_revoked &&
+        (s.device_key === deviceKey || s.device_id === rawId || s.device_id === deviceKey)
+      ) {
+        s.is_revoked = true;
+        count += 1;
+      }
+    }
+    if (count > 0) this.save();
+    return count;
+  }
   getStaffPushDevices(): any[] {
     if (!(this.data as any).staffPushDevices) {
       (this.data as any).staffPushDevices = [];
@@ -1852,6 +1874,104 @@ export class MemoryDbClient {
     }
   }
 
+  /**
+   * Central atomic rule: whenever a room becomes DIRTY by ANY path,
+   * transition status, record history, ensure exactly ONE open cleaning task exists,
+   * tag PRIORITY if arrival is due soon, and dispatch through routing.
+   */
+  transitionRoomToDirty(
+    roomId: string,
+    opts: {
+      changedBy?: string;
+      reason?: string;
+      source?: "checkout" | "manual" | "system" | "guest_request" | "inspection";
+      taskType?: "checkout" | "cleaning" | "service" | "inspection";
+      priority?: "normal" | "priority" | "emergency";
+    } = {}
+  ): { room: RoomRecord; task: HousekeepingTaskRecord; createdNewTask: boolean } {
+    const room = this.findRoomById(roomId);
+    if (!room) throw new Error("Room not found.");
+
+    const now = new Date().toISOString();
+    const fromStatus = room.status;
+    room.status = "dirty";
+    room.updated_at = now;
+
+    if (fromStatus !== "dirty") {
+      this.data.roomStatusHistory.push({
+        id: "rsh_" + crypto.randomUUID(),
+        room_id: roomId,
+        from_status: fromStatus,
+        to_status: "dirty",
+        changed_by: opts.changedBy || null,
+        reason: opts.reason || "Marked dirty",
+        created_at: now
+      });
+    }
+
+    // Check if an arrival is due soon for this room -> PRIORITY
+    const stdIn = this.getSettingValue("standard_checkin_time", "12:00");
+    const soonThresholdMs = Date.now() + 4 * 3600 * 1000;
+    const upcomingRes = (this.data.reservationRooms || []).some(rr => {
+      if (rr.room_id !== room.id || (rr.status !== "confirmed" && rr.status !== "held")) return false;
+      const arrivalMs = new Date(`${rr.check_in_date}T${stdIn}:00+05:30`).getTime();
+      return arrivalMs <= soonThresholdMs && arrivalMs >= Date.now() - 2 * 3600 * 1000;
+    });
+
+    if (!this.data.housekeepingTasks) this.data.housekeepingTasks = [];
+    const existingTask = this.data.housekeepingTasks.find(
+      (t: any) =>
+        t.room_number === room.room_number &&
+        ["to_do", "pending", "accepted", "in_progress"].includes(t.status) &&
+        t.type !== "maintenance"
+    );
+
+    let createdNewTask = false;
+    const resolvedPriority: "medium" | "priority" | "urgent" =
+      opts.priority === "emergency" ? "urgent" : opts.priority === "priority" ? "priority" : upcomingRes ? "priority" : "medium";
+
+    let task: HousekeepingTaskRecord;
+    if (!existingTask) {
+      createdNewTask = true;
+      task = {
+        id: "hk_" + crypto.randomUUID(),
+        room_id: room.id,
+        room_number: room.room_number,
+        type: (opts.taskType || "checkout") as any,
+        priority: resolvedPriority,
+        needed_by: null,
+        note: upcomingRes
+          ? `PRIORITY: Next guest arriving soon for Room ${room.room_number}`
+          : opts.reason || `Cleaning required for Room ${room.room_number}`,
+        status: "to_do",
+        inspection_status: "pending" as any,
+        checklist: [],
+        source: (opts.source || "system") as any,
+        created_at: now,
+        updated_at: now
+      };
+      this.data.housekeepingTasks.push(task);
+    } else {
+      task = existingTask;
+      if (resolvedPriority === "priority" && task.priority !== "priority" && task.priority !== "urgent") {
+        task.priority = "priority";
+        task.updated_at = now;
+      }
+    }
+
+    this.save();
+
+    if (roomDirtyDispatchHook) {
+      try {
+        roomDirtyDispatchHook(task, room, this);
+      } catch (e) {
+        console.error("[RoomDirtyDispatch] Failed to dispatch housekeeping job:", e);
+      }
+    }
+
+    return { room, task, createdNewTask };
+  }
+
   updateRoomStatus(roomId: string, newStatus: RoomStatus, changedBy?: string, reason?: string): boolean {
     const room = this.findRoomById(roomId);
     if (!room) return false;
@@ -1859,6 +1979,16 @@ export class MemoryDbClient {
     const fromStatus = room.status;
     if (fromStatus === "occupied" && newStatus !== "occupied") {
       throw new Error("Occupied room is LOCKED. You must complete checkout & billing to vacate this room.");
+    }
+
+    if (newStatus === "dirty") {
+      this.transitionRoomToDirty(roomId, {
+        changedBy,
+        reason: reason || "Manual status change to dirty",
+        source: "manual",
+        taskType: "cleaning"
+      });
+      return true;
     }
 
     room.status = newStatus;
@@ -2046,9 +2176,18 @@ export class MemoryDbClient {
     const room = this.findRoomById(roomId);
     if (!room) throw new Error("Room not found.");
     const fromStatus = room.status;
-    room.status = targetStatus;
     room.is_blocked = false;
     room.block_reason = null;
+    if (targetStatus === "dirty") {
+      this.transitionRoomToDirty(roomId, {
+        changedBy,
+        reason: "Maintenance block cleared (needs cleaning)",
+        source: "manual",
+        taskType: "cleaning"
+      });
+      return room;
+    }
+    room.status = targetStatus;
     room.updated_at = new Date().toISOString();
     this.data.roomStatusHistory.push({
       id: "rsh_" + crypto.randomUUID(),
@@ -3916,41 +4055,14 @@ export class MemoryDbClient {
       }
     }
 
-    // Transition room to dirty status
+    // Transition room to dirty status via central rule (creates 1 task + dispatches routing/alarm)
     if (room) {
-      const prevStatus = room.status;
-      room.status = "dirty";
-      room.updated_at = today.toISOString();
-      this.data.roomStatusHistory.push({
-        id: "rsh_" + crypto.randomUUID(),
-        room_id: room.id,
-        from_status: prevStatus,
-        to_status: "dirty",
-        changed_by: staffUserId,
+      this.transitionRoomToDirty(room.id, {
+        changedBy: staffUserId,
         reason: `Guest checked out, folio settled (Invoice: ${invoiceNumber})`,
-        created_at: today.toISOString()
+        source: "checkout",
+        taskType: "checkout"
       });
-
-      // Check if another booking is due soon for this room -> mark cleaning PRIORITY
-      const stdIn = this.getSettingValue("standard_checkin_time", "12:00");
-      const soonThresholdMs = Date.now() + 4 * 3600 * 1000;
-      const upcomingRes = (this.data.reservationRooms || []).some(rr => {
-        if (rr.room_id !== room.id || (rr.status !== "confirmed" && rr.status !== "held")) return false;
-        const arrivalMs = new Date(`${rr.check_in_date}T${stdIn}:00+05:30`).getTime();
-        return arrivalMs <= soonThresholdMs && arrivalMs >= Date.now() - 2 * 3600 * 1000;
-      });
-      if (!this.data.housekeepingTasks) this.data.housekeepingTasks = [];
-      this.data.housekeepingTasks.push({
-        id: "hk_" + crypto.randomUUID(),
-        room_id: room.id,
-        room_number: room.room_number,
-        type: "checkout_cleaning",
-        status: "pending",
-        priority: upcomingRes ? "high" : "normal",
-        notes: upcomingRes ? `PRIORITY: Next guest arriving soon for Room ${room.room_number}` : `Standard checkout cleaning for Room ${room.room_number}`,
-        created_at: today.toISOString(),
-        updated_at: today.toISOString()
-      } as any);
     }
 
     // Expire active portal tokens
@@ -7364,8 +7476,13 @@ export class MemoryDbClient {
       task.priority = "priority";
       const room = this.findRoomByNumber(task.room_number);
       if (room) {
-        room.status = "dirty";
-        room.updated_at = now;
+        this.transitionRoomToDirty(room.id, {
+          changedBy: inspectorId,
+          reason: notes || "Inspection failed: re-clean required",
+          source: "inspection",
+          taskType: "cleaning",
+          priority: "priority"
+        });
       }
     } else {
       const room = this.findRoomByNumber(task.room_number);
