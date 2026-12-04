@@ -836,6 +836,22 @@ class ShellActivity : AppCompatActivity() {
                     val remoteName = json.optString("versionName", BuildConfig.VERSION_NAME)
                     val apkAvailable = json.optBoolean("apkAvailable", false)
                     val downloadPath = json.optString("downloadUrl", "/download/staff.apk")
+                    val remoteEpoch = json.optInt("dataEpoch", 0)
+
+                    if (remoteEpoch > 0) {
+                        val epochPrefs = getSharedPreferences("coastal_app_prefs", Context.MODE_PRIVATE)
+                        val localEpoch = epochPrefs.getInt("last_data_epoch", 0)
+                        if (localEpoch > 0 && remoteEpoch != localEpoch) {
+                            epochPrefs.edit().putInt("last_data_epoch", remoteEpoch).apply()
+                            runOnUiThread {
+                                webView.clearCache(true)
+                                android.webkit.WebStorage.getInstance().deleteAllData()
+                                webView.reload()
+                            }
+                        } else if (localEpoch == 0) {
+                            epochPrefs.edit().putInt("last_data_epoch", remoteEpoch).apply()
+                        }
+                    }
 
                     if (apkAvailable && remoteCode > BuildConfig.VERSION_CODE) {
                         val fullDownloadUrl = if (downloadPath.startsWith("http")) downloadPath else "$baseUrl$downloadPath"

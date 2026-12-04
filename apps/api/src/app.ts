@@ -274,15 +274,17 @@ function getLatestStaffAppVersion(): { versionCode: number; versionName: string 
   return { versionCode, versionName };
 }
 
-// Public app version endpoint for Android in-app online updater
+// Public app version endpoint for Android in-app online updater & dataEpoch cache sync
 app.get("/api/v1/app/version", (_req, res) => {
   const apkPath = findStaffApkPath();
   const { versionCode, versionName } = getLatestStaffAppVersion();
+  const dataEpoch = Number(db.getSettingValue<number>("data_epoch", 1)) || 1;
   res.json({
     versionCode,
     versionName,
     apkAvailable: Boolean(apkPath),
-    downloadUrl: "/download/staff.apk"
+    downloadUrl: "/download/staff.apk",
+    dataEpoch
   });
 });
 
@@ -316,6 +318,7 @@ app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.setHeader("Pragma", "no-cache");
   res.setHeader("X-App-Bundle-Version", APP_BUNDLE_VERSION);
+  res.setHeader("X-Data-Epoch", String(Number(db.getSettingValue<number>("data_epoch", 1)) || 1));
   next();
 });
 

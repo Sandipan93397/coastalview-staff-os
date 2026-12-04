@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { AlarmProvider } from "./context/AlarmContext";
@@ -99,6 +99,37 @@ const RequireRole: React.FC<{ allowedRoles: RoleName[]; children: React.ReactNod
 };
 
 export const App: React.FC = () => {
+  // Data-epoch cache & local state invalidation after test-data reset
+  useEffect(() => {
+    const checkEpoch = async () => {
+      try {
+        const res = await fetch("/api/v1/app/version", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const serverEpoch = String(data?.dataEpoch ?? "");
+        if (!serverEpoch) return;
+        const prevEpoch = localStorage.getItem("coastal_data_epoch");
+        if (prevEpoch && prevEpoch !== serverEpoch) {
+          localStorage.clear();
+          sessionStorage.clear();
+          if ("caches" in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map(k => caches.delete(k)));
+          }
+          localStorage.setItem("coastal_data_epoch", serverEpoch);
+          window.location.reload();
+          return;
+        }
+        if (!prevEpoch) {
+          localStorage.setItem("coastal_data_epoch", serverEpoch);
+        }
+      } catch {}
+    };
+    checkEpoch();
+    window.addEventListener("coastal:app-resume", checkEpoch);
+    return () => window.removeEventListener("coastal:app-resume", checkEpoch);
+  }, []);
+
   return (
     <AuthProvider>
       <AlarmProvider>

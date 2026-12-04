@@ -29,6 +29,18 @@ execSync("npm run build --workspaces", {
   }
 });
 
+// Ensure reset-test-data tool is absent from production build artifacts
+for (const rel of [
+  "apps/api/dist/tools/reset-test-data.js",
+  "apps/api/dist/tools/reset-test-data.d.ts",
+  "apps/api/dist/tools/reset-test-data.js.map"
+]) {
+  const target = path.join(root, rel);
+  if (fs.existsSync(target)) {
+    fs.unlinkSync(target);
+  }
+}
+
 const meta = {
   version: buildVersion,
   gitSha,
