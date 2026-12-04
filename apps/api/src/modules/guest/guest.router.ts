@@ -8,6 +8,7 @@ import { requireAuth, requirePermission } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
 import { enqueueAndDispatchJob } from "../routing/routing.service.js";
+import { computeMenuAvailability, dishAvailabilityKey } from "../inventory/inventory.engine.js";
 import {
   PermissionCode,
   GuestPortalConfigDTO,
@@ -450,20 +451,27 @@ guestRouter.get("/menu", (_req: Request, res: Response) => {
   const items = db.getMenuItems(false, false).filter(i => i.show_in_portal !== false);
   const categories = db.getMenuCategories(false);
   const catMap = new Map(categories.map(c => [c.id, c]));
+  const availability = computeMenuAvailability(db);
 
   const result = items.map(m => {
     const cat = catMap.get(m.category_id);
     const taxRate = db.getMenuItemEffectiveTaxRate(m, m.price_paise);
-    const variants = db.getMenuVariants(m.id).filter(v => v.is_active !== false).map(v => ({
-      id: v.id,
-      itemId: v.item_id,
-      code: v.code,
-      name: v.name,
-      pricePaise: v.price_paise,
-      diet: v.diet,
-      isActive: true,
-      sortOrder: v.sort_order ?? 1
-    }));
+    const itemAvail = availability.byKey.get(dishAvailabilityKey(m.id, null, null));
+    const variants = db.getMenuVariants(m.id).filter(v => v.is_active !== false).map(v => {
+      const vAvail = availability.byKey.get(dishAvailabilityKey(m.id, v.id, null));
+      return {
+        id: v.id,
+        itemId: v.item_id,
+        code: v.code,
+        name: v.name,
+        pricePaise: v.price_paise,
+        diet: v.diet,
+        isActive: true,
+        sortOrder: v.sort_order ?? 1,
+        isSoldOut: vAvail ? vAvail.effectiveSoldOut : Boolean(m.is_sold_out),
+        guestAvailabilityBadge: vAvail ? vAvail.guestStatusText ?? null : null
+      };
+    });
     const options = db.getMenuItemOptions(m.id).filter(o => o.is_active !== false).map(o => ({
       id: o.id,
       itemId: o.item_id,
@@ -485,7 +493,8 @@ guestRouter.get("/menu", (_req: Request, res: Response) => {
       isVeg: m.diet === "V" || m.is_veg,
       pricePaise: m.price_paise,
       taxPercent: taxRate,
-      isSoldOut: Boolean(m.is_sold_out),
+      isSoldOut: itemAvail ? itemAvail.effectiveSoldOut : Boolean(m.is_sold_out),
+      guestAvailabilityBadge: itemAvail ? itemAvail.guestStatusText ?? null : null,
       prepTimeMinutes: m.prep_time_minutes ?? 10,
       note: m.note,
       description: (m as any).description || m.note || undefined,
@@ -775,6 +784,32 @@ guestRouter.post("/orders", async (req: GuestSessionRequest, res: Response) => {
       });
     }
   }
+  // Check live recipe-based availability (never exposes raw ingredient stock to guests)
+  if (orderType === "food") {
+    const availability = computeMenuAvailability(db);
+    for (const it of items) {
+      const mi = db.findMenuItemById(String(it.menuItemId || ""));
+      if (!mi) continue;
+      const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
+      const avail = availability.byKey.get(dishAvailabilityKey(mi.id, it.variantId || null, it.optionId || null))
+        || availability.byKey.get(dishAvailabilityKey(mi.id, null, null));
+      if (avail?.effectiveSoldOut) {
+        return res.status(409).json({
+          code: "ITEM_SOLD_OUT",
+          error: `${mi.name} is currently unavailable (Back soon).`
+        });
+      }
+      if (avail?.hasRecipe && avail.portionsAvailable !== null && avail.portionsAvailable < qty) {
+        return res.status(409).json({
+          code: "PARTIAL_AVAILABILITY",
+          error: `Only ${avail.portionsAvailable} portion(s) available for ${mi.name}. Please reduce quantity.`,
+          availablePortions: avail.portionsAvailable,
+          menuItemId: mi.id
+        });
+      }
+    }
+  }
+
   const estimatedTaxPaise = orderType === "room_items" ? Math.round(estimatedSubtotal * 0.18) : Math.round(items.reduce((acc, it) => {
     const mi = db.findMenuItemById(String(it.menuItemId || ""));
     const rate = mi ? db.getMenuItemEffectiveTaxRate(mi) : 5;

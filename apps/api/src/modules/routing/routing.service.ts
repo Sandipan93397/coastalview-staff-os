@@ -1863,6 +1863,54 @@ export async function recoverDispatcherOnStartup(customDb: LocalJsonDb = db, now
   }
 }
 
+export async function resolveQueuedJob(
+  jobId: string,
+  reason: string,
+  actorId: string,
+  customDb: LocalJsonDb = db,
+  nowMs: number = Date.now()
+): Promise<{ success: boolean; error?: string }> {
+  ensureCollections(customDb);
+  const job = customDb.data.workQueue!.find(j => j.id === jobId);
+  if (!job) return { success: false, error: "Queued job not found" };
+  if (job.status === "completed" || job.status === "cancelled") {
+    return { success: true };
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  job.status = "cancelled";
+  job.updated_at = nowIso;
+  job.metadata = { ...(job.metadata || {}), resolvedBy: actorId, resolveReason: reason };
+
+  const offers = customDb.data.jobOffers!.filter(o => o.job_id === job.id && o.status === "offered");
+  for (const off of offers) {
+    off.status = "cancelled";
+    off.reason = reason;
+    off.responded_at = nowIso;
+    recomputeStaffLoad(off.user_id, customDb);
+    const alarm = customDb.findAlarmById(off.alarm_id);
+    if (alarm && alarm.status === "active") {
+      customDb.claimAlarm(alarm.id, actorId, "Manager");
+      emitAlarmEvent({ type: "alarm_silenced", alarm: mapAlarmRecordToDTO(alarm), message: reason });
+    }
+  }
+
+  logAudit(
+    {
+      userId: actorId,
+      action: "routing:queue_job_resolved",
+      entityType: "work_queue",
+      entityId: job.id,
+      reason,
+      afterState: { status: job.status, jobType: job.job_type },
+      ipAddress: null
+    },
+    customDb
+  );
+  customDb.save();
+  return { success: true };
+}
+
 export function getTeamBoard(customDb: LocalJsonDb = db, nowMs: number = Date.now()): TeamBoardResponseDTO {
   ensureCollections(customDb);
   const settings = getRoutingSettings(customDb);

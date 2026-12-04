@@ -38,6 +38,7 @@ import { VerifyLabPage } from "./pages/VerifyLabPage";
 import { AlarmLogPage } from "./pages/AlarmLogPage";
 import { RequestExtensionPage } from "./pages/RequestExtensionPage";
 import { TeamBoardPage } from "./pages/TeamBoardPage";
+import { InventoryPage } from "./pages/InventoryPage";
 import { SettingsProvider } from "./context/SettingsContext";
 import { RoleName } from "@coastal-view/shared";
 import { OnboardingGate } from "./components/auth/OnboardingGate";
@@ -211,6 +212,16 @@ export const App: React.FC = () => {
                   <ProtectedLayout>
                     <RequireRole allowedRoles={["owner", "manager"]}>
                       <ReportsPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/inventory"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "cook"]}>
+                      <InventoryPage />
                     </RequireRole>
                   </ProtectedLayout>
                 }

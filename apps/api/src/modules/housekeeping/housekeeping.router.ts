@@ -10,6 +10,8 @@ import {
   finishAssignmentsBySubject
 } from "../routing/routing.service.js";
 import { getRoutingSettings } from "../routing/routing.settings.js";
+import { deductRoomItemOnDelivery } from "../inventory/inventory.engine.js";
+import { reconcileInventoryAlerts } from "../inventory/inventory.alerts.js";
 
 export const housekeepingRouter = Router();
 
@@ -170,6 +172,25 @@ housekeepingRouter.post("/tasks/:id/complete", requireAuth, requireRole(["housek
   }
 
   await finishAssignmentsBySubject("housekeeping_task", taskId, staffId, db);
+
+  // Deduct room consumables if this task delivered room items
+  if (result.task.notes || result.task.task_type === "room_items") {
+    const label = String(result.task.notes || result.task.task_type || "");
+    const roomConsumableNames = ["Towel", "Soap", "Shampoo", "Water Bottle", "Pillow", "Blanket", "Slippers", "Toothbrush Kit"];
+    for (const rName of roomConsumableNames) {
+      if (label.toLowerCase().includes(rName.toLowerCase())) {
+        deductRoomItemOnDelivery(db, {
+          roomItemName: rName,
+          quantity: 1,
+          referenceId: taskId,
+          userId: staffId,
+          reason: `Housekeeping delivery: Room ${result.task.room_number}`
+        });
+      }
+    }
+    reconcileInventoryAlerts(db);
+    db.save();
+  }
 
   logAudit({
     userId: (req as any).user.id,

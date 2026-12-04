@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
 import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
@@ -12,6 +13,17 @@ import {
 } from "../routing/routing.service.js";
 import { getRoutingSettings } from "../routing/routing.settings.js";
 import { syncOrderLifecycleWithKitchenAndAlarms } from "../kitchen/kitchen.service.js";
+import {
+  adjustOrderReservation,
+  appendStockLedger,
+  computeMenuAvailability,
+  dishAvailabilityKey,
+  getEffectiveUnitCostPaise,
+  InsufficientStockError,
+  releaseOrderStock,
+  reserveOrderStock
+} from "../inventory/inventory.engine.js";
+import { reconcileInventoryAlerts } from "../inventory/inventory.alerts.js";
 
 export const ordersRouter = Router();
 
@@ -20,20 +32,29 @@ ordersRouter.get("/menu", (req: Request, res: Response) => {
   const items = (db.getMenuItems as any)(false, false);
   const categories = (db.getMenuCategories as any)(false);
   const catMap = new Map<string, any>(categories.map((c: any) => [c.id, c]));
+  const availability = computeMenuAvailability(db);
 
   const result: any[] = items.map((m: any) => {
     const cat = catMap.get(m.category_id);
     const taxRate = db.getMenuItemEffectiveTaxRate(m, m.price_paise);
-    const variants = db.getMenuVariants(m.id).map(v => ({
-      id: v.id,
-      itemId: v.item_id,
-      code: v.code,
-      name: v.name,
-      pricePaise: v.price_paise,
-      diet: v.diet,
-      isActive: v.is_active !== false,
-      sortOrder: v.sort_order ?? 1
-    }));
+    const itemAvail = availability.byKey.get(dishAvailabilityKey(m.id, null, null));
+    const variants = db.getMenuVariants(m.id).map(v => {
+      const vAvail = availability.byKey.get(dishAvailabilityKey(m.id, v.id, null));
+      return {
+        id: v.id,
+        itemId: v.item_id,
+        code: v.code,
+        name: v.name,
+        pricePaise: v.price_paise,
+        diet: v.diet,
+        isActive: v.is_active !== false,
+        sortOrder: v.sort_order ?? 1,
+        isSoldOut: vAvail ? vAvail.effectiveSoldOut : m.is_sold_out === true,
+        portionsAvailable: vAvail ? vAvail.portionsAvailable : null,
+        limitingIngredientName: vAvail ? vAvail.limitingIngredientName ?? null : null,
+        hasRecipe: vAvail ? vAvail.hasRecipe : false
+      };
+    });
     const options = db.getMenuItemOptions(m.id).map(o => ({
       id: o.id,
       itemId: o.item_id,
@@ -63,7 +84,12 @@ ordersRouter.get("/menu", (req: Request, res: Response) => {
       pricePaise: m.price_paise,
       taxPercent: taxRate,
       taxCategoryId: m.tax_category_id || cat?.default_tax_category_id,
-      isSoldOut: m.is_sold_out === true,
+      isSoldOut: itemAvail ? itemAvail.effectiveSoldOut : m.is_sold_out === true,
+      manualSoldOut: m.is_sold_out === true,
+      autoSoldOut: itemAvail ? itemAvail.autoSoldOut : false,
+      hasRecipe: itemAvail ? itemAvail.hasRecipe : false,
+      portionsAvailable: itemAvail ? itemAvail.portionsAvailable : null,
+      limitingIngredientName: itemAvail ? itemAvail.limitingIngredientName ?? null : null,
       prepTimeMinutes: m.prep_time_minutes ?? 10,
       station: m.station || cat?.station || "kitchen",
       note: m.note,
@@ -117,10 +143,93 @@ ordersRouter.patch("/menu/:id/toggle-sold-out", requireAuth, requirePermission(P
 
 // 3. Create F&B Order / KOT (Table, Room charge or Takeaway)
 ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_CREATE), async (req: Request, res: Response) => {
-  const payload: CreateOrderPayload = req.body;
+  const payload: CreateOrderPayload & {
+    overrideReason?: string;
+    orderType?: "normal" | "staff_meal" | "complimentary";
+    staffMealReason?: string;
+  } = req.body;
+
+  const isManagerOrOwner = req.user?.role === "manager" || req.user?.role === "owner";
+  const orderType = payload.orderType || "normal";
+  if ((orderType === "staff_meal" || orderType === "complimentary") && !isManagerOrOwner) {
+    return res.status(403).json({ error: "Staff meals and complimentary orders require manager or owner approval." });
+  }
+  if (payload.overrideReason && !isManagerOrOwner) {
+    return res.status(403).json({ error: "Only manager or owner can override out-of-stock items." });
+  }
 
   try {
     const { order, items, kot, isAppended } = db.createOrder(payload, req.user?.id, "waiter") as any;
+
+    try {
+      const stockResult = reserveOrderStock(db, {
+        orderId: order.id,
+        lines: items.map((oi: any, idx: number) => ({
+          orderItemId: oi.id,
+          menuItemId: oi.menu_item_id,
+          variantId: (payload.items[idx] as any)?.variantId ?? oi.variant_id ?? null,
+          optionId: (payload.items[idx] as any)?.optionId ?? oi.option_id ?? null,
+          itemName: oi.item_name,
+          quantity: oi.quantity,
+          weightGrams: (payload.items[idx] as any)?.weightGrams
+        })),
+        userId: req.user?.id,
+        allowOverride: isManagerOrOwner && Boolean(payload.overrideReason),
+        overrideReason: payload.overrideReason
+      });
+
+      for (const oi of items) {
+        const snap = stockResult.snapshotsByOrderItemId.get(oi.id);
+        if (snap) {
+          oi.recipe_version_id = snap.recipeVersionId;
+          oi.recipe_snapshot = snap.snapshot;
+          oi.unit_cost_paise = snap.unitCostPaise;
+        }
+      }
+
+      if (orderType === "staff_meal" || orderType === "complimentary") {
+        order.order_type = orderType;
+        order.staff_meal_reason = payload.staffMealReason || orderType;
+        order.payment_status = "waived";
+        order.subtotal_paise = 0;
+        order.tax_paise = 0;
+        order.total_paise = 0;
+      }
+
+      if (stockResult.usedOverride) {
+        logAudit({
+          userId: req.user?.id,
+          action: "inventory:negative_override",
+          entityType: "order",
+          entityId: order.id,
+          reason: payload.overrideReason,
+          afterState: { orderNumber: order.order_number, overrideReason: payload.overrideReason },
+          ipAddress: req.ip
+        });
+      }
+
+      reconcileInventoryAlerts(db);
+      db.save();
+    } catch (stockErr: any) {
+      // Roll back order/items/KOT on insufficient stock
+      if (!isAppended) {
+        db.data.orders = db.data.orders.filter(o => o.id !== order.id);
+      }
+      const itemIds = new Set(items.map((i: any) => i.id));
+      db.data.orderItems = db.data.orderItems.filter(oi => !itemIds.has(oi.id));
+      if (kot) {
+        db.data.kots = (db.data.kots || []).filter((k: any) => k.id !== kot.id);
+      }
+      db.save();
+      if (stockErr instanceof InsufficientStockError) {
+        return res.status(409).json({
+          error: stockErr.message,
+          code: stockErr.code,
+          shortItems: stockErr.shortItems
+        });
+      }
+      throw stockErr;
+    }
     const targetLabel = order.room_number
       ? `Room ${order.room_number}`
       : (order.table_number ? `Table ${order.table_number}` : "Takeaway");
@@ -416,6 +525,33 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
     ipAddress: req.ip
   });
 
+  // Release active reservations for this cancelled item (or log wastage if already consumed)
+  const itemReservations = (db.data.stockReservations || []).filter(
+    r => r.order_id === order.id && r.order_item_id === item.id
+  );
+  for (const resRec of itemReservations) {
+    if (resRec.status === "active") {
+      resRec.status = "released";
+      resRec.override_reason = reason;
+      resRec.updated_at = new Date().toISOString();
+    } else if (resRec.status === "consumed") {
+      const invItem = db.data.inventoryItems?.find(i => i.id === resRec.inventory_item_id);
+      const unitCost = invItem ? getEffectiveUnitCostPaise(db, invItem) : 0;
+      db.data.wastageRecords?.push({
+        id: crypto.randomUUID(),
+        inventory_item_id: resRec.inventory_item_id,
+        menu_item_id: item.menu_item_id,
+        quantity_base: resRec.quantity_base,
+        reason: "returned_by_guest",
+        cost_paise: resRec.quantity_base * unitCost,
+        notes: `Item cancelled after prep: ${reason}`,
+        recorded_by: req.user?.id ?? null,
+        created_at: new Date().toISOString()
+      });
+    }
+  }
+  reconcileInventoryAlerts(db);
+
   db.save();
   syncOrderLifecycleWithKitchenAndAlarms(
     order.id,
@@ -672,6 +808,29 @@ ordersRouter.patch("/:id/edit", requireAuth, requirePermission(PermissionCode.OR
     return res.status(400).json({ error: result.error || "Failed to edit order." });
   }
 
+  // If order is already confirmed and has active reservations, adjust them atomically
+  if (result.order.status === "confirmed" || (db.data.stockReservations || []).some(r => r.order_id === orderId && r.status === "active")) {
+    try {
+      adjustOrderReservation(db, {
+        orderId,
+        newLines: (result.items || []).map((oi: any) => ({
+          orderItemId: oi.id,
+          menuItemId: oi.menu_item_id,
+          variantId: oi.variant_id ?? null,
+          optionId: oi.option_id ?? null,
+          itemName: oi.item_name,
+          quantity: oi.quantity
+        })),
+        userId: req.user!.id
+      });
+      reconcileInventoryAlerts(db);
+    } catch (err: any) {
+      if (err instanceof InsufficientStockError) {
+        return res.status(409).json({ error: err.message, code: err.code, shortItems: err.shortItems });
+      }
+    }
+  }
+
   logAudit({
     userId: req.user!.id,
     action: "order:edited",
@@ -764,6 +923,52 @@ const handleConfirmOrder = async (req: Request, res: Response) => {
     }
 
     const order = result.order;
+    const confirmedOrderItems = db.getOrderItems(order.id);
+
+    // Reserve stock on guest order confirmation (if not room_items)
+    if (order.type !== "room_items") {
+      const isManagerOrOwner = staffRole === "manager" || staffRole === "owner";
+      const { overrideReason } = req.body || {};
+      try {
+        const stockRes = reserveOrderStock(db, {
+          orderId: order.id,
+          lines: confirmedOrderItems.map((oi: any) => ({
+            orderItemId: oi.id,
+            menuItemId: oi.menu_item_id,
+            variantId: oi.variant_id ?? null,
+            optionId: oi.option_id ?? null,
+            itemName: oi.item_name,
+            quantity: oi.quantity
+          })),
+          userId: staffId,
+          allowOverride: isManagerOrOwner && Boolean(overrideReason),
+          overrideReason
+        });
+        for (const oi of confirmedOrderItems) {
+          const snap = stockRes.snapshotsByOrderItemId.get(oi.id);
+          if (snap) {
+            oi.recipe_version_id = snap.recipeVersionId;
+            oi.recipe_snapshot = snap.snapshot;
+            oi.unit_cost_paise = snap.unitCostPaise;
+          }
+        }
+        reconcileInventoryAlerts(db);
+      } catch (stockErr: any) {
+        order.status = "pending_approval";
+        order.approval_status = "pending";
+        order.approved_by = null;
+        order.approved_at = null;
+        db.save();
+        if (stockErr instanceof InsufficientStockError) {
+          return res.status(409).json({
+            error: stockErr.message,
+            code: stockErr.code,
+            shortItems: stockErr.shortItems
+          });
+        }
+        throw stockErr;
+      }
+    }
 
     logAudit({
       userId: staffId,
@@ -943,6 +1148,48 @@ const handleCancelOrder = async (req: Request, res: Response) => {
   }
 
   const order = result.order;
+
+  // Release any active stock reservations; if already consumed, log wastage (or restore if manager specifies food not made)
+  const released = releaseOrderStock(db, order.id, cleanReason);
+  if (released === 0) {
+    const consumedRes = (db.data.stockReservations || []).filter(
+      r => r.order_id === order.id && r.status === "consumed"
+    );
+    const { restoreStock } = req.body || {};
+    const canRestore = Boolean(restoreStock && (staffRole === "manager" || staffRole === "owner"));
+    for (const r of consumedRes) {
+      const invItem = db.data.inventoryItems?.find(i => i.id === r.inventory_item_id);
+      const unitCost = invItem ? getEffectiveUnitCostPaise(db, invItem) : 0;
+      if (canRestore) {
+        appendStockLedger(db, {
+          inventory_item_id: r.inventory_item_id,
+          location_id: r.location_id,
+          entry_type: "adjustment",
+          quantity_base: r.quantity_base,
+          cost_per_base_paise: unitCost,
+          total_cost_paise: r.quantity_base * unitCost,
+          reference_type: "order_cancel_restore",
+          reference_id: order.id,
+          reason: `Food not made (${cleanReason})`,
+          is_override: false,
+          created_by: staffId
+        });
+      } else {
+        db.data.wastageRecords?.push({
+          id: crypto.randomUUID(),
+          inventory_item_id: r.inventory_item_id,
+          menu_item_id: null,
+          quantity_base: r.quantity_base,
+          reason: "returned_by_guest",
+          cost_paise: r.quantity_base * unitCost,
+          notes: `Cancelled after prep: ${cleanReason}`,
+          recorded_by: staffId,
+          created_at: new Date().toISOString()
+        });
+      }
+    }
+  }
+  reconcileInventoryAlerts(db);
 
   logAudit({
     userId: staffId,

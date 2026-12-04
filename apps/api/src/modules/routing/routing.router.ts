@@ -11,6 +11,7 @@ import {
   finishAssignment,
   reassignAssignment,
   releaseAssignmentToQueue,
+  resolveQueuedJob,
   tickDispatcher
 } from "./routing.service.js";
 import { getRoutingSettings, updateRoutingSettings } from "./routing.settings.js";
@@ -129,4 +130,15 @@ routingRouter.put("/settings", requireAuth, requireRole(["owner", "manager"]), (
 routingRouter.post("/tick", requireAuth, requireRole(["owner", "manager"]), async (_req: Request, res: Response) => {
   await tickDispatcher(db);
   res.json({ success: true });
+});
+
+// 11. Resolve / Clear a Queued Work Queue Job (Manager / Owner)
+routingRouter.post("/queue/:jobId/resolve", requireAuth, requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
+  const jobId = String(req.params.jobId);
+  const reason = String(req.body?.reason || "Resolved from Team Board");
+  const result = await resolveQueuedJob(jobId, reason, req.user!.id, db);
+  if (!result.success) {
+    return res.status(404).json({ error: result.error });
+  }
+  return res.json({ success: true });
 });

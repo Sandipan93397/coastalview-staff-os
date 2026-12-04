@@ -93,6 +93,17 @@ export const TeamBoardPage: React.FC = () => {
     loadBoard();
   };
 
+  const handleResolveQueueJob = async (jobId: string) => {
+    const res = await fetch(`/api/v1/routing/queue/${jobId}/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "Resolved from Team Board" })
+    });
+    if (res.ok) {
+      loadBoard();
+    }
+  };
+
   const renderStatusChip = (m: TeamBoardMemberDTO) => {
     if (!m.onDuty || m.status === "OFF_DUTY") {
       return (
@@ -302,8 +313,17 @@ export const TeamBoardPage: React.FC = () => {
                     {q.priority}
                   </span>
                 </div>
-                <div className="text-slate-500 font-mono">
-                  Age: {formatElapsed(q.createdAt, nowMs)} · {q.status}
+                <div className="flex items-center gap-3">
+                  <div className="text-slate-500 font-mono">
+                    Age: {formatElapsed(q.createdAt, nowMs)} · {q.status}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleResolveQueueJob(q.id)}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-semibold cursor-pointer"
+                  >
+                    Resolve
+                  </button>
                 </div>
               </div>
             ))}

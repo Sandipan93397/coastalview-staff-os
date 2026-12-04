@@ -40,6 +40,7 @@ import { whatsappRouter } from "./modules/whatsapp/whatsapp.router.js";
 import { floorsRouter } from "./modules/floors/floors.router.js";
 import { routingRouter } from "./modules/routing/routing.router.js";
 import { expensesRouter } from "./modules/expenses/expenses.router.js";
+import { inventoryRouter } from "./modules/inventory/inventory.router.js";
 import { db } from "./db/client.js";
 import { checkPostgresHealth } from "./db/pg-health.js";
 import { requireAuth } from "./middleware/auth.js";
@@ -99,7 +100,8 @@ const STAFF_ONLY_PREFIXES = [
   "/api/v1/whatsapp",
   "/api/v1/floors",
   "/api/v1/expenses",
-  "/api/v1/routing"
+  "/api/v1/routing",
+  "/api/v1/inventory"
 ];
 
 app.use((req, res, next) => {
@@ -286,6 +288,7 @@ app.use("/api/v1/online-bookings", onlineBookingsRouter);
 app.use("/api/v1/tables", tablesRouter);
 app.use("/api/v1/waiter", waiterRouter);
 app.use("/api/v1/kitchen", kitchenRouter);
+app.use("/api/v1/inventory", inventoryRouter);
 app.use("/api/v1/dev", kitchenDiagnosticsRouter);
 app.use("/api/v1/dev", jobDiagnosticsRouter);
 if (config.NODE_ENV !== "production" && process.env.ENABLE_DEV_VERIFY_LAB !== "false") {

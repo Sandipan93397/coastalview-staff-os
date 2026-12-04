@@ -16,6 +16,8 @@ import {
   recomputeStaffLoad
 } from "../routing/routing.service.js";
 import { getRoutingSettings } from "../routing/routing.settings.js";
+import { consumeOrderStock, getInventorySettings, releaseOrderStock } from "../inventory/inventory.engine.js";
+import { reconcileInventoryAlerts } from "../inventory/inventory.alerts.js";
 import {
   APP_BUNDLE_VERSION,
   getCookBoardState,
@@ -132,6 +134,20 @@ kitchenRouter.post("/kots/:id/accept", async (req: Request, res: Response) => {
   }
 
   const updatedKot = db.findKotById(kotId)!;
+
+  // Consume reserved stock if configured consumption moment is "preparing"
+  if (getInventorySettings(db).consumptionMoment === "preparing") {
+    const order = db.findOrderById(updatedKot.order_id);
+    const entryType =
+      order?.order_type === "staff_meal"
+        ? "staff_meal"
+        : order?.order_type === "complimentary"
+        ? "complimentary"
+        : "consumption";
+    consumeOrderStock(db, { orderId: updatedKot.order_id, userId: cookId, entryType });
+    reconcileInventoryAlerts(db);
+    db.save();
+  }
 
   logAudit({
     userId: cookId,
@@ -344,6 +360,20 @@ kitchenRouter.post("/kots/:id/ready", async (req: Request, res: Response) => {
   }
 
   const kot = result.kot;
+  const order = db.findOrderById(kot.order_id);
+
+  // Consume reserved stock if configured consumption moment is "ready" (or if still unconsumed)
+  if (getInventorySettings(db).consumptionMoment === "ready") {
+    const entryType =
+      order?.order_type === "staff_meal"
+        ? "staff_meal"
+        : order?.order_type === "complimentary"
+        ? "complimentary"
+        : "consumption";
+    consumeOrderStock(db, { orderId: kot.order_id, userId: req.user?.id, entryType });
+    reconcileInventoryAlerts(db);
+    db.save();
+  }
   const targetLabel = kot.room_number ? `Room ${kot.room_number}` : (kot.table_number ? `Table ${kot.table_number}` : "Takeaway");
   const itemsText = (kot.items || []).map((i: any) => `${i.quantity}x ${i.item_name}`).join(", ");
 
@@ -361,7 +391,6 @@ kitchenRouter.post("/kots/:id/ready", async (req: Request, res: Response) => {
   });
 
   // Route ready_for_pickup FIRST to owning waiter, then fallback to other free waiter
-  const order = db.findOrderById(kot.order_id);
   const owningWaiterId = kot.placed_by || order?.assigned_waiter_id || order?.placed_by || null;
   const routingSettings = getRoutingSettings(db);
 

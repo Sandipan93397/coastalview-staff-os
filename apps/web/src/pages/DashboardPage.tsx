@@ -776,6 +776,14 @@ export const DashboardPage: React.FC = () => {
                 setCheckoutModalOpen(true);
               }}
             />
+            {["owner", "manager"].includes(user?.role || "") && (
+              <ColourTile
+                title="Inventory"
+                icon="📦"
+                colorHex="#0f766e"
+                onClick={() => navigate("/inventory")}
+              />
+            )}
             <ColourTile
               title="Reservations"
               icon="📅"

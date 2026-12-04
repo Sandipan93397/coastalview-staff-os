@@ -9,6 +9,7 @@ export * from "./printing/escpos.js";
 export * from "./ocr/types.js";
 export * from "./ocr/mrz-parser.js";
 export * from "./ocr/id-parsers.js";
+export * from "./inventory.js";
 import type { GstRegistrationType } from "./tax/gst-engine.js";
 
 // Role definitions
@@ -78,7 +79,12 @@ export const PermissionCode = {
 
   // Availability Calendar & Blocks
   CALENDAR_VIEW: "calendar:view",
-  CALENDAR_MANAGE: "calendar:manage"
+  CALENDAR_MANAGE: "calendar:manage",
+
+  // Inventory Management
+  INVENTORY_VIEW: "inventory:view",
+  INVENTORY_STOCK_WRITE: "inventory:stock:write",
+  INVENTORY_MANAGE: "inventory:manage"
 } as const;
 
 export type PermissionCodeType = typeof PermissionCode[keyof typeof PermissionCode];
@@ -127,6 +133,8 @@ export const RoleDefaultPermissions: Record<RoleName, PermissionCodeType[]> = {
     PermissionCode.KITCHEN_DISPLAY_VIEW,
     PermissionCode.KITCHEN_TICKET_UPDATE,
     PermissionCode.MENU_MANAGE,
+    PermissionCode.INVENTORY_VIEW,
+    PermissionCode.INVENTORY_STOCK_WRITE,
     PermissionCode.SHIFT_MANAGE,
     PermissionCode.ALARM_VIEW,
     PermissionCode.ALARM_CLAIM,
@@ -398,6 +406,12 @@ export interface MenuItemDTO {
   taxPercent: number;
   taxCategoryId?: string;
   isSoldOut: boolean;
+  manualSoldOut?: boolean;
+  autoSoldOut?: boolean;
+  hasRecipe?: boolean;
+  portionsAvailable?: number | null;
+  limitingIngredientName?: string | null;
+  guestAvailabilityBadge?: "Back soon" | "Only a few left" | null;
   prepTimeMinutes: number;
   station: MenuStation;
   note?: string;

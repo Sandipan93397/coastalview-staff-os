@@ -83,6 +83,27 @@ import {
   HourlyStaySettingsDTO,
   HourlyStayReportDTO
 } from "@coastal-view/shared";
+import type {
+  InventoryCategoryRecord,
+  InventoryItemRecord,
+  UnitConversionRecord,
+  RecipeRecord,
+  RecipeVersionRecord,
+  RecipeLineRecord,
+  StockBatchRecord,
+  StockLedgerRecord,
+  StockReservationRecord,
+  SupplierRecord,
+  PurchaseReceiptRecord,
+  PurchaseLineRecord,
+  SupplierPaymentRecord,
+  StockCountRecord,
+  StockCountLineRecord,
+  WastageRecord,
+  InventoryAlertRecord,
+  IngredientPriceHistoryRecord,
+  InventorySettingsRecord
+} from "../modules/inventory/inventory.types.js";
 
 export interface InvoiceRecord {
   [key: string]: any;
@@ -1189,6 +1210,25 @@ export interface DatabaseState {
   waiterCashCollections?: any[];
   lostAndFoundItems?: any[];
   linenRequests?: any[];
+  inventoryCategories?: InventoryCategoryRecord[];
+  inventoryItems?: InventoryItemRecord[];
+  unitConversions?: UnitConversionRecord[];
+  recipes?: RecipeRecord[];
+  recipeVersions?: RecipeVersionRecord[];
+  recipeLines?: RecipeLineRecord[];
+  stockBatches?: StockBatchRecord[];
+  stockLedger?: StockLedgerRecord[];
+  stockReservations?: StockReservationRecord[];
+  suppliers?: SupplierRecord[];
+  purchaseReceipts?: PurchaseReceiptRecord[];
+  purchaseLines?: PurchaseLineRecord[];
+  supplierPayments?: SupplierPaymentRecord[];
+  stockCounts?: StockCountRecord[];
+  stockCountLines?: StockCountLineRecord[];
+  wastageRecords?: WastageRecord[];
+  inventoryAlerts?: InventoryAlertRecord[];
+  ingredientPriceHistory?: IngredientPriceHistoryRecord[];
+  inventorySettings?: InventorySettingsRecord;
 }
 
 export interface ExpenseCategoryRecord {
@@ -1368,7 +1408,25 @@ export class MemoryDbClient {
     orderDraftKeys: [],
     waiterCashCollections: [],
     lostAndFoundItems: [],
-    linenRequests: []
+    linenRequests: [],
+    inventoryCategories: [],
+    inventoryItems: [],
+    unitConversions: [],
+    recipes: [],
+    recipeVersions: [],
+    recipeLines: [],
+    stockBatches: [],
+    stockLedger: [],
+    stockReservations: [],
+    suppliers: [],
+    purchaseReceipts: [],
+    purchaseLines: [],
+    supplierPayments: [],
+    stockCounts: [],
+    stockCountLines: [],
+    wastageRecords: [],
+    inventoryAlerts: [],
+    ingredientPriceHistory: []
   };
 
   public filePath: string | null = null;
@@ -3635,6 +3693,25 @@ export class MemoryDbClient {
       staffPushDevices: [],
       tableAssignments: [],
       tableReservations: [],
+      inventoryCategories: [],
+      inventoryItems: [],
+      unitConversions: [],
+      recipes: [],
+      recipeVersions: [],
+      recipeLines: [],
+      stockBatches: [],
+      stockLedger: [],
+      stockReservations: [],
+      suppliers: [],
+      purchaseReceipts: [],
+      purchaseLines: [],
+      supplierPayments: [],
+      stockCounts: [],
+      stockCountLines: [],
+      wastageRecords: [],
+      inventoryAlerts: [],
+      ingredientPriceHistory: [],
+      inventorySettings: undefined,
       orderEdits: [],
       orderIssues: [],
       quickMessages: [],
