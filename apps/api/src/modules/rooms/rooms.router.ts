@@ -24,22 +24,47 @@ roomsRouter.get("/", requireAuth, requirePermission(PermissionCode.ROOMS_VIEW), 
 
     let currentStay: RoomDTO["currentStay"] = undefined;
     if (r.status === "occupied" && !hideGuestAndBilling) {
-      const activeStay = reservationRooms.find(rr =>
+      const stay = db.findActiveStayByRoomId(r.id);
+      const activeResRoom = reservationRooms.find(rr =>
         rr.room_id === r.id &&
         ["confirmed", "checked_in"].includes(rr.status)
       );
 
-      if (activeStay) {
+      if (stay) {
+        const guest = stay.guest_id ? guestMap.get(stay.guest_id) : undefined;
+        const stayGuests = (db as any).data?.stayGuests?.filter((sg: any) => sg.stay_id === stay.id) || [];
+        const leadGuest = stayGuests.find((sg: any) => sg.is_lead) || stayGuests[0];
+        const folio = (db as any).data?.folios?.find((f: any) => f.stay_id === stay.id);
+        const balancePaise = folio ? Number(folio.balance_paise ?? (folio.total_paise || 0) - (folio.paid_paise || 0)) : 0;
+        const outDate = stay.expected_check_out_date || stay.check_out_date || activeResRoom?.check_out_date || "";
+        const inDate = stay.check_in_date || activeResRoom?.check_in_date || "";
+        const outTime = stay.late_check_out_time || stay.expected_check_out_time || "09:30";
+
+        currentStay = {
+          stayId: stay.id,
+          id: stay.id,
+          guestName: stay.lead_guest_name || leadGuest?.full_name || guest?.full_name || "Guest",
+          mobile: stay.lead_mobile || leadGuest?.mobile || guest?.mobile || "",
+          checkInDate: inDate,
+          checkOutDate: outDate,
+          checkOutTime: outTime,
+          lateCheckOutTime: stay.late_check_out_time || null,
+          stayType: stay.stay_type || "overnight",
+          nights: stay.nights || 1,
+          folioBalancePaise: balancePaise
+        };
+      } else if (activeResRoom) {
         const reservations = (db as any).data?.reservations || [];
-        const resObj = reservations.find((x: any) => x.id === activeStay.reservation_id);
+        const resObj = reservations.find((x: any) => x.id === activeResRoom.reservation_id);
         const guest = resObj ? guestMap.get(resObj.guest_id) : undefined;
 
         if (guest) {
           currentStay = {
             guestName: guest.full_name,
             mobile: guest.mobile,
-            checkInDate: activeStay.check_in_date,
-            checkOutDate: activeStay.check_out_date
+            checkInDate: activeResRoom.check_in_date,
+            checkOutDate: activeResRoom.check_out_date,
+            checkOutTime: "09:30"
           };
         }
       }

@@ -10,6 +10,7 @@ import { Dialog } from "../components/ui/Dialog";
 import { POSModal } from "../components/ui/POSModal";
 import { CheckOutModal } from "../components/ui/CheckOutModal";
 import { FinalInvoiceModal } from "../components/ui/FinalInvoiceModal";
+import { ExtendOrMoveModal } from "../components/ui/ExtendOrMoveModal";
 import { RoomDTO, RoomStatus, OrderDTO, formatPaiseToINR, InvoiceDTO } from "@coastal-view/shared";
 
 export const DashboardPage: React.FC = () => {
@@ -38,6 +39,8 @@ export const DashboardPage: React.FC = () => {
   const [checkoutRoomNumber, setCheckoutRoomNumber] = useState<string>("101");
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
   const [settledInvoice, setSettledInvoice] = useState<InvoiceDTO | null>(null);
+  const [extendModalRoom, setExtendModalRoom] = useState<RoomDTO | null>(null);
+  const [extendInitialTab, setExtendInitialTab] = useState<"extend" | "move">("extend");
 
   // Stage 8 Reservations Modal State & Website Bookings
   const [reservationsModalOpen, setReservationsModalOpen] = useState(false);
@@ -753,6 +756,12 @@ export const DashboardPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {statusMessage && !modalOpen && (
+        <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2">
+          <span>{statusMessage}</span>
+          <button type="button" onClick={() => setStatusMessage("")} className="font-bold cursor-pointer">✕</button>
+        </div>
+      )}
       {/* Top Section */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
         <div className="lg:col-span-3">
@@ -1403,14 +1412,31 @@ export const DashboardPage: React.FC = () => {
                     <Button
                       variant="muted"
                       size="sm"
-                      onClick={() => handleRoomClick(r)}
+                      onClick={() => {
+                        setExtendInitialTab("extend");
+                        setExtendModalRoom(r);
+                      }}
                     >
                       Extend
                     </Button>
                     <Button
+                      variant="muted"
+                      size="sm"
+                      onClick={() => {
+                        setExtendInitialTab("move");
+                        setExtendModalRoom(r);
+                      }}
+                      title="Move to another room"
+                    >
+                      Move
+                    </Button>
+                    <Button
                       variant="primary"
                       size="sm"
-                      onClick={() => handleRoomClick(r)}
+                      onClick={() => {
+                        setCheckoutRoomNumber(r.roomNumber);
+                        setCheckoutModalOpen(true);
+                      }}
                     >
                       Check-out
                     </Button>
@@ -1525,6 +1551,17 @@ export const DashboardPage: React.FC = () => {
                   }}
                 >
                   🚪 Check Out Guest & Settle Bill
+                </Button>
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => {
+                    setModalOpen(false);
+                    setExtendInitialTab("extend");
+                    setExtendModalRoom(selectedRoom);
+                  }}
+                >
+                  📅 Extend Stay / Move Room
                 </Button>
                 <Button
                   variant="secondary"
@@ -1915,6 +1952,21 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
       </Dialog>
+
+      <ExtendOrMoveModal
+        isOpen={Boolean(extendModalRoom)}
+        room={extendModalRoom}
+        initialTab={extendInitialTab}
+        onClose={() => setExtendModalRoom(null)}
+        onSuccess={msg => {
+          setStatusMessage(msg);
+          loadData();
+        }}
+        onOpenCheckout={roomNum => {
+          setCheckoutRoomNumber(roomNum);
+          setCheckoutModalOpen(true);
+        }}
+      />
     </div>
   );
 };

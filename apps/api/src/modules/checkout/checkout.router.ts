@@ -2,6 +2,12 @@ import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { SettleBillPayload } from "@coastal-view/shared";
+import {
+  confirmStayExtension,
+  executeRoomMove,
+  getAvailableRoomsForMove,
+  previewStayExtension
+} from "./stays.extend-move.service.js";
 
 export const checkoutRouter = Router();
 
@@ -250,5 +256,60 @@ checkoutRouter.patch("/stay/:stayId/price", requireAuth, requireRole(["owner", "
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// 14. Extend Stay Preview (Date, Time / Late Check-out, Hourly)
+checkoutRouter.post("/stay/:stayId/extend/preview", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+  try {
+    const preview = previewStayExtension(db, String(req.params.stayId), req.body || {});
+    res.json({ success: true, preview });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// 15. Extend Stay Confirm (Atomic Transaction + Stops Overdue Alarms + Reschedules Reminders)
+checkoutRouter.post("/stay/:stayId/extend/confirm", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+  try {
+    const result = confirmStayExtension(
+      db,
+      String(req.params.stayId),
+      req.user!.id,
+      req.user!.role,
+      req.body || {}
+    );
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    const status = err.message?.startsWith("Conflict:") ? 409 : err.message?.includes("Manager or Owner") ? 403 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+// 16. Available Rooms for Room Move (Filtered for remaining window + clean status)
+checkoutRouter.get("/stay/:stayId/move-rooms/available", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+  try {
+    const checkOutOverride = typeof req.query.checkOutDate === "string" ? req.query.checkOutDate : undefined;
+    const data = getAvailableRoomsForMove(db, String(req.params.stayId), checkOutOverride);
+    res.json({ success: true, ...data });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// 17. Move Room (Immediate or Scheduled, with optional Combined Move & Extend)
+checkoutRouter.post("/stay/:stayId/move-room", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+  try {
+    const result = executeRoomMove(
+      db,
+      String(req.params.stayId),
+      req.user!.id,
+      req.user!.role,
+      req.body || {}
+    );
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    const status = err.message?.includes("conflict") || err.message?.includes("not clean") ? 409 : err.message?.includes("Manager or Owner") || err.message?.includes("Manager approval") ? 403 : 400;
+    res.status(status).json({ error: err.message });
   }
 });

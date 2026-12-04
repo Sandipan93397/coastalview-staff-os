@@ -174,10 +174,17 @@ export interface RoomDTO {
   baseRatePaise: number;
   onlineRatePaise?: number;
   currentStay?: {
+    stayId?: string;
+    id?: string;
     guestName: string;
     mobile: string;
     checkInDate: string;
     checkOutDate: string;
+    checkOutTime?: string;
+    lateCheckOutTime?: string | null;
+    stayType?: string;
+    nights?: number;
+    folioBalancePaise?: number;
   };
 }
 

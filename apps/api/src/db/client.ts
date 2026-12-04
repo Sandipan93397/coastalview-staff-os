@@ -1229,6 +1229,8 @@ export interface DatabaseState {
   inventoryAlerts?: InventoryAlertRecord[];
   ingredientPriceHistory?: IngredientPriceHistoryRecord[];
   inventorySettings?: InventorySettingsRecord;
+  stayExtensions?: any[];
+  scheduledRoomMoves?: any[];
 }
 
 export interface ExpenseCategoryRecord {
@@ -1426,7 +1428,9 @@ export class MemoryDbClient {
     stockCountLines: [],
     wastageRecords: [],
     inventoryAlerts: [],
-    ingredientPriceHistory: []
+    ingredientPriceHistory: [],
+    stayExtensions: [],
+    scheduledRoomMoves: []
   };
 
   public filePath: string | null = null;
@@ -3712,6 +3716,8 @@ export class MemoryDbClient {
       inventoryAlerts: [],
       ingredientPriceHistory: [],
       inventorySettings: undefined,
+      stayExtensions: [],
+      scheduledRoomMoves: [],
       orderEdits: [],
       orderIssues: [],
       quickMessages: [],
