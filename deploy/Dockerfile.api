@@ -36,6 +36,8 @@ COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/packages/shared/package.json ./packages/shared/package.json
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --from=builder /app/apps/api/package.json ./apps/api/package.json
+COPY --from=builder /app/apps/api/assets ./apps/api/assets
+COPY --from=builder /app/apps/staff-android/app/build.gradle.kts ./apps/staff-android/app/build.gradle.kts
 
 # Persistent data and backups directories
 RUN mkdir -p /app/data /app/backups && chown -R nodejs:nodejs /app
