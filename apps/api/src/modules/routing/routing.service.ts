@@ -1247,6 +1247,7 @@ export async function acceptOffer(
     if (job.job_type === "kitchen_ticket") {
       const kot = customDb.findKotById(job.subject_id) ||
         (job.metadata?.kotId ? customDb.findKotById(job.metadata.kotId) : undefined) ||
+        customDb.getKots().find(k => (k.order_id === job.subject_id || k.order_id === job.metadata?.orderId) && k.status === "new") ||
         customDb.getKots().find(k => k.order_id === job.subject_id || k.order_id === job.metadata?.orderId);
       if (kot && kot.status === "new") {
         customDb.acceptKot(kot.id, userId, userName);

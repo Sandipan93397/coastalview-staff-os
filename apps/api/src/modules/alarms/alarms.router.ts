@@ -369,6 +369,67 @@ alarmsRouter.post("/:id/claim", requireAuth, requirePermission(PermissionCode.AL
     });
   }
 
+  const claimedAlarm = result.alarm;
+
+  // If this was a kitchen alarm without an offer_id (e.g. fallback/escalated alarm), also accept the KOT & sync routing
+  if (claimedAlarm.alarm_type === "order_for_kitchen" || claimedAlarm.kot_id) {
+    const kot =
+      (claimedAlarm.kot_id ? db.findKotById(claimedAlarm.kot_id) : undefined) ||
+      (claimedAlarm.order_id
+        ? db.getKots().find(k => k.order_id === claimedAlarm.order_id && k.status === "new")
+        : undefined);
+    if (kot && kot.status === "new") {
+      db.acceptKot(kot.id, userId, userName);
+    }
+    const nowIso = new Date().toISOString();
+    const linkedJob = db.data.workQueue?.find(
+      j =>
+        j.job_type === "kitchen_ticket" &&
+        ["queued", "offered"].includes(j.status) &&
+        ((kot && (j.subject_id === kot.id || j.metadata?.kotId === kot.id)) ||
+          (claimedAlarm.order_id && j.subject_id === claimedAlarm.order_id))
+    );
+    if (linkedJob) {
+      linkedJob.status = "assigned";
+      linkedJob.updated_at = nowIso;
+      for (const o of db.data.jobOffers || []) {
+        if (o.job_id === linkedJob.id && o.status === "offered") {
+          o.status = o.user_id === userId ? "accepted" : "cancelled";
+          o.responded_at = nowIso;
+          if (o.user_id !== userId) {
+            o.cancel_reason = "taken_by_other";
+            o.taken_by_user_id = userId;
+            o.taken_by_name = userName;
+            o.taken_at = nowIso;
+          }
+        }
+      }
+      db.data.jobAssignments = db.data.jobAssignments || [];
+      if (!db.data.jobAssignments.some(a => a.job_id === linkedJob.id && a.status === "active")) {
+        db.data.jobAssignments.push({
+          id: "asgn_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+          job_id: linkedJob.id,
+          job_type: "kitchen_ticket",
+          subject_type: "kot",
+          subject_id: kot?.id || linkedJob.subject_id,
+          user_id: userId,
+          weight: linkedJob.weight || 1,
+          status: "active",
+          accepted_at: nowIso,
+          finished_at: null,
+          title: linkedJob.metadata?.title || claimedAlarm.title,
+          room_number: claimedAlarm.room_number || null,
+          table_number: null
+        });
+      }
+    }
+    broadcastAlarmEvent({
+      type: "kitchen_updated",
+      alarm: mapAlarmToDTO(claimedAlarm),
+      message: `Accepted by Chef ${userName}`
+    });
+  }
+
   const dto = mapAlarmToDTO(result.alarm);
 
   logAudit({

@@ -100,7 +100,10 @@ export function mapKotToDTO(
   const order = customDb.findOrderById(kot.order_id);
   const job = resolveKitchenJobForKot(kot, customDb);
   const activeOffer = job
-    ? customDb.data.jobOffers?.find(o => o.job_id === job.id && o.status === "offered")
+    ? (cookId
+        ? customDb.data.jobOffers?.find(o => o.job_id === job.id && o.status === "offered" && o.user_id === cookId)
+        : undefined) ||
+      customDb.data.jobOffers?.find(o => o.job_id === job.id && o.status === "offered")
     : undefined;
 
   const users = customDb.getUsers();

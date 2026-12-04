@@ -110,6 +110,12 @@ export const CookKDSPage: React.FC = () => {
     const unsubscribe = subscribeKitchenUpdates(() => {
       fetchBoard();
     });
+    const handleResume = () => {
+      if (document.visibilityState === "hidden") return;
+      fetchBoard();
+    };
+    window.addEventListener("coastal:app-resume", handleResume);
+    window.addEventListener("focus", handleResume);
     const safetyPoll = setInterval(() => {
       fetchBoard();
     }, 30_000);
@@ -119,6 +125,8 @@ export const CookKDSPage: React.FC = () => {
 
     return () => {
       unsubscribe();
+      window.removeEventListener("coastal:app-resume", handleResume);
+      window.removeEventListener("focus", handleResume);
       clearInterval(safetyPoll);
       clearInterval(clockTick);
     };
