@@ -65,11 +65,11 @@ export const DashboardPage: React.FC = () => {
 
   const [summary, setSummary] = useState({
     totalRooms: 16,
-    occupiedCount: 2,
-    occupancyPercent: 12,
-    pendingCheckins: 2,
-    pendingDepartures: 2,
-    revenueTodayPaise: 500000
+    occupiedCount: 0,
+    occupancyPercent: 0,
+    pendingCheckins: 0,
+    pendingDepartures: 0,
+    revenueTodayPaise: 0
   });
 
   const loadPendingApprovals = async () => {
@@ -797,7 +797,7 @@ export const DashboardPage: React.FC = () => {
               title="Reservations"
               icon="📅"
               colorHex="#6d7fd1"
-              badgeCount={reservationsList.filter((r) => r.status === "confirmed").length || summary.pendingCheckins}
+              badgeCount={reservationsList.filter((r) => r.status === "confirmed").length}
               onClick={() => navigate("/reservations")}
             />
             {["owner", "manager", "reception"].includes(user?.role || "") && (
