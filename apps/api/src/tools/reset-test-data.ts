@@ -240,8 +240,34 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
   const filesToDeleteCount = targetFiles.length;
   const filesToDeleteBytes = targetFiles.reduce((s, f) => s + f.sizeBytes, 0);
 
-  // Load JSON client (always supported; in PG mode can also run SQL transaction)
+  // Load JSON client (or hydrate from Postgres app_state_collections + relational tables)
   const dbClient = new MemoryDbClient(dialect === "json" ? dataFilePath : ":memory:");
+  if (dialect === "postgres" && options.pgPool) {
+    const pgClient = await options.pgPool.connect();
+    try {
+      const snapRes = await pgClient.query(`SELECT collection_key, payload FROM app_state_collections`).catch(() => ({ rows: [] as any[] }));
+      for (const row of snapRes.rows) {
+        if (row.collection_key in dbClient.data && row.payload != null) {
+          (dbClient.data as any)[row.collection_key] = row.payload;
+        }
+      }
+      // Overlay authoritative relational tables if present
+      for (const [jsonKey, pgTbl] of [
+        ["users", "users"],
+        ["systemSettings", "system_settings"],
+        ["invoices", "invoices"],
+        ["externalPayments", "external_payments"],
+        ["auditLogs", "audit_logs"]
+      ] as const) {
+        const r = await pgClient.query(`SELECT * FROM "${pgTbl}"`).catch(() => null);
+        if (r && r.rows.length > 0) {
+          (dbClient.data as any)[jsonKey] = r.rows;
+        }
+      }
+    } finally {
+      pgClient.release();
+    }
+  }
 
   const data = dbClient.data;
   const epochSetting = (data.systemSettings || []).find(s => s.key === "data_epoch");
@@ -340,6 +366,11 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
     if (dialect === "json" && fs.existsSync(dataFilePath)) {
       const encPath = path.join(backupDir, `${path.basename(dataFilePath)}.enc`);
       encryptAndVerifyJsonBackup(dataFilePath, encPath, env);
+    } else if (dialect === "postgres") {
+      const pgSnapPath = path.join(backupDir, `${targetName}_snapshot.json`);
+      fs.writeFileSync(pgSnapPath, JSON.stringify(dbClient.data, null, 2), "utf8");
+      encryptAndVerifyJsonBackup(pgSnapPath, `${pgSnapPath}.enc`, env);
+      fs.unlinkSync(pgSnapPath);
     }
     const vaultBackupDir = path.join(backupDir, "vault");
     const backed = storage.backupTo(vaultBackupDir, storageCategories);
@@ -407,7 +438,15 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
 
       for (const entry of sortedClear) {
         if (entry.pgTable === "users") continue;
-        await client.query(`DELETE FROM "${entry.pgTable}"`);
+        await client.query(`SAVEPOINT sp_del`);
+        try {
+          await client.query(`DELETE FROM "${entry.pgTable}"`);
+          await client.query(`RELEASE SAVEPOINT sp_del`);
+        } catch (delErr: any) {
+          await client.query(`ROLLBACK TO SAVEPOINT sp_del`);
+          // Ignore missing optional tables; rethrow permission/constraint errors
+          if (delErr?.code !== "42P01") throw delErr;
+        }
       }
 
       if (options.simulateMidTransactionFailure) {
@@ -421,9 +460,51 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
       }
 
       // Reset rooms, tables, staff statuses
-      await client.query(`UPDATE "rooms" SET status = 'available', housekeeping_status = 'clean'`);
-      await client.query(`UPDATE "restaurant_tables" SET status = 'free', current_order_id = NULL`);
-      await client.query(`UPDATE "staff_statuses" SET on_duty = false, status = 'OFF_DUTY', manual_flag = false, break_expires_at = NULL`);
+      await client.query(`UPDATE "rooms" SET status = 'available', housekeeping_status = 'clean'`).catch(() => {});
+      await client.query(`UPDATE "restaurant_tables" SET status = 'free', current_order_id = NULL`).catch(() => {});
+      await client.query(`UPDATE "staff_statuses" SET on_duty = false, status = 'OFF_DUTY', manual_flag = false, break_expires_at = NULL`).catch(() => {});
+
+      // Sync cleared/reset collections into app_state_collections so pg-store hydrates clean state
+      for (const row of planRows) {
+        if (!row.jsonKey) continue;
+        if (row.action === "CLEAR") {
+          const emptyVal = row.jsonKey === "idempotencyRecords" ? {} : [];
+          await client.query(
+            `INSERT INTO app_state_collections (collection_key, payload, updated_at) VALUES ($1, $2::jsonb, NOW())
+             ON CONFLICT (collection_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+            [row.jsonKey, JSON.stringify(emptyVal)]
+          );
+        }
+      }
+      // Update modified KEEP collections in app_state_collections (rooms, tables, staffStatuses, staffLoads, users, systemSettings)
+      const nowPgIso = new Date().toISOString();
+      const updatedRooms = (data.rooms || []).map((r: any) => ({ ...r, status: "available", housekeeping_status: "clean", updated_at: nowPgIso }));
+      const updatedTables = (data.restaurantTables || []).map((t: any) => ({ ...t, status: "free", current_order_id: null, updated_at: nowPgIso }));
+      const updatedUsers = preset === "full-factory"
+        ? (data.users || []).filter((u: any) => !isDemoUser(u) && (data.roles || []).some((r: any) => r.id === u.role_id && r.name === "owner"))
+        : (data.users || []).filter((u: any) => !isDemoUser(u));
+      const keptIds = new Set(updatedUsers.map((u: any) => u.id));
+      const updatedStatuses = (data.staffStatuses || []).filter((s: any) => keptIds.has(s.user_id)).map((s: any) => ({ ...s, on_duty: false, status: "OFF_DUTY", manual_flag: false, break_expires_at: null, updated_at: nowPgIso }));
+      const updatedLoads = (data.staffLoads || []).filter((l: any) => keptIds.has(l.user_id)).map((l: any) => ({ ...l, current_load: 0, active_job_count: 0, is_carrying_order: false, updated_at: nowPgIso }));
+      const updatedSettings = [...(data.systemSettings || [])];
+      const epIdx = updatedSettings.findIndex((s: any) => s.key === "data_epoch");
+      if (epIdx >= 0) updatedSettings[epIdx] = { ...updatedSettings[epIdx], value: String(newDataEpoch), updated_at: nowPgIso };
+      else updatedSettings.push({ key: "data_epoch", value: String(newDataEpoch), updated_at: nowPgIso });
+
+      for (const [k, v] of [
+        ["rooms", updatedRooms],
+        ["restaurantTables", updatedTables],
+        ["users", updatedUsers],
+        ["staffStatuses", updatedStatuses],
+        ["staffLoads", updatedLoads],
+        ["systemSettings", updatedSettings]
+      ] as const) {
+        await client.query(
+          `INSERT INTO app_state_collections (collection_key, payload, updated_at) VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (collection_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+          [k, JSON.stringify(v)]
+        );
+      }
 
       // Purge pg-boss queues if pgboss schema exists
       const pgbossExists = await client.query(`SELECT 1 FROM information_schema.schemata WHERE schema_name = 'pgboss'`);
@@ -544,10 +625,12 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
     } as any
   ];
 
-  // Reset in-memory sequences and save
+  // Reset in-memory sequences and save (JSON mode only; Postgres already committed above)
   (dbClient as any).orderSequence = 0;
   (dbClient as any).invoiceSequence = 0;
-  dbClient.save();
+  if (dialect === "json") {
+    dbClient.save();
+  }
 
   // Delete vault files via StorageProvider
   storage.deleteFiles(storageCategories);
@@ -556,7 +639,22 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
   const verificationDetails: string[] = [];
   let verificationPassed = true;
 
-  const verifyDb = new MemoryDbClient(dialect === "json" ? dataFilePath : ":memory:");
+  let verifyDb = new MemoryDbClient(dialect === "json" ? dataFilePath : ":memory:");
+  if (dialect === "postgres" && options.pgPool) {
+    const pgClient = await options.pgPool.connect();
+    try {
+      const snapRes = await pgClient.query(`SELECT collection_key, payload FROM app_state_collections`).catch(() => ({ rows: [] as any[] }));
+      for (const row of snapRes.rows) {
+        if (row.collection_key in verifyDb.data && row.payload != null) {
+          (verifyDb.data as any)[row.collection_key] = row.payload;
+        }
+      }
+      const audRes = await pgClient.query(`SELECT * FROM audit_logs`).catch(() => ({ rows: [] as any[] }));
+      verifyDb.data.auditLogs = audRes.rows;
+    } finally {
+      pgClient.release();
+    }
+  }
   const vd = verifyDb.data;
 
   for (const row of planRows) {
