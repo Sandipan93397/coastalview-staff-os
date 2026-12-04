@@ -157,10 +157,11 @@ app.use(express.json({ limit: "25mb" }));
 app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 app.use(cookieParser(config.SESSION_SECRET));
 
-// Dedicated strict anti-brute force limiter for authentication
+// Dedicated strict anti-brute force limiter for authentication (skips successful logins)
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: Number(process.env.AUTH_RATE_LIMIT_MAX || 300),
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   skip: () => config.NODE_ENV === "test" || process.env.NODE_ENV === "development",
@@ -170,7 +171,8 @@ app.use("/api/v1/auth/login", authLimiter);
 
 const globalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: Number(process.env.GLOBAL_RATE_LIMIT_MAX || 10000),
+  max: Number(process.env.GLOBAL_RATE_LIMIT_MAX || 25000),
+  keyGenerator: (req) => String(req.cookies?.coastal_session || req.ip || "unknown"),
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) =>
@@ -186,7 +188,7 @@ app.use(globalLimiter);
 // Very high per-IP safety-net ceiling for guest portal ONLY (shared hotel WiFi); never used to identify or throttle guests
 const guestSafetyNetIpLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: Number(process.env.GUEST_IP_CEILING_MAX || 5000),
+  max: Number(process.env.GUEST_IP_CEILING_MAX || 20000),
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many requests from hotel network, please try again shortly." }
