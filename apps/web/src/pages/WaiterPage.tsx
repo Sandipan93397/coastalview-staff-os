@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
 import { useAlarm } from "../context/AlarmContext";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
+import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { MenuItemDTO, formatPaiseToINR } from "@coastal-view/shared";
 import { WAITER_COPY, WaiterLang } from "../components/waiter/waiterCopy";
 import {
@@ -536,6 +537,7 @@ export const WaiterPage: React.FC = () => {
 
   return (
     <div className={`min-h-screen pb-28 overflow-x-hidden ${pageBg}`}>
+      <AlarmBanner />
       {/* Toast */}
       {toast ? (
         <div role="status" className="fixed top-3 inset-x-4 z-50 max-w-md mx-auto rounded-2xl bg-[#122B4A] text-white px-4 py-3 text-sm font-bold shadow-xl text-center">

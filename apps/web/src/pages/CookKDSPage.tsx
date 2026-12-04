@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { useAlarm } from "../context/AlarmContext";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { StaffStatusBar } from "../components/routing/StaffStatusBar";
+import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { CookBoardResponseDTO, KotDTO } from "@coastal-view/shared";
 import {
   Flame,
@@ -382,6 +383,7 @@ export const CookKDSPage: React.FC = () => {
       onTouchEnd={handleTouchEnd}
       data-testid="cook-kds-page"
     >
+      <AlarmBanner />
       {/* Sound Unlock Banner */}
       {!audioUnlocked && (
         <button

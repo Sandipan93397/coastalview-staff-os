@@ -60,6 +60,8 @@ export function mapAlarmToDTO(alarm: AlarmRecord): AlarmDTO {
     offeredToUserId: alarm.offered_to_user_id || undefined,
     offerId: alarm.offer_id || undefined,
     expiresAt: alarm.expires_at || undefined,
+    alsoAlertedNames: alarm.also_alerted_names,
+    isOwnOrder: alarm.is_own_order,
     idempotencyKey: alarm.idempotency_key || undefined,
     seenBy: alarm.seen_by || undefined,
     seenAt: alarm.seen_at || undefined,

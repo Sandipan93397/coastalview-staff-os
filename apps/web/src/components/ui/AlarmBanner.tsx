@@ -18,6 +18,7 @@ export const AlarmBanner: React.FC = () => {
     seenAlarm,
     resolveAlarm,
     silenceAllAlarms,
+    resyncAll,
     dismissTestAlarm,
     toggleAudioMute,
     toggleStationMode,
@@ -26,6 +27,7 @@ export const AlarmBanner: React.FC = () => {
 
   const [claimLoading, setClaimLoading] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
+  const [rejectingOfferId, setRejectingOfferId] = useState<string | null>(null);
 
   if (!ringingAlarm && !claimedNotification && !testAlarmBanner) {
     return null;
@@ -38,6 +40,50 @@ export const AlarmBanner: React.FC = () => {
     setClaimLoading(false);
     if (!res.success) {
       setClaimError(res.error || "Claim failed");
+    }
+  };
+
+  const handleAcceptOffer = async (offerId: string) => {
+    setClaimLoading(true);
+    setClaimError(null);
+    try {
+      const res = await fetch(`/api/v1/routing/offers/${offerId}/accept`, {
+        method: "POST",
+        credentials: "include"
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setClaimError(data.error || "Already taken");
+      } else {
+        WebAlarmAudio.stopAlarm();
+      }
+      await resyncAll();
+    } catch {
+      setClaimError("Network error accepting offer");
+    } finally {
+      setClaimLoading(false);
+    }
+  };
+
+  const handleRejectOffer = async (offerId: string, reason: string) => {
+    setClaimLoading(true);
+    setClaimError(null);
+    try {
+      const res = await fetch(`/api/v1/routing/offers/${offerId}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ reason })
+      });
+      if (res.ok) {
+        setRejectingOfferId(null);
+        WebAlarmAudio.stopAlarm();
+      }
+      await resyncAll();
+    } catch {
+      setClaimError("Network error rejecting offer");
+    } finally {
+      setClaimLoading(false);
     }
   };
 
@@ -253,15 +299,66 @@ export const AlarmBanner: React.FC = () => {
               <span>Seen (60s)</span>
             </button>
 
-            {/* Atomic Claim & Silence Button */}
-            <button
-              onClick={() => handleClaim(ringingAlarm.id)}
-              disabled={claimLoading}
-              className="bg-amber-400 hover:bg-amber-300 active:scale-95 text-black font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-2"
-              title="Claim this task and silence alarm"
-            >
-              <span>🚨 Claim & Silence</span>
-            </button>
+            {/* Offer Accept / Reject (when routed job offer) or Atomic Claim & Silence */}
+            {ringingAlarm.offerId ? (
+              <>
+                <button
+                  onClick={() => handleAcceptOffer(ringingAlarm.offerId!)}
+                  disabled={claimLoading}
+                  data-testid="banner-accept-offer-btn"
+                  className="bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-white font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-1.5"
+                >
+                  <Check size={16} />
+                  <span>Accept</span>
+                </button>
+                <button
+                  onClick={() => setRejectingOfferId(ringingAlarm.offerId!)}
+                  disabled={claimLoading}
+                  data-testid="banner-reject-offer-btn"
+                  className="bg-black/40 hover:bg-black/60 text-white font-extrabold text-sm px-3.5 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-1.5"
+                >
+                  <X size={16} />
+                  <span>Reject</span>
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={() => handleClaim(ringingAlarm.id)}
+                disabled={claimLoading}
+                className="bg-amber-400 hover:bg-amber-300 active:scale-95 text-black font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-2"
+                title="Claim this task and silence alarm"
+              >
+                <span>🚨 Claim & Silence</span>
+              </button>
+            )}
+
+            {/* Quick Reject Reason Picker */}
+            {rejectingOfferId && ringingAlarm.offerId === rejectingOfferId && (
+              <div className="w-full flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[11px] font-bold text-white/90 mr-1">Reject reason:</span>
+                {[
+                  { id: "with_another_guest", label: "Busy / With guest" },
+                  { id: "out_of_stock", label: "Out of stock" },
+                  { id: "other", label: "Other" }
+                ].map(r => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => handleRejectOffer(rejectingOfferId, r.id)}
+                    className="px-2.5 py-1 rounded bg-white text-slate-900 text-xs font-bold hover:bg-amber-200 cursor-pointer"
+                  >
+                    {r.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setRejectingOfferId(null)}
+                  className="px-2 py-1 rounded bg-black/30 text-white text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
 
             {/* Resolve Button */}
             <button

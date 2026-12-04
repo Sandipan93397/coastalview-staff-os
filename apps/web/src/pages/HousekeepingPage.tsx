@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { StaffStatusBar } from "../components/routing/StaffStatusBar";
+import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { HousekeepingTaskDTO } from "@coastal-view/shared";
 import {
   ReadinessDonutDiagram,
@@ -303,6 +304,7 @@ export const HousekeepingPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#FDFBF7] text-[#122B4A] pb-24 overflow-x-hidden">
+      <AlarmBanner />
       {toast ? (
         <div role="status" className="fixed top-3 inset-x-4 z-50 max-w-md mx-auto rounded-2xl bg-[#122B4A] text-white px-4 py-3 text-sm font-bold shadow-xl text-center">
           {toast}
