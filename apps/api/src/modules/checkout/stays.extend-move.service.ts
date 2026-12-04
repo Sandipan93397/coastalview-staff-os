@@ -562,7 +562,7 @@ export function executeRoomMove(
     customDb.createHousekeepingTask({
       room_number: oldRoomNumber,
       type: "turnover" as any,
-      priority: "normal",
+      priority: "medium",
       note: `Room move cleanup: ${oldRoomNumber} -> ${targetRoom.room_number}`,
       source: "staff"
     });

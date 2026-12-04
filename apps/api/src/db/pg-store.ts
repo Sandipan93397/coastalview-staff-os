@@ -39,7 +39,9 @@ function getPool(): pg.Pool {
       connectionString: config.DATABASE_URL,
       max: 15,
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000
+      connectionTimeoutMillis: 8_000,
+      query_timeout: 8_000,
+      statement_timeout: 8_000
     });
   }
   return pool;
@@ -898,7 +900,14 @@ export function enqueuePostgresPersist(targetDb: MemoryDbClient): Promise<void> 
 
 export async function flushPostgresWrites(targetDb: MemoryDbClient): Promise<void> {
   if (!isPostgresStoreEnabled() || !initialized) return;
-  await enqueuePostgresPersist(targetDb);
+  try {
+    await Promise.race([
+      enqueuePostgresPersist(targetDb),
+      new Promise<void>(resolve => setTimeout(resolve, 6_000))
+    ]);
+  } catch (err) {
+    console.warn("[pg-store] flushPostgresWrites failed (continuing with in-memory state):", (err as Error)?.message || err);
+  }
 }
 
 /**
@@ -907,17 +916,24 @@ export async function flushPostgresWrites(targetDb: MemoryDbClient): Promise<voi
  */
 export async function refreshAuthFromPostgres(targetDb: MemoryDbClient): Promise<void> {
   if (!isPostgresStoreEnabled()) return;
-  if (initialized) {
-    await flushPostgresWrites(targetDb);
-  }
-  const client = await getPool().connect();
+  let client: pg.PoolClient | null = null;
   try {
-    const [rolesRes, usersRes, sessionsRes, shiftsRes, statusesRes] = await Promise.all([
-      client.query(`SELECT id, name, description, created_at FROM roles`),
-      client.query(`SELECT * FROM users`),
-      client.query(`SELECT * FROM user_sessions WHERE expires_at > NOW() - INTERVAL '1 day'`),
-      client.query(`SELECT * FROM staff_shifts`).catch(() => ({ rows: [] })),
-      client.query(`SELECT * FROM staff_statuses`).catch(() => ({ rows: [] }))
+    if (initialized) {
+      await flushPostgresWrites(targetDb);
+    }
+    client = await Promise.race([
+      getPool().connect(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("pg connect timeout")), 5_000))
+    ]);
+    const [rolesRes, usersRes, sessionsRes, shiftsRes, statusesRes] = await Promise.race([
+      Promise.all([
+        client.query(`SELECT id, name, description, created_at FROM roles`),
+        client.query(`SELECT * FROM users`),
+        client.query(`SELECT * FROM user_sessions WHERE expires_at > NOW() - INTERVAL '1 day'`),
+        client.query(`SELECT * FROM staff_shifts`).catch(() => ({ rows: [] })),
+        client.query(`SELECT * FROM staff_statuses`).catch(() => ({ rows: [] }))
+      ]),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("pg auth refresh query timeout")), 5_000))
     ]);
     if (rolesRes.rows.length > 0) {
       targetDb.data.roles = mergeById(
@@ -960,8 +976,16 @@ export async function refreshAuthFromPostgres(targetDb: MemoryDbClient): Promise
     for (const key of ["roles", "users", "userSessions", "staffShifts", "staffStatuses"] as Array<Extract<keyof DatabaseState, string>>) {
       lastSavedJsonByKey.set(key, JSON.stringify(targetDb.data[key]));
     }
+  } catch (err) {
+    console.warn("[pg-store] refreshAuthFromPostgres timed out or failed (using in-memory state):", (err as Error)?.message || err);
   } finally {
-    client.release();
+    if (client) {
+      try {
+        client.release();
+      } catch {
+        // ignore release errors
+      }
+    }
   }
 }
 
