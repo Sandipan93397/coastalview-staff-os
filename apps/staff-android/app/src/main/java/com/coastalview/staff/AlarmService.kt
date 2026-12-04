@@ -93,6 +93,8 @@ class AlarmService : Service() {
 
         val notification = buildOngoingNotification(alarmId, room, guest, category, items, payment, verification, isTest)
 
+        acquireWakeLock()
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -101,6 +103,24 @@ class AlarmService : Service() {
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
+        }
+
+        // Explicitly launch AlarmActivity when unlocked or allowed so it does not stay only as a notification
+        try {
+            val activityIntent = Intent(this, AlarmActivity::class.java).apply {
+                putExtra(EXTRA_ALARM_ID, alarmId)
+                putExtra(EXTRA_ROOM, room)
+                putExtra(EXTRA_GUEST_NAME, guest)
+                putExtra(EXTRA_CATEGORY, category)
+                putExtra(EXTRA_ITEMS, items)
+                putExtra(EXTRA_PAYMENT, payment)
+                putExtra(EXTRA_VERIFICATION, verification)
+                putExtra(EXTRA_IS_TEST, isTest)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            startActivity(activityIntent)
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct startActivity blocked by OS (relying on fullScreenIntent): ${e.message}")
         }
 
         startRinging(isTest, deliveryMode)
@@ -162,6 +182,23 @@ class AlarmService : Service() {
             Log.i(TAG, "Alarm sound started (isTest=$isTest, mode=$deliveryMode)")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start looping alarm audio: ${e.message}")
+            try {
+                val fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                if (fallbackUri != null) {
+                    mediaPlayer = MediaPlayer().apply {
+                        setDataSource(applicationContext, fallbackUri)
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                        )
+                        isLooping = !isTest
+                        prepare()
+                        start()
+                    }
+                }
+            } catch (_: Exception) {}
         }
     }
 

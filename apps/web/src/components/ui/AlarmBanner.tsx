@@ -123,8 +123,23 @@ export const AlarmBanner: React.FC = () => {
       ringingAlarm.title.includes("Online Booking") ||
       ringingAlarm.title.includes("BK-"));
 
+  const isFullScreenAlarm =
+    Boolean(ringingAlarm) &&
+    (ringingAlarm!.deliveryMode === "ring_critical" ||
+      ringingAlarm!.deliveryMode === "ring_urgent" ||
+      ringingAlarm!.urgency === "critical" ||
+      ringingAlarm!.urgency === "high" ||
+      Boolean(ringingAlarm!.offerId));
+
   return (
-    <div className="z-50 sticky top-[57px] left-0 right-0 shadow-md">
+    <div
+      className={
+        isFullScreenAlarm
+          ? "fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          : "z-50 sticky top-[57px] left-0 right-0 shadow-md"
+      }
+    >
+      <div className={isFullScreenAlarm ? "w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl border-2 border-red-400" : "w-full"}>
       {/* 0. Local-Only Test Alarm Banner */}
       {testAlarmBanner && (
         <div className="bg-indigo-700 text-white px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-2 border-b border-indigo-400">
@@ -373,6 +388,7 @@ export const AlarmBanner: React.FC = () => {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };
