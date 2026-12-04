@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { formatPaiseToINR, MenuItemDTO } from "@coastal-view/shared";
 import { POSModal } from "../components/ui/POSModal";
+import { TableBillModal } from "../components/ui/TableBillModal";
 import {
   Utensils,
   Layers,
@@ -21,6 +22,7 @@ import {
 interface TableData {
   id: string;
   tableNumber: string;
+  section?: string;
   capacity: number;
   status: "free" | "busy" | "bill_requested";
   currentOrderId: string | null;
@@ -93,6 +95,7 @@ export const RestaurantPage: React.FC = () => {
 
   // Modal State
   const [posModalOpen, setPosModalOpen] = useState(false);
+  const [billModalTable, setBillModalTable] = useState<string | null>(null);
   const [addItemModalOpen, setAddItemModalOpen] = useState(false);
   const [newItem, setNewItem] = useState({
     name: "",
@@ -183,25 +186,6 @@ export const RestaurantPage: React.FC = () => {
   }, [activeTab, loadTables, loadMenu, loadKots, loadDailySales, salesDate]);
 
   // Table status toggle
-  const updateTableStatus = async (tableNumber: string, status: "free" | "busy" | "bill_requested") => {
-    try {
-      const res = await fetch(`/api/v1/tables/${tableNumber}/status`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status })
-      });
-      if (res.ok) {
-        showBanner(`Table ${tableNumber} updated to ${status}.`);
-        loadTables();
-      } else {
-        const err = await res.json();
-        showBanner(err.error || "Failed to update table.", true);
-      }
-    } catch {
-      showBanner("Network error updating table.", true);
-    }
-  };
-
   // Toggle Sold Out
   const toggleSoldOut = async (itemId: string) => {
     try {
@@ -304,7 +288,7 @@ export const RestaurantPage: React.FC = () => {
                 Restaurant & POS Operations
               </h1>
               <p className="text-xs text-white/70">
-                12 Dine-in Tables · Live Menu Control · KOT Stream · Daily Revenue Analytics
+                10 Tables (8 Restaurant · 2 Mocktail Counter) · Live Menu Control · KOT Stream · Daily Revenue Analytics
               </p>
             </div>
           </div>
@@ -450,8 +434,15 @@ export const RestaurantPage: React.FC = () => {
                     className={`rounded-xl border p-3 flex flex-col justify-between shadow-xs transition-all hover:shadow-md ${borderClr}`}
                   >
                     <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-sm font-bold text-neutral-900">Table {table.tableNumber}</span>
+                      <div className="flex items-start justify-between mb-1.5">
+                        <div>
+                          <span className="text-sm font-bold text-neutral-900">
+                            {table.tableNumber.startsWith("MC-") ? `Mocktail Counter ${table.tableNumber.replace("MC-", "")}` : `Table ${table.tableNumber}`}
+                          </span>
+                          <div className="text-[10px] text-neutral-500">
+                            {table.section || (table.tableNumber.startsWith("MC-") ? "Mocktail Counter" : "Restaurant")}
+                          </div>
+                        </div>
                         <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full uppercase ${badgeClr}`}>
                           {table.status.replace("_", " ")}
                         </span>
@@ -493,16 +484,16 @@ export const RestaurantPage: React.FC = () => {
                       )}
                       {isBusy && (
                         <button
-                          onClick={() => updateTableStatus(table.tableNumber, "bill_requested")}
-                          className="w-full py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-semibold transition-all"
+                          onClick={() => setBillModalTable(table.tableNumber)}
+                          className="w-full py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-semibold transition-all cursor-pointer"
                         >
                           Request Bill
                         </button>
                       )}
                       {isBillReq && (
                         <button
-                          onClick={() => updateTableStatus(table.tableNumber, "free")}
-                          className="w-full py-1 bg-rose-600 hover:bg-rose-700 text-white rounded text-[11px] font-semibold transition-all"
+                          onClick={() => setBillModalTable(table.tableNumber)}
+                          className="w-full py-1 bg-rose-600 hover:bg-rose-700 text-white rounded text-[11px] font-semibold transition-all cursor-pointer"
                         >
                           Settle & Free
                         </button>
@@ -1042,6 +1033,19 @@ export const RestaurantPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      <TableBillModal
+        isOpen={Boolean(billModalTable)}
+        tableNumber={billModalTable}
+        onClose={() => setBillModalTable(null)}
+        onSuccess={msg => {
+          showBanner(msg);
+          loadTables();
+          loadKots();
+          loadDailySales(salesDate);
+        }}
+        onAddMoreItems={() => setPosModalOpen(true)}
+      />
     </div>
   );
 };

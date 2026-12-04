@@ -8,9 +8,9 @@ import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
 export const tablesRouter = Router();
 
 function getTableSection(tableNumber: string): string {
-  const num = Number(tableNumber);
-  if (!Number.isNaN(num) && num >= 7) return "Terrace";
-  return "Indoor";
+  const s = String(tableNumber).toLowerCase();
+  if (s.startsWith("mc-") || s.includes("mocktail")) return "Mocktail Counter";
+  return "Restaurant";
 }
 
 // GET /api/v1/tables — List all tables with section, timers, status, assignment, and active order stats
@@ -81,6 +81,96 @@ tablesRouter.get("/", requireAuth, requireRole(["waiter", "reception", "manager"
   });
 
   res.json({ tables: result });
+});
+
+// GET /api/v1/tables/:tableNumber/bill-preview — Consolidated KOT bill + occupied rooms for popup
+tablesRouter.get("/:tableNumber/bill-preview", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
+  const tableNumber = String(req.params.tableNumber);
+  const table = db.getRestaurantTables().find((t: any) => t.table_number === tableNumber);
+  if (!table) {
+    return res.status(404).json({ error: `Table ${tableNumber} not found.` });
+  }
+
+  const allOrders = db.getOrders();
+  const activeOrder =
+    (table.current_order_id
+      ? allOrders.find(o => o.id === table.current_order_id && o.status !== "cancelled")
+      : undefined) ||
+    allOrders.find(
+      o =>
+        o.table_number === tableNumber &&
+        !["cancelled", "rejected", "settled"].includes(o.status) &&
+        o.payment_status === "pending"
+    );
+
+  const items = activeOrder
+    ? db.getOrderItems(activeOrder.id).filter(oi => !oi.is_cancelled)
+    : [];
+  const kots = activeOrder
+    ? (db.data.kots || []).filter((k: any) => k.order_id === activeOrder.id)
+    : [];
+
+  const subtotalPaise = activeOrder?.subtotal_paise ?? items.reduce((s, i) => s + (i.total_paise || 0), 0);
+  const taxPaise =
+    activeOrder?.tax_paise ??
+    items.reduce((s, i) => s + Math.round(((i.total_paise || 0) * (i.tax_percent ?? 5)) / 100), 0);
+  const discountPaise = Number((activeOrder as any)?.discount_paise || 0);
+  const totalPaise = Math.max(0, subtotalPaise + taxPaise - discountPaise);
+
+  const waiterUser = activeOrder?.placed_by ? db.findUserById(activeOrder.placed_by) : undefined;
+
+  // Occupied rooms for "Attach to Room"
+  const occupiedRooms = db
+    .getRooms()
+    .filter(r => r.status === "occupied")
+    .map(r => {
+      const stay = db.findActiveStayByRoomId(r.id);
+      const guestName = stay?.lead_guest_name || (stay?.guest_id ? db.findGuestById(stay.guest_id)?.full_name : undefined) || "In-house Guest";
+      return {
+        roomId: r.id,
+        roomNumber: r.room_number,
+        stayId: stay?.id || null,
+        guestName
+      };
+    })
+    .filter(r => Boolean(r.stayId))
+    .sort((a, b) => a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }));
+
+  res.json({
+    table: {
+      tableNumber: table.table_number,
+      status: table.status,
+      capacity: table.capacity,
+      currentOrderId: activeOrder?.id || null
+    },
+    order: activeOrder
+      ? {
+          id: activeOrder.id,
+          orderNumber: activeOrder.order_number,
+          kotNumbers: kots.map((k: any) => k.kot_number).filter(Boolean),
+          waiterName: waiterUser?.full_name || activeOrder.placed_by_name || "Staff",
+          status: activeOrder.status,
+          paymentStatus: activeOrder.payment_status,
+          subtotalPaise,
+          taxPaise,
+          discountPaise,
+          discountReason: (activeOrder as any).discount_reason || null,
+          totalPaise,
+          createdAt: activeOrder.created_at
+        }
+      : null,
+    items: items.map(oi => ({
+      id: oi.id,
+      menuItemId: oi.menu_item_id,
+      itemName: oi.item_name,
+      quantity: oi.quantity,
+      unitPricePaise: oi.unit_price_paise,
+      taxPercent: oi.tax_percent ?? 5,
+      totalPaise: oi.total_paise,
+      notes: oi.notes || null
+    })),
+    occupiedRooms
+  });
 });
 
 // PATCH /api/v1/tables/:tableNumber/status — Update table status (free, busy, bill_requested, needs_cleaning)

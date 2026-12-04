@@ -55,14 +55,16 @@ describe("Tile 4: Restaurant Module, Tables POS, KOT Stream & Sales Analytics Te
   });
 
   describe("1. Table Management & Dine-in Layout", () => {
-    it("lists all 12 restaurant tables with live occupancy stats", async () => {
+    it("lists all 10 tables (8 restaurant + 2 mocktail counter) with live occupancy stats", async () => {
       const res = await request(app)
         .get("/api/v1/tables")
         .set("Cookie", managerCookie);
 
       expect([200, 201]).toContain(res.status);
       expect(Array.isArray(res.body.tables)).toBe(true);
-      expect(res.body.tables.length).toBeGreaterThanOrEqual(12);
+      expect(res.body.tables.length).toBe(10);
+      expect(res.body.tables.filter((t: any) => t.section === "Restaurant").length).toBe(8);
+      expect(res.body.tables.filter((t: any) => t.section === "Mocktail Counter").length).toBe(2);
 
       const t1 = res.body.tables.find((t: any) => t.tableNumber === "1");
       expect(t1).toBeDefined();

@@ -6225,13 +6225,46 @@ export class MemoryDbClient {
   ensureTables() {
     if (!this.data.restaurantTables || this.data.restaurantTables.length === 0) {
       const now = new Date().toISOString();
-      this.data.restaurantTables = Array.from({ length: 12 }, (_, i) => ({
+      const restaurantTables: RestaurantTableRecord[] = Array.from({ length: 8 }, (_, i) => ({
         id: "tbl_" + (i + 1),
         table_number: String(i + 1),
-        capacity: i < 4 ? 2 : i < 10 ? 4 : 6,
+        section: "Restaurant",
+        capacity: i < 4 ? 2 : 4,
         status: "free",
         updated_at: now
       }));
+      const mocktailCounters: RestaurantTableRecord[] = [1, 2].map(n => ({
+        id: `tbl_mc_${n}`,
+        table_number: `MC-${n}`,
+        section: "Mocktail Counter",
+        capacity: 2,
+        status: "free",
+        updated_at: now
+      }));
+      this.data.restaurantTables = [...restaurantTables, ...mocktailCounters];
+      this.save();
+    } else if (
+      this.data.restaurantTables.length === 12 &&
+      this.data.restaurantTables.every((t, idx) => t.id === `tbl_${idx + 1}`) &&
+      ["9", "10", "11", "12"].every(num => {
+        const tbl = this.data.restaurantTables.find(t => t.table_number === num);
+        return tbl && tbl.status === "free" && !tbl.current_order_id;
+      })
+    ) {
+      // Auto-migrate legacy default 12-table seed to 8 Restaurant + 2 Mocktail Counter
+      const now = new Date().toISOString();
+      const kept = this.data.restaurantTables
+        .filter(t => Number(t.table_number) <= 8)
+        .map(t => ({ ...t, section: "Restaurant" }));
+      const mocktailCounters: RestaurantTableRecord[] = [1, 2].map(n => ({
+        id: `tbl_mc_${n}`,
+        table_number: `MC-${n}`,
+        section: "Mocktail Counter",
+        capacity: 2,
+        status: "free",
+        updated_at: now
+      }));
+      this.data.restaurantTables = [...kept, ...mocktailCounters];
       this.save();
     }
   }

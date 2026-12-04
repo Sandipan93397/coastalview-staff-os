@@ -1408,3 +1408,146 @@ ordersRouter.get("/daily-sales", requireAuth, requireRole(["owner", "manager", "
   res.json({ success: true, summary });
 });
 
+// POST /api/v1/orders/:id/attach-room — Attach a table/takeaway bill to an occupied room's folio & free table
+ordersRouter.post("/:id/attach-room", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const { roomNumber } = req.body || {};
+  if (!roomNumber) {
+    return res.status(400).json({ error: "roomNumber is required." });
+  }
+
+  const order = db.findOrderById(orderId);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  if (order.status === "cancelled") return res.status(400).json({ error: "Cannot attach a cancelled order." });
+
+  const room = db.findRoomByNumber(String(roomNumber).trim());
+  if (!room || room.status !== "occupied") {
+    return res.status(400).json({ error: `Room ${roomNumber} is not currently occupied.` });
+  }
+  const stay = db.findActiveStayByRoomId(room.id);
+  if (!stay) {
+    return res.status(400).json({ error: `No active stay found for Room ${room.room_number}.` });
+  }
+
+  const prevTable = order.table_number;
+  order.target_type = "room";
+  order.room_id = room.id;
+  order.room_number = room.room_number;
+  order.stay_id = stay.id;
+  order.payment_status = "charged_to_room";
+  order.payment_mode = "room_bill";
+  if (prevTable) {
+    order.special_instructions = [order.special_instructions, `Attached from Table ${prevTable}`].filter(Boolean).join(" · ");
+    db.updateTableStatus(prevTable, "free", null);
+  }
+  order.updated_at = new Date().toISOString();
+
+  logAudit({
+    userId: req.user?.id,
+    action: "order:attached_to_room",
+    entityType: "order",
+    entityId: order.id,
+    afterState: { roomNumber: room.room_number, stayId: stay.id, fromTable: prevTable, totalPaise: order.total_paise },
+    ipAddress: req.ip
+  });
+  db.save();
+
+  res.json({
+    success: true,
+    orderId: order.id,
+    roomNumber: room.room_number,
+    stayId: stay.id,
+    freedTable: prevTable || null
+  });
+});
+
+// POST /api/v1/orders/:id/settle — Settle table/order bill directly and free table
+ordersRouter.post("/:id/settle", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const { paymentMode = "cash", discountPaise = 0, discountReason = "", cashPaise, upiPaise } = req.body || {};
+
+  const order = db.findOrderById(orderId);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  if (order.status === "cancelled") return res.status(400).json({ error: "Cannot settle a cancelled order." });
+
+  const disc = Math.max(0, Math.round(Number(discountPaise || 0)));
+  const isManagerOrOwner = req.user?.role === "manager" || req.user?.role === "owner";
+  if (disc > 0 && !String(discountReason).trim()) {
+    return res.status(400).json({ error: "Discount reason is required." });
+  }
+  if (disc > 50000 && !isManagerOrOwner) {
+    return res.status(403).json({ error: "Discounts over ₹500 require Manager or Owner approval." });
+  }
+
+  const baseTotal = (order.subtotal_paise || 0) + (order.tax_paise || 0);
+  const effectiveBase = baseTotal > 0 ? baseTotal : order.total_paise;
+  (order as any).discount_paise = disc;
+  (order as any).discount_reason = disc > 0 ? String(discountReason).trim() : null;
+  order.total_paise = Math.max(0, effectiveBase - disc);
+  order.payment_mode = String(paymentMode);
+  order.payment_status = paymentMode === "cash" ? "paid_cash" : paymentMode === "upi" ? "paid_upi" : "paid";
+  if (paymentMode === "split") {
+    (order as any).split_payment = { cashPaise: Number(cashPaise || 0), upiPaise: Number(upiPaise || 0) };
+  }
+  order.status = "settled";
+  order.updated_at = new Date().toISOString();
+
+  const prevTable = order.table_number;
+  if (prevTable) {
+    db.updateTableStatus(prevTable, "free", null);
+  }
+
+  logAudit({
+    userId: req.user?.id,
+    action: "order:settled",
+    entityType: "order",
+    entityId: order.id,
+    afterState: { paymentMode, paymentStatus: order.payment_status, discountPaise: disc, totalPaise: order.total_paise, freedTable: prevTable },
+    ipAddress: req.ip
+  });
+  db.save();
+
+  res.json({ success: true, orderId: order.id, totalPaise: order.total_paise, paymentStatus: order.payment_status, freedTable: prevTable || null });
+});
+
+// GET /api/v1/orders/:id/bill-pdf — Generate 80mm / A5 / A4 PDF KOT bill
+ordersRouter.get("/:id/bill-pdf", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), async (req: Request, res: Response) => {
+  const order = db.findOrderById(String(req.params.id));
+  if (!order) return res.status(404).json({ error: "Order not found." });
+
+  const format = String(req.query.format || "80mm");
+  const items = db.getOrderItems(order.id).filter(i => !i.is_cancelled);
+  const hotelName = db.getSettingValue<string>("hotel_name", "Coastal View Resort");
+  const gstin = db.getSettingValue<string>("hotel_gstin", "");
+  const subtotal = order.subtotal_paise ?? items.reduce((s, i) => s + i.total_paise, 0);
+  const tax = order.tax_paise ?? 0;
+  const discount = Number((order as any).discount_paise || 0);
+  const total = Math.max(0, subtotal + tax - discount);
+  const fmt = (p: number) => `₹${(p / 100).toFixed(2)}`;
+
+  const widthCss = format === "80mm" ? "width: 72mm; font-size: 11px;" : "width: 100%; font-size: 13px;";
+  const html = `<!doctype html><html><body style="font-family: monospace, sans-serif; margin: 12px; ${widthCss}">
+    <div style="text-align:center; border-bottom:1px dashed #333; padding-bottom:6px; margin-bottom:8px;">
+      <strong>${hotelName}</strong><br/>
+      ${gstin ? `<span>GSTIN: ${gstin}</span><br/>` : ""}
+      <span>KOT / Restaurant Bill · ${order.order_number}</span><br/>
+      <span>${order.table_number ? `Table ${order.table_number}` : order.room_number ? `Room ${order.room_number}` : "Takeaway"}</span>
+    </div>
+    <table width="100%" cellspacing="0" cellpadding="2">
+      ${items.map(i => `<tr><td>${i.quantity}x ${i.item_name}</td><td align="right">${fmt(i.total_paise)}</td></tr>`).join("")}
+    </table>
+    <div style="border-top:1px dashed #333; margin-top:8px; padding-top:6px;">
+      <div>Subtotal: <span style="float:right">${fmt(subtotal)}</span></div>
+      <div>Tax (GST): <span style="float:right">${fmt(tax)}</span></div>
+      ${discount > 0 ? `<div>Discount: <span style="float:right">-${fmt(discount)}</span></div>` : ""}
+      <div style="font-weight:bold; font-size:1.1em; margin-top:4px;">Total: <span style="float:right">${fmt(total)}</span></div>
+    </div>
+  </body></html>`;
+
+  const { generatePdfFromHtml } = await import("../printing/pdf-generator.service.js");
+  const pdf = await generatePdfFromHtml(html);
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `inline; filename="bill-${order.order_number}.pdf"`);
+  res.send(pdf);
+});
+
