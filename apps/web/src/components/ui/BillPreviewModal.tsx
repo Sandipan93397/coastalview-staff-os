@@ -85,12 +85,68 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
         .join("\n");
       const previewHtml = previewPaperRef.current?.outerHTML || "";
       const html = `<!doctype html><html><head><meta charset="utf-8"/><base href="${window.location.origin}/"/>${styleTags}</head><body style="margin:0;padding:12px;background:#fff;">${previewHtml}</body></html>`;
+      const invoiceData = {
+        documentType: "tax_invoice",
+        documentTitle: isGRC ? "GUEST REGISTRATION CARD" : "OFFICIAL TAX INVOICE",
+        invoiceNumber: groupBookingId,
+        invoiceDate: displayCheckIn,
+        hotel: {
+          name: displayName || hotelName || "HOTEL COASTAL VIEW",
+          address: address || "",
+          phones: phones || "",
+          email: "",
+          gstin: gstin || "",
+          brandColor: "#14307a"
+        },
+        customer: {
+          name: leadGuestName,
+          mobile: leadMobile
+        },
+        stay: {
+          checkInDate: displayCheckIn,
+          checkOutDate: displayCheckOut,
+          nights: allocations.reduce((s, a) => Math.max(s, a.nights || 0), 0),
+          paxCount: adultsCount + childrenCount,
+          roomsCount: allocations.length,
+          roomsBreakdown: allocations.map(a => `Room ${a.roomNumber}`).join(", ")
+        },
+        items: allocations.map(a => ({
+          description: `Room ${a.roomNumber} (${a.roomType || "Standard"})`,
+          subtitle: `${a.nights} Night(s)`,
+          ratePaise: a.rentPerNightPaise,
+          quantity: Math.max(1, a.nights || 1),
+          amountPaise: a.totalPaise,
+          taxRatePercent: 12
+        })),
+        subtotalPaise: netRoomRentPaise,
+        taxBreakdown: [
+          {
+            ratePercent: 12,
+            cgstPercent: 6,
+            sgstPercent: 6,
+            cgstPaise: Math.round(taxPaise / 2),
+            sgstPaise: taxPaise - Math.round(taxPaise / 2),
+            taxableAmountPaise: netRoomRentPaise,
+            totalTaxPaise: taxPaise
+          }
+        ],
+        advancePaise: advancePaidPaise,
+        totalReceiptPaise: grandTotalPaise,
+        paymentMode,
+        signatureLabels: {
+          customer: "Guest Signature",
+          manager: "Authorized Signatory / Stamp",
+          billSection: "BILL SECTION"
+        }
+      };
+
       const res = await fetch("/api/v1/printing/render-pdf", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
           html,
+          invoiceData,
           filename: `${isGRC ? "GRC" : "Bill"}-${groupBookingId}-${format}.pdf`,
           format
         })

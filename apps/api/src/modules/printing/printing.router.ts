@@ -243,18 +243,29 @@ printingRouter.get("/escpos/:id", requireAuth, requireRole(["owner", "manager", 
  */
 printingRouter.post("/render-pdf", requireAuth, async (req: Request, res: Response) => {
   try {
-    const { html, filename = "CoastalView-Bill.pdf", format = "A4" } = req.body || {};
-    if (!html || typeof html !== "string") {
-      return res.status(400).json({ error: "HTML content is required" });
+    const { html, invoiceData, filename = "CoastalView-Bill.pdf", format = "A4" } = req.body || {};
+    if ((!html || typeof html !== "string") && !invoiceData) {
+      return res.status(400).json({ error: "HTML content or invoiceData is required" });
     }
     const safeName = String(filename).replace(/[^a-zA-Z0-9._-]/g, "_") || "CoastalView-Bill.pdf";
-    const pdfOpts =
-      format === "80mm"
-        ? { width: "80mm", height: "297mm" }
-        : format === "A5"
-        ? { format: "A5" as const }
-        : { format: "A4" as const };
-    const pdfBuffer = await generatePdfFromHtml(html, pdfOpts);
+    const normFormat: PrintFormat =
+      String(format).toLowerCase() === "80mm"
+        ? "80mm"
+        : String(format).toLowerCase() === "a5"
+        ? "a5"
+        : "a4";
+    let pdfBuffer: Buffer;
+    if (invoiceData) {
+      pdfBuffer = await generateInvoicePdfFromData(invoiceData as PrintInvoiceData, html || "", normFormat);
+    } else {
+      const pdfOpts =
+        normFormat === "80mm"
+          ? { width: "80mm", height: "297mm" }
+          : normFormat === "a5"
+          ? { format: "A5" as const }
+          : { format: "A4" as const };
+      pdfBuffer = await generatePdfFromHtml(html, pdfOpts);
+    }
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
     res.setHeader("Content-Length", pdfBuffer.length);
