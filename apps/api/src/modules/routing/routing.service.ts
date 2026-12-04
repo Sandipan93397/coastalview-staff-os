@@ -392,15 +392,15 @@ function cancelOfferAlarm(offer: JobOfferRecord, reasonText: string, customDb: L
 }
 
 function getRejectedOrExpiredUserIdsForJob(jobId: string, customDb: LocalJsonDb): Set<string> {
-  // Never re-offer or re-ring any staff member who already received an offer for this job once
+  // Never re-offer to anyone who already rejected, expired, accepted, or currently has an active offer.
+  // Note: offers cancelled via "taken_by_other" may be re-offered only if the assignee later releases/ends shift.
   const offers = customDb.data.jobOffers?.filter(
     o =>
       o.job_id === jobId &&
       (o.status === "rejected" ||
         o.status === "expired" ||
         o.status === "accepted" ||
-        o.status === "offered" ||
-        o.status === "cancelled")
+        o.status === "offered")
   ) || [];
   return new Set(offers.map(o => o.user_id));
 }
