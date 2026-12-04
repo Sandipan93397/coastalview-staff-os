@@ -895,14 +895,14 @@ export const DashboardPage: React.FC = () => {
       </div>
 
       {/* Stage 8: Online Website Bookings Stream Alert */}
-      {reservationsList.some(r => r.source === "website") && (
+      {reservationsList.some(r => r.source === "website" && r.status !== "cancelled") && (
         <Card className="bg-[#eff6ff] border-2 border-[#3b82f6] p-4 shadow-sm animate-in fade-in">
           <div className="flex justify-between items-center mb-2 flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <span className="text-xl">🌐</span>
               <div>
                 <b className="text-sm font-bold text-[#1e40af]">
-                  Website Bookings ({reservationsList.filter(r => r.source === "website").length})
+                  Website Bookings ({reservationsList.filter(r => r.source === "website" && r.status !== "cancelled").length})
                 </b>
                 <p className="text-xs text-[#1e3a8a]">
                   Direct online reservations received from mandarmaniproject
@@ -914,7 +914,7 @@ export const DashboardPage: React.FC = () => {
             </Button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 mt-2">
-            {reservationsList.filter(r => r.source === "website").slice(0, 3).map(r => (
+            {reservationsList.filter(r => r.source === "website" && r.status !== "cancelled").slice(0, 3).map(r => (
               <div key={r.id} className="bg-white p-3 rounded-lg border border-blue-200 text-xs flex justify-between items-center shadow-2xs">
                 <div>
                   <div className="flex items-center gap-1.5 mb-1">

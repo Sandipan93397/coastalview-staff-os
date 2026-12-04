@@ -6031,17 +6031,17 @@ export class MemoryDbClient {
     if (res.status === "checked_in") throw new Error("Checked-in reservation cannot be cancelled directly; please check out instead");
 
     const now = new Date();
-    const rr = this.data.reservationRooms.find(r => r.reservation_id === resId);
+    const resRooms = this.data.reservationRooms.filter(r => r.reservation_id === resId);
     let feePaise = 0;
-    if (rr) {
-      const policy = this.getSettingValue<string>("cancellation_policy", "24h_full_refund");
-      const checkInDate = new Date(rr.check_in_date);
-      const hoursUntilCheckIn = (checkInDate.getTime() - now.getTime()) / (1000 * 60 * 60);
+    const policy = this.getSettingValue<string>("cancellation_policy", "24h_full_refund");
+    for (const rr of resRooms) {
+      if (feePaise === 0) {
+        const checkInDate = new Date(rr.check_in_date);
+        const hoursUntilCheckIn = (checkInDate.getTime() - now.getTime()) / (1000 * 60 * 60);
 
-      if (policy === "non_refundable" || policy === "first_night_fee") {
-        feePaise = rr.rate_per_night_paise;
-      } else {
-        if (hoursUntilCheckIn < 24) {
+        if (policy === "non_refundable" || policy === "first_night_fee") {
+          feePaise = rr.rate_per_night_paise;
+        } else if (hoursUntilCheckIn < 24) {
           feePaise = rr.rate_per_night_paise;
         }
       }
@@ -6148,9 +6148,11 @@ export class MemoryDbClient {
           continue;
         }
 
-        // Check active reservations
+        // Check active reservations (must also ensure parent reservation is not cancelled/checked_out)
         const activeResRoom = reservationRooms.find(rr => {
           if (rr.room_id !== room.id || !["confirmed", "held"].includes(rr.status)) return false;
+          const resObj = reservations.find(r => r.id === rr.reservation_id);
+          if (!resObj || resObj.status === "cancelled" || resObj.status === "checked_out") return false;
           return d >= rr.check_in_date && d < rr.check_out_date;
         });
 

@@ -97,7 +97,17 @@ export const InventoryPage: React.FC = () => {
   const [rcvPriceRs, setRcvPriceRs] = useState("240");
   const [rcvSupplierId, setRcvSupplierId] = useState("");
   const [rcvBillNumber, setRcvBillNumber] = useState("");
+  const [rcvPurchasedBy, setRcvPurchasedBy] = useState("");
   const [rcvPayStatus, setRcvPayStatus] = useState<"paid" | "unpaid" | "partly">("paid");
+
+  // Add New Inventory Item Form (with initial price & buyer name)
+  const [showAddItem, setShowAddItem] = useState(false);
+  const [addName, setAddName] = useState("");
+  const [addCatId, setAddCatId] = useState("");
+  const [addUnit, setAddUnit] = useState("kg");
+  const [addInitQty, setAddInitQty] = useState("1");
+  const [addPriceRs, setAddPriceRs] = useState("");
+  const [addPurchasedBy, setAddPurchasedBy] = useState("");
 
   // Recipe Form / Wizard
   const [recMenuItemId, setRecMenuItemId] = useState("");
@@ -217,6 +227,7 @@ export const InventoryPage: React.FC = () => {
       body: JSON.stringify({
         supplierId: rcvSupplierId || null,
         billNumber: rcvBillNumber || null,
+        purchasedByName: rcvPurchasedBy.trim() || null,
         paymentStatus: rcvPayStatus,
         postImmediately: true,
         lines: [
@@ -232,6 +243,63 @@ export const InventoryPage: React.FC = () => {
     const data = await res.json();
     if (!res.ok) return setError(data.error || "Failed to receive stock");
     showToast(`Received ${rcvQty} ${rcvUnit} (${data.receipt?.receipt_number})`);
+    setRcvPurchasedBy("");
+    setRcvBillNumber("");
+    loadAll();
+  };
+
+  const handleAddInventoryItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addName.trim()) return setError("Item name is required");
+    const unitToBase: Record<string, { stockUnit: string; baseUnit: string }> = {
+      kg: { stockUnit: "kg", baseUnit: "g" },
+      g: { stockUnit: "g", baseUnit: "g" },
+      litre: { stockUnit: "litre", baseUnit: "ml" },
+      ml: { stockUnit: "ml", baseUnit: "ml" },
+      pcs: { stockUnit: "pcs", baseUnit: "pcs" }
+    };
+    const u = unitToBase[addUnit] || { stockUnit: addUnit, baseUnit: addUnit };
+    const catId = addCatId || categories[0]?.id || "cat_dry";
+    const createRes = await fetch("/api/v1/inventory/items", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: addName.trim(),
+        categoryId: catId,
+        stockUnit: u.stockUnit,
+        baseUnit: u.baseUnit
+      })
+    });
+    const createData = await createRes.json();
+    if (!createRes.ok) return setError(createData.error || "Failed to add item");
+
+    const qtyNum = Number(addInitQty || 0);
+    const priceNum = Number(addPriceRs || 0);
+    if (qtyNum > 0 && createData.item?.id) {
+      await fetch("/api/v1/inventory/purchases", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          purchasedByName: addPurchasedBy.trim() || null,
+          paymentStatus: "paid",
+          postImmediately: true,
+          lines: [
+            {
+              inventoryItemId: createData.item.id,
+              quantity: qtyNum,
+              unit: u.stockUnit,
+              unitPricePaise: Math.round(priceNum * 100)
+            }
+          ]
+        })
+      });
+    }
+    showToast(`Added "${addName.trim()}"${addPurchasedBy.trim() ? ` (Bought by ${addPurchasedBy.trim()})` : ""}`);
+    setAddName("");
+    setAddPriceRs("");
+    setAddPurchasedBy("");
+    setAddInitQty("1");
+    setShowAddItem(false);
     loadAll();
   };
 
@@ -405,7 +473,50 @@ export const InventoryPage: React.FC = () => {
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </select>
+            {isManagerOrOwner && (
+              <Button size="sm" onClick={() => setShowAddItem(s => !s)}>
+                {showAddItem ? "Close" : "+ Add Item & Price"}
+              </Button>
+            )}
           </div>
+          {showAddItem && isManagerOrOwner && (
+            <form onSubmit={handleAddInventoryItem} className="p-3 rounded-xl bg-[#faf6ee] border border-[#e1d8c6] grid gap-2.5 sm:grid-cols-3 text-xs">
+              <div>
+                <label className="block font-semibold mb-1">Item Name *</label>
+                <input type="text" value={addName} onChange={e => setAddName(e.target.value)} placeholder="e.g. Paneer, Cooking Oil" className="w-full border border-[#e1d8c6] rounded-lg px-2.5 py-1.5 bg-white" required />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Category</label>
+                <select value={addCatId || categories[0]?.id || ""} onChange={e => setAddCatId(e.target.value)} className="w-full border border-[#e1d8c6] rounded-lg px-2.5 py-1.5 bg-white">
+                  {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Unit &amp; Qty</label>
+                <div className="flex gap-1.5">
+                  <input type="number" step="0.01" min="0" value={addInitQty} onChange={e => setAddInitQty(e.target.value)} className="flex-1 border border-[#e1d8c6] rounded-lg px-2 py-1.5 bg-white" />
+                  <select value={addUnit} onChange={e => setAddUnit(e.target.value)} className="w-20 border border-[#e1d8c6] rounded-lg px-1.5 py-1.5 bg-white">
+                    <option value="kg">kg</option>
+                    <option value="g">g</option>
+                    <option value="litre">litre</option>
+                    <option value="ml">ml</option>
+                    <option value="pcs">pcs</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Item Price (₹ / {addUnit}) *</label>
+                <input type="number" step="0.01" min="0" value={addPriceRs} onChange={e => setAddPriceRs(e.target.value)} placeholder="e.g. 320" className="w-full border border-[#e1d8c6] rounded-lg px-2.5 py-1.5 bg-white" required />
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">Bought By (Name) *</label>
+                <input type="text" value={addPurchasedBy} onChange={e => setAddPurchasedBy(e.target.value)} placeholder="Who bought this item?" className="w-full border border-[#e1d8c6] rounded-lg px-2.5 py-1.5 bg-white" required />
+              </div>
+              <div className="flex items-end">
+                <Button type="submit" size="sm" className="w-full">Save Item &amp; Purchase</Button>
+              </div>
+            </form>
+          )}
           <div className="space-y-2">
             {filteredItems.map(item => (
               <div key={item.id} className="border border-[#e1d8c6] rounded-lg p-2.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -874,6 +985,13 @@ export const InventoryPage: React.FC = () => {
             <div>
               <label className="block text-xs font-semibold mb-1">Unit Price (₹)</label>
               <input type="number" step="0.01" min="0" value={rcvPriceRs} onChange={e => setRcvPriceRs(e.target.value)} className="w-full border border-[#e1d8c6] rounded-lg px-2.5 py-2 text-xs" required />
+              <div className="text-[11px] text-[#6b7468] mt-1">
+                Total Cost: <strong>{formatPaiseToINR(Math.round((Number(rcvQty || 0) * Number(rcvPriceRs || 0)) * 100))}</strong>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Bought By (Person Name)</label>
+              <input type="text" value={rcvPurchasedBy} onChange={e => setRcvPurchasedBy(e.target.value)} placeholder="Who bought this item? (e.g. Ramesh)" className="w-full border border-[#e1d8c6] rounded-lg px-2.5 py-2 text-xs" />
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Bill Number</label>
@@ -931,9 +1049,21 @@ export const InventoryPage: React.FC = () => {
           <Card className="p-3 space-y-2">
             <h2 className="text-sm font-bold text-[#14307a]">Recent Receipts ({receipts.length})</h2>
             {receipts.map(r => (
-              <div key={r.id} className="border border-[#e1d8c6] rounded p-2 text-xs flex justify-between">
-                <span><strong>{r.receipt_number}</strong> · {r.receipt_date} ({r.status})</span>
-                <span>{formatPaiseToINR(r.total_paise || 0)}</span>
+              <div key={r.id} className="border border-[#e1d8c6] rounded p-2 text-xs flex flex-wrap justify-between items-center gap-2">
+                <div>
+                  <span><strong>{r.receipt_number}</strong> · {r.receipt_date} ({r.status})</span>
+                  {r.purchased_by_name && (
+                    <span className="ml-2 px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 text-[10px] font-semibold">
+                      Bought by: {r.purchased_by_name}
+                    </span>
+                  )}
+                  {Array.isArray(r.lines) && r.lines.length > 0 && (
+                    <div className="text-[11px] text-[#6b7468] mt-0.5">
+                      {r.lines.map((l: any) => `${l.item_name || l.inventory_item_id}: ${l.purchase_qty_display} ${l.purchase_unit} @ ${formatPaiseToINR(l.unit_price_paise || 0)}`).join(" · ")}
+                    </div>
+                  )}
+                </div>
+                <span className="font-bold">{formatPaiseToINR(r.total_paise || 0)}</span>
               </div>
             ))}
           </Card>

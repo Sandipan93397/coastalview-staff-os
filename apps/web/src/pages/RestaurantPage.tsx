@@ -95,6 +95,11 @@ export const RestaurantPage: React.FC = () => {
 
   // Modal State
   const [posModalOpen, setPosModalOpen] = useState(false);
+  const [posTableNumber, setPosTableNumber] = useState<string | null>(null);
+  const [showAddTable, setShowAddTable] = useState(false);
+  const [newTableNum, setNewTableNum] = useState("");
+  const [newTableCap, setNewTableCap] = useState("4");
+  const [newTableSection, setNewTableSection] = useState("Restaurant");
   const [billModalTable, setBillModalTable] = useState<string | null>(null);
   const [addItemModalOpen, setAddItemModalOpen] = useState(false);
   const [newItem, setNewItem] = useState({
@@ -385,21 +390,28 @@ export const RestaurantPage: React.FC = () => {
           <div className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-neutral-900">Dining Floor (12 Tables)</h2>
+                <h2 className="text-base font-bold text-neutral-900">Dining Floor ({tables.length} Tables)</h2>
                 <p className="text-xs text-neutral-500">
                   Real-time occupancy status, active table folios, and quick action controls.
                 </p>
               </div>
-              <div className="flex items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
                 <span className="flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Free
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span> Busy
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span> Occupied
                 </span>
                 <span className="flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span> Bill Requested
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAddTable(s => !s)}
+                  className="px-2.5 py-1 bg-[#14307a] hover:bg-[#0f245c] text-white rounded-md font-semibold cursor-pointer"
+                >
+                  {showAddTable ? "Cancel" : "+ Add Table"}
+                </button>
                 <button
                   onClick={loadTables}
                   className="p-1.5 text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100 rounded-md"
@@ -409,6 +421,75 @@ export const RestaurantPage: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {showAddTable && (
+              <form
+                onSubmit={async e => {
+                  e.preventDefault();
+                  if (!newTableNum.trim()) return;
+                  const res = await fetch("/api/v1/tables", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      tableNumber: newTableNum.trim(),
+                      capacity: Number(newTableCap) || 4,
+                      section: newTableSection
+                    })
+                  });
+                  const data = await res.json();
+                  if (!res.ok) {
+                    showBanner(data.error || "Failed to add table.", true);
+                    return;
+                  }
+                  showBanner(`Table ${data.table?.table_number || newTableNum} added!`);
+                  setNewTableNum("");
+                  setShowAddTable(false);
+                  loadTables();
+                }}
+                className="p-3 rounded-xl bg-neutral-50 border border-neutral-200 flex flex-wrap items-end gap-2.5 text-xs"
+              >
+                <div>
+                  <label className="block font-semibold mb-1">Table Name / Number *</label>
+                  <input
+                    type="text"
+                    value={newTableNum}
+                    onChange={e => setNewTableNum(e.target.value)}
+                    placeholder="e.g. 9 or Garden-1"
+                    className="border border-neutral-300 rounded-md px-2.5 py-1.5 bg-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Capacity</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="20"
+                    value={newTableCap}
+                    onChange={e => setNewTableCap(e.target.value)}
+                    className="w-20 border border-neutral-300 rounded-md px-2.5 py-1.5 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Section</label>
+                  <select
+                    value={newTableSection}
+                    onChange={e => setNewTableSection(e.target.value)}
+                    className="border border-neutral-300 rounded-md px-2.5 py-1.5 bg-white"
+                  >
+                    <option value="Restaurant">Restaurant</option>
+                    <option value="Mocktail Counter">Mocktail Counter</option>
+                    <option value="Outdoor">Outdoor</option>
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-bold cursor-pointer"
+                >
+                  Save Extra Table
+                </button>
+              </form>
+            )}
 
             {/* Tables Grid */}
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
@@ -444,7 +525,7 @@ export const RestaurantPage: React.FC = () => {
                           </div>
                         </div>
                         <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full uppercase ${badgeClr}`}>
-                          {table.status.replace("_", " ")}
+                          {table.status === "busy" ? "Occupied" : table.status.replace("_", " ")}
                         </span>
                       </div>
                       <p className="text-[11px] text-neutral-500 mb-2">Cap: {table.capacity} Guests</p>
@@ -475,9 +556,10 @@ export const RestaurantPage: React.FC = () => {
                       {isFree && (
                         <button
                           onClick={() => {
+                            setPosTableNumber(table.tableNumber);
                             setPosModalOpen(true);
                           }}
-                          className="w-full py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold transition-all"
+                          className="w-full py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold transition-all cursor-pointer"
                         >
                           Seat & Order
                         </button>
@@ -913,7 +995,11 @@ export const RestaurantPage: React.FC = () => {
       {/* POS Modal for Placing Orders */}
       <POSModal
         isOpen={posModalOpen}
-        onClose={() => setPosModalOpen(false)}
+        defaultTableNumber={posTableNumber}
+        onClose={() => {
+          setPosModalOpen(false);
+          setPosTableNumber(null);
+        }}
         onOrderSuccess={() => {
           showBanner("Order submitted to kitchen successfully!");
           loadTables();
@@ -1044,7 +1130,10 @@ export const RestaurantPage: React.FC = () => {
           loadKots();
           loadDailySales(salesDate);
         }}
-        onAddMoreItems={() => setPosModalOpen(true)}
+        onAddMoreItems={() => {
+          setPosTableNumber(billModalTable);
+          setPosModalOpen(true);
+        }}
       />
     </div>
   );

@@ -492,10 +492,17 @@ inventoryRouter.post("/suppliers/:id/payments", requireInventoryManage, (req: Re
 
 inventoryRouter.get("/purchases", requireInventoryView, (_req: Request, res: Response) => {
   ensureInventorySeeded(db);
-  const receipts = (db.data.purchaseReceipts || []).map(r => ({
-    ...r,
-    lines: (db.data.purchaseLines || []).filter(l => l.purchase_receipt_id === r.id)
-  }));
+  const itemsMap = new Map((db.data.inventoryItems || []).map(i => [i.id, i.name]));
+  const receipts = (db.data.purchaseReceipts || []).map(r => {
+    const buyer = (r as any).purchased_by_name || (r.received_by ? db.findUserById(r.received_by)?.full_name : null) || null;
+    return {
+      ...r,
+      purchased_by_name: buyer,
+      lines: (db.data.purchaseLines || [])
+        .filter(l => l.purchase_receipt_id === r.id)
+        .map(l => ({ ...l, item_name: itemsMap.get(l.inventory_item_id) || l.inventory_item_id }))
+    };
+  });
   res.json({ receipts });
 });
 
@@ -588,6 +595,7 @@ inventoryRouter.post("/purchases", requireInventoryStockWrite, (req: Request, re
     total_paise: totalPaise,
     expense_id: null,
     received_by: req.user?.id || null,
+    purchased_by_name: b.purchasedByName ? String(b.purchasedByName).trim() : (req.user?.fullName || null),
     notes: b.notes || null,
     created_at: now,
     updated_at: now

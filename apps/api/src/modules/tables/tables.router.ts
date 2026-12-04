@@ -312,6 +312,35 @@ tablesRouter.post("/assign", requireAuth, requireRole(["manager", "owner"]), (re
   res.json({ success: true, assignedCount: tblSet.size });
 });
 
+// POST /api/v1/tables — Add an extra restaurant table / mocktail counter (Manager/Owner only)
+tablesRouter.post("/", requireAuth, requireRole(["manager", "owner"]), (req: Request, res: Response) => {
+  const { tableNumber, capacity = 4, section } = req.body || {};
+  const cleanNum = String(tableNumber || "").trim();
+  if (!cleanNum) {
+    return res.status(400).json({ error: "Table number/name is required." });
+  }
+  const existing = db.getRestaurantTables().find(
+    (t: any) => String(t.table_number).toLowerCase() === cleanNum.toLowerCase()
+  );
+  if (existing) {
+    return res.status(409).json({ error: `Table ${cleanNum} already exists.` });
+  }
+  const created = db.addRestaurantTable(cleanNum, Math.max(1, Number(capacity) || 4)) as any;
+  if (section) {
+    created.section = String(section).trim();
+    db.save();
+  }
+  logAudit({
+    userId: req.user?.id,
+    action: "table:created",
+    entityType: "table",
+    entityId: created.id,
+    afterState: { tableNumber: created.table_number, capacity: created.capacity, section: created.section },
+    ipAddress: req.ip
+  });
+  res.status(201).json({ success: true, table: created });
+});
+
 // POST /api/v1/tables/:tableNumber/request-bill — Notifies cashier/manager & returns table total
 tablesRouter.post("/:tableNumber/request-bill", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
   const tableNumber = String(req.params.tableNumber);

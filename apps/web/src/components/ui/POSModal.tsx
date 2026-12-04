@@ -8,6 +8,7 @@ interface POSModalProps {
   isOpen: boolean;
   onClose: () => void;
   defaultRoomNumber?: string;
+  defaultTableNumber?: string | null;
   onOrderSuccess?: () => void;
 }
 
@@ -15,13 +16,19 @@ export const POSModal: React.FC<POSModalProps> = ({
   isOpen,
   onClose,
   defaultRoomNumber,
+  defaultTableNumber,
   onOrderSuccess
 }) => {
   const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItemDTO[]>([]);
   const [activeCategory, setActiveCategory] = useState<string>("all");
   const [occupiedRooms, setOccupiedRooms] = useState<RoomDTO[]>([]);
+  const [tablesList, setTablesList] = useState<{ id: string; tableNumber: string; section?: string; status: string }[]>([]);
+  const [targetMode, setTargetMode] = useState<"dine_in" | "room" | "takeaway">(
+    defaultTableNumber ? "dine_in" : defaultRoomNumber ? "room" : "dine_in"
+  );
   const [selectedRoomNumber, setSelectedRoomNumber] = useState<string>(defaultRoomNumber || "");
+  const [selectedTableNumber, setSelectedTableNumber] = useState<string>(defaultTableNumber || "");
   const [cart, setCart] = useState<{ [itemId: string]: number }>({});
   const [kitchenNotes, setKitchenNotes] = useState("");
   const [loading, setLoading] = useState(false);
@@ -57,7 +64,25 @@ export const POSModal: React.FC<POSModalProps> = ({
         }
       })
       .catch(() => {});
-  }, [isOpen, defaultRoomNumber]);
+
+    // Load Restaurant Tables
+    fetch("/api/v1/tables")
+      .then(res => res.json())
+      .then(data => {
+        const tbls = data.tables || [];
+        setTablesList(tbls);
+        if (defaultTableNumber) {
+          setTargetMode("dine_in");
+          setSelectedTableNumber(defaultTableNumber);
+        } else if (defaultRoomNumber) {
+          setTargetMode("room");
+          setSelectedRoomNumber(defaultRoomNumber);
+        } else if (!selectedTableNumber && tbls.length > 0) {
+          setSelectedTableNumber(tbls[0].tableNumber);
+        }
+      })
+      .catch(() => {});
+  }, [isOpen, defaultRoomNumber, defaultTableNumber]);
 
   if (!isOpen) return null;
 
@@ -85,14 +110,23 @@ export const POSModal: React.FC<POSModalProps> = ({
   const gstPaise = Math.round(subtotalPaise * 0.05); // 5% Food GST
   const totalPayablePaise = subtotalPaise + gstPaise;
 
-  const handlePlaceOrder = async (method: "room_bill" | "cash" | "upi") => {
+  const handlePlaceOrder = async (method: "room_bill" | "cash" | "upi" | "pending") => {
     setErrorMsg("");
     if (cartEntries.length === 0) {
       setErrorMsg("Please add at least one item to the cart.");
       return;
     }
 
-    const targetType = method === "room_bill" ? "room" : (selectedRoomNumber ? "room" : "takeaway");
+    if (targetMode === "dine_in" && !selectedTableNumber) {
+      setErrorMsg("Please select a table.");
+      return;
+    }
+    if (targetMode === "room" && !selectedRoomNumber) {
+      setErrorMsg("Please select an occupied room.");
+      return;
+    }
+
+    const targetType = targetMode;
 
     setLoading(true);
     try {
@@ -101,9 +135,10 @@ export const POSModal: React.FC<POSModalProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           targetType,
-          roomNumber: selectedRoomNumber || undefined,
+          roomNumber: targetType === "room" ? selectedRoomNumber : undefined,
+          tableNumber: targetType === "dine_in" ? selectedTableNumber : undefined,
           items: cartEntries.map(e => ({ menuItemId: e.item.id, quantity: e.qty })),
-          paymentMethod: method,
+          paymentMethod: targetType === "dine_in" ? "pending" : method,
           notes: kitchenNotes || undefined
         })
       });
@@ -117,7 +152,12 @@ export const POSModal: React.FC<POSModalProps> = ({
 
       setPlacedKOT({
         orderNumber: data.order.orderNumber,
-        room: selectedRoomNumber ? `Room ${selectedRoomNumber}` : "Takeaway",
+        room:
+          targetType === "dine_in"
+            ? `Table ${selectedTableNumber} (Occupied)`
+            : targetType === "room"
+            ? `Room ${selectedRoomNumber}`
+            : "Takeaway",
         totalPaise: data.order.totalPaise,
         items: cartEntries.map(e => ({ name: e.item.name, quantity: e.qty }))
       });
@@ -276,23 +316,63 @@ export const POSModal: React.FC<POSModalProps> = ({
           {/* Cart & Billing Target Panel */}
           <div className="bg-[#f3ece0]/40 p-3.5 rounded-xl border border-[#e1d8c6] flex flex-col justify-between space-y-3">
             <div>
-              {/* Room Target */}
-              <div className="mb-3">
-                <label className="text-xs font-semibold text-[#6b7468] block mb-1">
-                  Target Room / Guest:
+              {/* Target Type Switcher: Table (Dine-in) | Room | Takeaway */}
+              <div className="mb-3 space-y-2">
+                <label className="text-xs font-semibold text-[#6b7468] block">
+                  Order Target:
                 </label>
-                <select
-                  value={selectedRoomNumber}
-                  onChange={(e) => setSelectedRoomNumber(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#e1d8c6] rounded-lg font-semibold"
-                >
-                  <option value="">— None (Direct Takeaway) —</option>
-                  {occupiedRooms.map(r => (
-                    <option key={r.id} value={r.roomNumber}>
-                      Room {r.roomNumber} ({r.currentStay?.guestName || "Occupied"})
-                    </option>
-                  ))}
-                </select>
+                <div className="grid grid-cols-3 gap-1 bg-white p-1 rounded-lg border border-[#e1d8c6] text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setTargetMode("dine_in")}
+                    className={`py-1.5 rounded-md cursor-pointer ${targetMode === "dine_in" ? "bg-[#14307a] text-white" : "text-[#6b7468]"}`}
+                  >
+                    Table
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTargetMode("room")}
+                    className={`py-1.5 rounded-md cursor-pointer ${targetMode === "room" ? "bg-[#14307a] text-white" : "text-[#6b7468]"}`}
+                  >
+                    Room
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTargetMode("takeaway")}
+                    className={`py-1.5 rounded-md cursor-pointer ${targetMode === "takeaway" ? "bg-[#14307a] text-white" : "text-[#6b7468]"}`}
+                  >
+                    Takeaway
+                  </button>
+                </div>
+
+                {targetMode === "dine_in" && (
+                  <select
+                    value={selectedTableNumber}
+                    onChange={(e) => setSelectedTableNumber(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#e1d8c6] rounded-lg font-semibold"
+                  >
+                    {tablesList.map(t => (
+                      <option key={t.id} value={t.tableNumber}>
+                        {t.tableNumber.startsWith("MC-") ? `Mocktail Counter ${t.tableNumber.replace("MC-", "")}` : `Table ${t.tableNumber}`} ({t.status === "busy" ? "Occupied" : t.status})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {targetMode === "room" && (
+                  <select
+                    value={selectedRoomNumber}
+                    onChange={(e) => setSelectedRoomNumber(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#e1d8c6] rounded-lg font-semibold"
+                  >
+                    {occupiedRooms.length === 0 && <option value="">No occupied rooms</option>}
+                    {occupiedRooms.map(r => (
+                      <option key={r.id} value={r.roomNumber}>
+                        Room {r.roomNumber} ({r.currentStay?.guestName || "Occupied"})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {/* Cart List */}
@@ -361,36 +441,57 @@ export const POSModal: React.FC<POSModalProps> = ({
 
               {/* Action Buttons */}
               <div className="space-y-1.5 pt-1">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={loading || cartEntries.length === 0 || !selectedRoomNumber}
-                  onClick={() => handlePlaceOrder("room_bill")}
-                  className="w-full min-h-[44px]"
-                >
-                  Charge to Room Bill (Add to Folio)
-                </Button>
+                {targetMode === "dine_in" && (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={loading || cartEntries.length === 0 || !selectedTableNumber}
+                      onClick={() => handlePlaceOrder("pending")}
+                      className="w-full min-h-[44px]"
+                    >
+                      Place Table Order (Occupy &amp; Send to Kitchen)
+                    </Button>
+                    <p className="text-[10px] text-[#6b7468] text-center">
+                      Table will be marked Occupied. Set Cash / UPI / Card / Room Charge when requesting the bill.
+                    </p>
+                  </>
+                )}
 
-                <div className="flex gap-1.5">
+                {targetMode === "room" && (
                   <Button
-                    variant="navy"
+                    variant="primary"
                     size="sm"
-                    disabled={loading || cartEntries.length === 0}
-                    onClick={() => handlePlaceOrder("cash")}
-                    className="flex-1 min-h-[38px] text-[11px]"
+                    disabled={loading || cartEntries.length === 0 || !selectedRoomNumber}
+                    onClick={() => handlePlaceOrder("room_bill")}
+                    className="w-full min-h-[44px]"
                   >
-                    Direct Cash
+                    Charge to Room Bill (Add to Folio)
                   </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={loading || cartEntries.length === 0}
-                    onClick={() => handlePlaceOrder("upi")}
-                    className="flex-1 min-h-[38px] text-[11px]"
-                  >
-                    Direct UPI
-                  </Button>
-                </div>
+                )}
+
+                {targetMode === "takeaway" && (
+                  <div className="flex gap-1.5">
+                    <Button
+                      variant="navy"
+                      size="sm"
+                      disabled={loading || cartEntries.length === 0}
+                      onClick={() => handlePlaceOrder("cash")}
+                      className="flex-1 min-h-[38px] text-[11px]"
+                    >
+                      Direct Cash
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={loading || cartEntries.length === 0}
+                      onClick={() => handlePlaceOrder("upi")}
+                      className="flex-1 min-h-[38px] text-[11px]"
+                    >
+                      Direct UPI
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
