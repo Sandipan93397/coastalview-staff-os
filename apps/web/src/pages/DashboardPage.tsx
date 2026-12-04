@@ -1537,7 +1537,32 @@ export const DashboardPage: React.FC = () => {
                 >
                   Order Food to this Room (POS)
                 </Button>
-                <Button variant="navy" className="w-full">
+                <Button
+                  variant="navy"
+                  className="w-full"
+                  onClick={async () => {
+                    try {
+                      const res = await fetch("/api/v1/housekeeping/service-request", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          roomNumber: selectedRoom.roomNumber,
+                          type: "cleaning",
+                          note: `Room ${selectedRoom.roomNumber} cleaning requested from front desk`
+                        })
+                      });
+                      const data = await res.json();
+                      if (!res.ok) {
+                        setStatusMessage(data.error || "Failed to request housekeeping cleaning.");
+                        return;
+                      }
+                      setStatusMessage(`Housekeeping cleaning requested for Room ${selectedRoom.roomNumber}.`);
+                      setModalOpen(false);
+                    } catch {
+                      setStatusMessage("Network error requesting housekeeping cleaning.");
+                    }
+                  }}
+                >
                   Request Housekeeping Cleaning
                 </Button>
                 <Button
