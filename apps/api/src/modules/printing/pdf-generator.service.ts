@@ -75,7 +75,7 @@ export async function generateInvoicePdfWithPdfKit(
     const is80mm = format === "80mm";
     const isA5 = format === "a5";
     const pageSize: [number, number] | "A4" | "A5" = is80mm ? [226.77, 680] : isA5 ? "A5" : "A4";
-    const margin = is80mm ? 12 : isA5 ? 22 : 30;
+    const margin = is80mm ? 10 : isA5 ? 20 : 28;
 
     const doc = new PDFDocument({ size: pageSize, margin, bufferPages: true });
     const chunks: Buffer[] = [];
@@ -85,8 +85,10 @@ export async function generateInvoicePdfWithPdfKit(
 
     const pageW = doc.page.width - margin * 2;
     const navy = data.hotel.brandColor || "#14307a";
+    const gold = "#d97706";
     const borderClr = "#cbd5e1";
     const lightBg = "#f8fafc";
+    const sandBg = "#faf6ee";
 
     const docTitle =
       data.documentTitle ||
@@ -100,105 +102,133 @@ export async function generateInvoicePdfWithPdfKit(
         ? "ADVANCE RECEIPT"
         : "GST INVOICE");
 
-    // 1. Header Banner
-    doc.rect(margin, margin, pageW, is80mm ? 54 : 62).fill(navy);
-    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(is80mm ? 10 : 14);
-    doc.text(data.hotel.name || "Hotel Coastal View", margin + 8, margin + 8, {
-      width: pageW - (is80mm ? 16 : 130)
+    // Subtle outer frame for A4 / A5
+    if (!is80mm) {
+      doc.rect(margin - 6, margin - 6, pageW + 12, doc.page.height - (margin - 6) * 2).stroke("#e2e8f0");
+    }
+
+    // 1. Header Banner + Gold Accent Bar
+    const headerH = is80mm ? 54 : 68;
+    doc.rect(margin, margin, pageW, headerH).fill(navy);
+    doc.rect(margin, margin + headerH, pageW, 2.5).fill(gold);
+
+    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(is80mm ? 10 : isA5 ? 13 : 15);
+    doc.text((data.hotel.name || "HOTEL COASTAL VIEW").toUpperCase(), margin + 10, margin + 9, {
+      width: pageW - (is80mm ? 20 : 165)
     });
-    doc.font("Helvetica").fontSize(is80mm ? 6.5 : 8);
-    doc.text(
-      [data.hotel.address, data.hotel.phones ? `Ph: ${data.hotel.phones}` : "", data.hotel.email || ""]
-        .filter(Boolean)
-        .join(" | "),
-      margin + 8,
-      margin + (is80mm ? 22 : 27),
-      { width: pageW - (is80mm ? 16 : 130) }
-    );
+    doc.font("Helvetica").fontSize(is80mm ? 6.5 : 8).fillColor("#e2e8f0");
+    const contactLine = [
+      data.hotel.address,
+      data.hotel.phones ? `Ph: ${data.hotel.phones}` : "",
+      data.hotel.email || ""
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    doc.text(contactLine, margin + 10, margin + (is80mm ? 22 : 29), {
+      width: pageW - (is80mm ? 20 : 165)
+    });
     if (data.hotel.gstin) {
-      doc.text(`GSTIN: ${data.hotel.gstin}`, margin + 8, margin + (is80mm ? 38 : 44), {
-        width: pageW - 16
-      });
+      doc.fillColor("#fde68a").font("Helvetica-Bold").fontSize(is80mm ? 6.5 : 8).text(
+        `GSTIN: ${data.hotel.gstin}`,
+        margin + 10,
+        margin + (is80mm ? 40 : 49),
+        { width: pageW - (is80mm ? 20 : 165) }
+      );
     }
 
     if (!is80mm) {
-      doc.font("Helvetica-Bold").fontSize(11).text(docTitle, margin + pageW - 130, margin + 10, {
-        width: 122,
-        align: "right"
-      });
-      doc.font("Helvetica").fontSize(8.5).text(`No: ${data.invoiceNumber}`, margin + pageW - 130, margin + 26, {
-        width: 122,
-        align: "right"
-      });
+      const badgeW = isA5 ? 128 : 152;
+      const badgeX = margin + pageW - badgeW - 8;
+      doc.roundedRect(badgeX, margin + 8, badgeW, data.isDuplicate ? 50 : 40, 4).fill("#0f245c");
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(isA5 ? 9 : 10.5).text(
+        docTitle,
+        badgeX + 6,
+        margin + 13,
+        { width: badgeW - 12, align: "center" }
+      );
+      doc.font("Helvetica").fontSize(8).fillColor("#cbd5e1").text(
+        `No: ${data.invoiceNumber}`,
+        badgeX + 6,
+        margin + 28,
+        { width: badgeW - 12, align: "center" }
+      );
       if (data.isDuplicate) {
-        doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#fde047").text("DUPLICATE COPY", margin + pageW - 130, margin + 40, {
-          width: 122,
-          align: "right"
-        });
+        doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#fde047").text(
+          "DUPLICATE COPY",
+          badgeX + 6,
+          margin + 42,
+          { width: badgeW - 12, align: "center" }
+        );
       }
     }
 
-    let y = margin + (is80mm ? 60 : 70);
+    let y = margin + headerH + 10;
 
-    // 2. Customer & Stay Box
-    const infoH = is80mm ? 68 : 66;
+    // 2. Customer & Stay 2-Column Boxed Grid
+    const infoH = is80mm ? 66 : 74;
     doc.rect(margin, y, pageW, infoH).fillAndStroke(lightBg, borderClr);
-    doc.fillColor("#0f172a").font("Helvetica").fontSize(is80mm ? 7 : 8.5);
     const colMid = margin + pageW / 2;
-    const padX = 8;
+    if (!is80mm) {
+      doc.moveTo(colMid, y).lineTo(colMid, y + infoH).stroke(borderClr);
+    }
+    const padX = 9;
 
     if (is80mm) {
-      doc.font("Helvetica-Bold").text(`${docTitle} · ${data.invoiceNumber}`, margin + 6, y + 5, { width: pageW - 12 });
+      doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(7).text(`${docTitle} · ${data.invoiceNumber}`, margin + 6, y + 5, { width: pageW - 12 });
       doc.font("Helvetica").text(`Guest: ${data.customer.name} (${data.customer.mobile || "-"})`, margin + 6, y + 17, { width: pageW - 12 });
       doc.text(`Date: ${data.invoiceDate}${data.stay ? ` | ${data.stay.roomsBreakdown}` : ""}`, margin + 6, y + 29, { width: pageW - 12 });
       if (data.stay) {
         doc.text(`In: ${data.stay.checkInDate}  Out: ${data.stay.checkOutDate} (${data.stay.nights}N)`, margin + 6, y + 41, { width: pageW - 12 });
       }
     } else {
-      const leftW = pageW / 2 - 14;
-      const rightW = pageW / 2 - 14;
-      doc.font("Helvetica-Bold").text("Customer Name: ", margin + padX, y + 7, { continued: true }).font("Helvetica").text(data.customer.name || "-", { width: leftW });
-      doc.font("Helvetica-Bold").text("Mobile: ", margin + padX, y + 21, { continued: true }).font("Helvetica").text(data.customer.mobile || "-", { width: leftW });
+      const leftW = pageW / 2 - 16;
+      const rightW = pageW / 2 - 16;
+      doc.fillColor(navy).font("Helvetica-Bold").fontSize(7.5).text("GUEST DETAILS", margin + padX, y + 6);
+      doc.text("STAY & INVOICE DETAILS", colMid + padX, y + 6);
+
+      doc.fillColor("#0f172a").fontSize(isA5 ? 8 : 8.5);
+      doc.font("Helvetica-Bold").text("Name: ", margin + padX, y + 19, { continued: true }).font("Helvetica").text(data.customer.name || "-", { width: leftW });
+      doc.font("Helvetica-Bold").text("Mobile: ", margin + padX, y + 32, { continued: true }).font("Helvetica").text(data.customer.mobile || "-", { width: leftW });
+      doc.font("Helvetica-Bold").text("Customer GSTIN: ", margin + padX, y + 45, { continued: true }).font("Helvetica").text(data.customer.gstin || "N/A", { width: leftW });
       if (data.stay) {
-        doc.font("Helvetica-Bold").text("Check-In: ", margin + padX, y + 35, { continued: true }).font("Helvetica").text(`${data.stay.checkInDate} | Pax: ${data.stay.paxCount}`, { width: leftW });
-        doc.font("Helvetica-Bold").text("Rooms: ", margin + padX, y + 49, { continued: true }).font("Helvetica").text(data.stay.roomsBreakdown || "-", { width: leftW });
+        doc.font("Helvetica-Bold").text("Pax: ", margin + padX, y + 58, { continued: true }).font("Helvetica").text(`${data.stay.paxCount} Guest(s) · ${data.stay.roomsBreakdown || "-"}`, { width: leftW });
       }
 
-      doc.font("Helvetica-Bold").text("Invoice Date: ", colMid + padX, y + 7, { continued: true }).font("Helvetica").text(data.invoiceDate, { width: rightW });
-      doc.font("Helvetica-Bold").text("Customer GSTIN: ", colMid + padX, y + 21, { continued: true }).font("Helvetica").text(data.customer.gstin || "N/A", { width: rightW });
+      doc.font("Helvetica-Bold").text("Invoice Date: ", colMid + padX, y + 19, { continued: true }).font("Helvetica").text(data.invoiceDate, { width: rightW });
       if (data.stay) {
-        doc.font("Helvetica-Bold").text("Check-Out: ", colMid + padX, y + 35, { continued: true }).font("Helvetica").text(`${data.stay.checkOutDate} (${data.stay.nights} Night${data.stay.nights === 1 ? "" : "s"})`, { width: rightW });
+        doc.font("Helvetica-Bold").text("Check-In: ", colMid + padX, y + 32, { continued: true }).font("Helvetica").text(data.stay.checkInDate, { width: rightW });
+        doc.font("Helvetica-Bold").text("Check-Out: ", colMid + padX, y + 45, { continued: true }).font("Helvetica").text(`${data.stay.checkOutDate} (${data.stay.nights} Night${data.stay.nights === 1 ? "" : "s"})`, { width: rightW });
       }
       if (data.paymentMode) {
-        doc.font("Helvetica-Bold").text("Payment: ", colMid + padX, y + 49, { continued: true }).font("Helvetica").text(data.paymentMode.toUpperCase(), { width: rightW });
+        doc.font("Helvetica-Bold").text("Payment Mode: ", colMid + padX, y + 58, { continued: true }).font("Helvetica").text(data.paymentMode.toUpperCase(), { width: rightW });
       }
     }
 
     y += infoH + 10;
 
-    // 3. Items Table Header
-    const descW = is80mm ? pageW * 0.48 : pageW * 0.54;
-    const rateW = is80mm ? pageW * 0.22 : pageW * 0.16;
+    // 3. Items Table Header with Column Dividers
+    const descW = is80mm ? pageW * 0.46 : pageW * 0.52;
+    const rateW = is80mm ? pageW * 0.22 : pageW * 0.17;
     const qtyW = is80mm ? pageW * 0.1 : pageW * 0.1;
     const amtW = pageW - descW - rateW - qtyW;
     const rowH = is80mm ? 18 : 22;
 
     doc.rect(margin, y, pageW, rowH).fill(navy);
     doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(is80mm ? 7 : 8.5);
-    doc.text("DESCRIPTION", margin + 6, y + 6, { width: descW - 8 });
-    doc.text("RATE", margin + descW, y + 6, { width: rateW - 4, align: "right" });
+    doc.text("DESCRIPTION", margin + 7, y + 6, { width: descW - 10 });
+    doc.text("RATE (Rs.)", margin + descW, y + 6, { width: rateW - 6, align: "right" });
     doc.text("QTY", margin + descW + rateW, y + 6, { width: qtyW - 4, align: "center" });
-    doc.text("AMOUNT", margin + descW + rateW + qtyW, y + 6, { width: amtW - 6, align: "right" });
+    doc.text("AMOUNT", margin + descW + rateW + qtyW, y + 6, { width: amtW - 7, align: "right" });
     y += rowH;
 
-    // 4. Items Rows
+    // 4. Items Rows with Vertical Dividers
     doc.font("Helvetica").fontSize(is80mm ? 7 : 8.5);
     data.items.forEach((item, idx) => {
       const descText = item.subtitle ? `${item.description}\n${item.subtitle}` : item.description;
-      const textHeight = doc.heightOfString(descText, { width: descW - 10 });
+      const textHeight = doc.heightOfString(descText, { width: descW - 12 });
       const thisRowH = Math.max(rowH, textHeight + 10);
 
-      if (y + thisRowH > doc.page.height - margin - 110) {
+      if (y + thisRowH > doc.page.height - margin - 125) {
         doc.addPage();
         y = margin;
       }
@@ -207,18 +237,22 @@ export async function generateInvoicePdfWithPdfKit(
         doc.rect(margin, y, pageW, thisRowH).fill(lightBg);
       }
       doc.rect(margin, y, pageW, thisRowH).stroke(borderClr);
+      doc.moveTo(margin + descW, y).lineTo(margin + descW, y + thisRowH).stroke(borderClr);
+      doc.moveTo(margin + descW + rateW, y).lineTo(margin + descW + rateW, y + thisRowH).stroke(borderClr);
+      doc.moveTo(margin + descW + rateW + qtyW, y).lineTo(margin + descW + rateW + qtyW, y + thisRowH).stroke(borderClr);
+
       doc.fillColor("#0f172a");
-      doc.text(descText, margin + 6, y + 5, { width: descW - 10 });
-      doc.text(fmtRs(item.ratePaise), margin + descW, y + 5, { width: rateW - 4, align: "right" });
+      doc.text(descText, margin + 7, y + 5, { width: descW - 12 });
+      doc.text(fmtRs(item.ratePaise), margin + descW, y + 5, { width: rateW - 6, align: "right" });
       doc.text(String(item.quantity).padStart(2, "0"), margin + descW + rateW, y + 5, { width: qtyW - 4, align: "center" });
-      doc.font("Helvetica-Bold").text(fmtRs(item.amountPaise), margin + descW + rateW + qtyW, y + 5, { width: amtW - 6, align: "right" });
+      doc.font("Helvetica-Bold").text(fmtRs(item.amountPaise), margin + descW + rateW + qtyW, y + 5, { width: amtW - 7, align: "right" });
       doc.font("Helvetica");
       y += thisRowH;
     });
 
-    y += 8;
+    y += 10;
 
-    // 5. Totals & Tax Summary Box
+    // 5. Totals & Side Notes Section
     const summaryLines: Array<{ label: string; value: string; bold?: boolean }> = [
       { label: "SUB-TOTAL", value: fmtRs(data.subtotalPaise) }
     ];
@@ -240,45 +274,61 @@ export async function generateInvoicePdfWithPdfKit(
     }
     summaryLines.push({ label: "TOTAL RECEIPT", value: fmtRs(data.totalReceiptPaise), bold: true });
 
-    const sumLineH = is80mm ? 14 : 17;
-    const sumBoxW = is80mm ? pageW : Math.min(260, pageW * 0.55);
+    const sumLineH = is80mm ? 14 : 18;
+    const sumBoxW = is80mm ? pageW : Math.min(250, pageW * 0.50);
     const sumBoxX = margin + pageW - sumBoxW;
-    const sumBoxH = summaryLines.length * sumLineH + 10;
+    const sumBoxH = summaryLines.length * sumLineH + 8;
+
+    // Left notes box on A4 / A5
+    if (!is80mm) {
+      const notesW = pageW - sumBoxW - 12;
+      doc.rect(margin, y, notesW, sumBoxH).fillAndStroke(sandBg, borderClr);
+      doc.fillColor(navy).font("Helvetica-Bold").fontSize(8).text("BILLING NOTES & SUMMARY", margin + 9, y + 7);
+      doc.fillColor("#334155").font("Helvetica").fontSize(8);
+      let ny = y + 21;
+      if (data.totalInWords) {
+        doc.font("Helvetica-Bold").text("Amount in Words:", margin + 9, ny, { width: notesW - 18 });
+        ny = doc.y + 1;
+        doc.font("Helvetica").text(data.totalInWords, margin + 9, ny, { width: notesW - 18 });
+        ny = doc.y + 6;
+      }
+      doc.text(`Check-Out Time: ${data.hotel.checkoutTime || "9:30 A.M."}`, margin + 9, ny, { width: notesW - 18 });
+      doc.text("Computer generated official receipt.", margin + 9, doc.y + 3, { width: notesW - 18 });
+    }
 
     doc.rect(sumBoxX, y, sumBoxW, sumBoxH).fillAndStroke(lightBg, borderClr);
-    let sy = y + 6;
+    let sy = y + 5;
     for (const sl of summaryLines) {
       if (sl.bold) {
-        doc.rect(sumBoxX, sy - 2, sumBoxW, sumLineH + 2).fill(navy);
+        doc.rect(sumBoxX, sy - 1, sumBoxW, sumLineH + 4).fill(navy);
         doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(is80mm ? 8 : 9.5);
       } else {
         doc.fillColor("#1e293b").font("Helvetica").fontSize(is80mm ? 7 : 8.5);
       }
-      doc.text(sl.label, sumBoxX + 8, sy + 1, { width: sumBoxW * 0.58 });
-      doc.text(sl.value, sumBoxX + sumBoxW * 0.58, sy + 1, { width: sumBoxW * 0.42 - 8, align: "right" });
+      doc.text(sl.label, sumBoxX + 8, sy + 2, { width: sumBoxW * 0.56 });
+      doc.text(sl.value, sumBoxX + sumBoxW * 0.56, sy + 2, { width: sumBoxW * 0.44 - 8, align: "right" });
       sy += sumLineH;
     }
 
     y += sumBoxH + 10;
 
-    // 6. Total in words
-    if (data.totalInWords) {
-      doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(is80mm ? 7 : 8.5)
-        .text("Total Receipt Rupees (in words): ", margin, y, { continued: true })
+    if (is80mm && data.totalInWords) {
+      doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(7)
+        .text("In Words: ", margin, y, { continued: true })
         .font("Helvetica").text(data.totalInWords, { width: pageW });
-      y += 22;
+      y += 18;
     }
 
     // 7. Signatures & Footer
     if (!is80mm) {
-      const signY = Math.max(y + 16, doc.page.height - margin - 65);
-      doc.moveTo(margin, signY).lineTo(margin + pageW, signY).stroke(borderClr);
+      const signY = Math.max(y + 18, doc.page.height - margin - 62);
+      doc.moveTo(margin + 10, signY + 18).lineTo(margin + 130, signY + 18).stroke("#94a3b8");
+      doc.moveTo(margin + pageW - 140, signY + 18).lineTo(margin + pageW - 10, signY + 18).stroke("#94a3b8");
       doc.fillColor("#475569").font("Helvetica-Bold").fontSize(8);
-      doc.text(data.signatureLabels?.customer || "CUSTOMER'S SIGN", margin, signY + 24, { width: pageW / 3 });
-      doc.text(data.signatureLabels?.manager || "MANAGER", margin + pageW / 3, signY + 24, { width: pageW / 3, align: "center" });
-      doc.text(data.signatureLabels?.billSection || "BILL SECTION", margin + (pageW * 2) / 3, signY + 24, { width: pageW / 3, align: "right" });
-      doc.font("Helvetica").fontSize(7.5).text(
-        `CHECK OUT TIME ${data.hotel.checkoutTime || "9:30 A.M."} · ${data.hotel.name} · Page 1 of 1`,
+      doc.text(data.signatureLabels?.customer || "CUSTOMER'S SIGN", margin + 10, signY + 23, { width: 120, align: "center" });
+      doc.text(data.signatureLabels?.manager || "AUTHORIZED SIGNATORY", margin + pageW - 140, signY + 23, { width: 130, align: "center" });
+      doc.font("Helvetica").fontSize(7.5).fillColor("#64748b").text(
+        `Thank you for staying with ${data.hotel.name} · Page 1 of 1`,
         margin,
         signY + 42,
         { width: pageW, align: "center" }
