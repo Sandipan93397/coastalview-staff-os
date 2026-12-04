@@ -41,6 +41,7 @@ export const CookKDSPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [filterMode, setFilterMode] = useState<BoardFilter>("mine");
+  const [searchQuery, setSearchQuery] = useState("");
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [audioUnlocked, setAudioUnlocked] = useState(WebAlarmAudio.isAudioUnlocked());
 
@@ -110,12 +111,6 @@ export const CookKDSPage: React.FC = () => {
     const unsubscribe = subscribeKitchenUpdates(() => {
       fetchBoard();
     });
-    const handleResume = () => {
-      if (document.visibilityState === "hidden") return;
-      fetchBoard();
-    };
-    window.addEventListener("coastal:app-resume", handleResume);
-    window.addEventListener("focus", handleResume);
     const safetyPoll = setInterval(() => {
       fetchBoard();
     }, 30_000);
@@ -125,8 +120,6 @@ export const CookKDSPage: React.FC = () => {
 
     return () => {
       unsubscribe();
-      window.removeEventListener("coastal:app-resume", handleResume);
-      window.removeEventListener("focus", handleResume);
       clearInterval(safetyPoll);
       clearInterval(clockTick);
     };
@@ -364,15 +357,32 @@ export const CookKDSPage: React.FC = () => {
   const getTargetLabel = (t: KotDTO) =>
     t.tableNumber ? `TABLE ${t.tableNumber}` : t.roomNumber ? `ROOM ${t.roomNumber}` : "TAKEAWAY";
 
-  const incomingForYou = board?.incomingForYou || [];
-  const preparingMine = board?.preparingMine || [];
-  const readyForPickup = board?.readyForPickup || [];
+  const matchesSearch = (t: KotDTO) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      t.kotNumber.toLowerCase().includes(q) ||
+      (t.roomNumber || "").toLowerCase().includes(q) ||
+      (t.tableNumber || "").toLowerCase().includes(q) ||
+      (t.waiterName || "").toLowerCase().includes(q) ||
+      t.items.some(i => i.itemName.toLowerCase().includes(q))
+    );
+  };
+
+  const incomingForYou = (board?.incomingForYou || []).filter(matchesSearch);
+  const preparingMine = (board?.preparingMine || [])
+    .filter(matchesSearch)
+    .sort((a, b) => new Date(a.acceptedAt || a.createdAt).getTime() - new Date(b.acceptedAt || b.createdAt).getTime());
+  const readyForPickup = (board?.readyForPickup || []).filter(matchesSearch);
   const allKitchenOthers = (board?.allKitchen || []).filter(
-    k => !k.offeredToMe && !k.assignedToMe
+    k => !k.offeredToMe && !k.assignedToMe && matchesSearch(k)
   );
 
   const amberMin = board?.timerThresholds?.amberMinutes ?? 10;
   const redMin = board?.timerThresholds?.redMinutes ?? 20;
+  const overdueCount = (board?.preparingMine || []).filter(
+    k => getElapsedSeconds(k.acceptedAt || k.createdAt) >= redMin * 60
+  ).length;
   const isTrulyEmpty =
     !loading &&
     sseStatus === "live" &&
@@ -579,6 +589,46 @@ export const CookKDSPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Kitchen Summary KPI Strip + Quick Search */}
+      <div className="px-3 pt-2.5 space-y-2">
+        <div className="grid grid-cols-4 gap-1.5 text-center">
+          <div className="bg-orange-950/60 border border-orange-500/40 rounded-xl py-1.5 px-1">
+            <div className="text-[10px] font-bold uppercase text-orange-300">Incoming</div>
+            <div className="text-base font-black text-white tabular-nums">{board?.incomingForYou.length || 0}</div>
+          </div>
+          <div className="bg-blue-950/60 border border-blue-500/40 rounded-xl py-1.5 px-1">
+            <div className="text-[10px] font-bold uppercase text-blue-300">Preparing</div>
+            <div className="text-base font-black text-white tabular-nums">{board?.preparingMine.length || 0}</div>
+          </div>
+          <div className={`border rounded-xl py-1.5 px-1 ${overdueCount > 0 ? "bg-rose-950 border-rose-500 animate-pulse" : "bg-gray-900 border-gray-800"}`}>
+            <div className={`text-[10px] font-bold uppercase ${overdueCount > 0 ? "text-rose-300" : "text-gray-400"}`}>Overdue</div>
+            <div className={`text-base font-black tabular-nums ${overdueCount > 0 ? "text-rose-300" : "text-gray-300"}`}>{overdueCount}</div>
+          </div>
+          <div className="bg-emerald-950/60 border border-emerald-500/40 rounded-xl py-1.5 px-1">
+            <div className="text-[10px] font-bold uppercase text-emerald-300">Ready</div>
+            <div className="text-base font-black text-white tabular-nums">{board?.readyForPickup.length || 0}</div>
+          </div>
+        </div>
+        <div className="relative">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="Filter by Room, Table, KOT#, or Dish..."
+            className="w-full bg-gray-900 border border-gray-800 focus:border-orange-500 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-400 hover:text-white cursor-pointer"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Main Board */}
       <main className="flex-1 p-3 space-y-4">

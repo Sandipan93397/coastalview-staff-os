@@ -392,8 +392,15 @@ function cancelOfferAlarm(offer: JobOfferRecord, reasonText: string, customDb: L
 }
 
 function getRejectedOrExpiredUserIdsForJob(jobId: string, customDb: LocalJsonDb): Set<string> {
+  // Never re-offer or re-ring any staff member who already received an offer for this job once
   const offers = customDb.data.jobOffers?.filter(
-    o => o.job_id === jobId && (o.status === "rejected" || o.status === "expired" || o.status === "accepted")
+    o =>
+      o.job_id === jobId &&
+      (o.status === "rejected" ||
+        o.status === "expired" ||
+        o.status === "accepted" ||
+        o.status === "offered" ||
+        o.status === "cancelled")
   ) || [];
   return new Set(offers.map(o => o.user_id));
 }
@@ -1278,6 +1285,8 @@ export async function acceptOffer(
 
     const statusRec = getOrInitStaffStatus(userId, customDb);
     statusRec.last_assigned_at = nowIso;
+    statusRec.last_heartbeat_at = nowIso;
+    statusRec.updated_at = nowIso;
     recomputeStaffLoad(userId, customDb);
 
     // If ready_for_pickup ownership transferred from another waiter, notify the first waiter
@@ -1933,17 +1942,28 @@ export async function tickDispatcher(
     }
   }
 
-  // 3. Detect unreachable staff holding active jobs -> re-dispatch & alert Manager
+  // 3. Detect genuinely offline staff (heartbeat stale, NOT merely android_ready=false) holding active non-cooking jobs
+  const staleMs = settings.heartbeatStaleMinutes * 60 * 1000;
   for (const st of customDb.data.staffStatuses!) {
-    if (st.on_duty && isStaffUnreachable(st, customDb, nowMs)) {
+    const hasActivePushDevice = getAllDevices().some(
+      d => d.userId === st.user_id && d.approved !== false && Boolean(d.fcmToken)
+    );
+    const hbMs = st.last_heartbeat_at ? new Date(st.last_heartbeat_at).getTime() : NaN;
+    const isHeartbeatTrulyStale = !hasActivePushDevice && !isNaN(hbMs) && nowMs - hbMs > staleMs;
+
+    if (st.on_duty && isHeartbeatTrulyStale) {
       const openAssignments = customDb.data.jobAssignments!.filter(
-        a => a.user_id === st.user_id && a.status === "active"
+        a =>
+          a.user_id === st.user_id &&
+          a.status === "active" &&
+          a.job_type !== "kitchen_ticket" &&
+          nowMs - new Date(a.accepted_at).getTime() > staleMs
       );
       if (openAssignments.length > 0) {
         const user = customDb.findUserById(st.user_id);
         createManagerAlert(
           `${user?.full_name || "Staff"} is unreachable with ${openAssignments.length} open job(s)`,
-          `Heartbeat stale or device not alarm-ready. Re-dispatching open jobs.`,
+          `Heartbeat stale. Re-dispatching open jobs.`,
           "high",
           false,
           customDb
@@ -1952,16 +1972,6 @@ export async function tickDispatcher(
           a.status = "released";
           a.finished_at = nowIso;
           a.reassigned_reason = "staff_unreachable";
-          if (a.job_type === "kitchen_ticket") {
-            const kot = customDb.findKotById(a.subject_id) || customDb.getKots().find(k => k.order_id === a.subject_id);
-            if (kot && kot.status === "preparing") {
-              kot.status = "new";
-              kot.accepted_by = null;
-              kot.accepted_by_name = null;
-              kot.accepted_at = null;
-              kot.updated_at = nowIso;
-            }
-          }
           const job = customDb.data.workQueue!.find(j => j.id === a.job_id);
           if (job) {
             job.status = "queued";

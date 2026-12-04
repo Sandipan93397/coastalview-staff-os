@@ -65,6 +65,8 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const kitchenSubscribersRef = useRef<Set<() => void>>(new Set());
   const chimedAlarmIdsRef = useRef<Set<string>>(new Set());
+  const activeFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const lastResyncAtRef = useRef<number>(0);
 
   const notifyKitchenSubscribers = useCallback(() => {
     kitchenSubscribersRef.current.forEach(cb => {
@@ -96,19 +98,33 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // 1. Fetch active alarms (server-filtered via shouldRingAlarmForUser + burst control)
   const fetchActiveAlarms = useCallback(async () => {
     if (!user) return;
-    try {
-      const res = await fetch("/api/v1/alarms/active", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        setActiveAlarms(data.alarms || []);
-        setLastSyncAt(new Date().toISOString());
-      }
-    } catch {
-      // offline / retry
+    if (activeFetchInFlightRef.current) {
+      return activeFetchInFlightRef.current;
     }
+    const p = (async () => {
+      try {
+        const res = await fetch("/api/v1/alarms/active", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          setActiveAlarms(data.alarms || []);
+          setLastSyncAt(new Date().toISOString());
+        }
+      } catch {
+        // offline / retry
+      } finally {
+        activeFetchInFlightRef.current = null;
+      }
+    })();
+    activeFetchInFlightRef.current = p;
+    return p;
   }, [user]);
 
   const resyncAll = useCallback(async () => {
+    const now = Date.now();
+    if (now - lastResyncAtRef.current < 1500) {
+      return;
+    }
+    lastResyncAtRef.current = now;
     await fetchActiveAlarms();
     notifyKitchenSubscribers();
   }, [fetchActiveAlarms, notifyKitchenSubscribers]);
