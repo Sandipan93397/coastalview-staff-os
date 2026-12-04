@@ -286,8 +286,8 @@ app.get("/api/v1/app/version", (_req, res) => {
   });
 });
 
-// Direct APK download with correct Android package MIME type (login-protected)
-app.get("/download/staff.apk", requireAuth, (req, res) => {
+// Direct APK download with correct Android package MIME type
+app.get("/download/staff.apk", (_req, res) => {
   const apkPath = findStaffApkPath();
   if (!apkPath) {
     return res.status(404).send("APK build not found");
