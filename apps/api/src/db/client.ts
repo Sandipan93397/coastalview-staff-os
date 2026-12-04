@@ -3259,7 +3259,7 @@ export class MemoryDbClient {
       stay_id: stay?.id || null,
       room_number: payload.roomNumber || null,
       table_number: payload.tableNumber || null,
-      guest_name: stay ? "Checked-in Guest" : (payload.targetType === "table" && payload.tableNumber ? `Table ${payload.tableNumber}` : "Takeaway"),
+      guest_name: stay ? "Checked-in Guest" : ((payload.targetType === "table" || String(payload.targetType) === "dine_in") && payload.tableNumber ? `Table ${payload.tableNumber}` : "Takeaway"),
       status: isPendingApproval ? "pending_approval" : "placed",
       approval_status: isPendingApproval ? "pending" : "approved",
       approved_by: isPendingApproval ? null : (staffUserId || "System"),
@@ -3331,6 +3331,11 @@ export class MemoryDbClient {
         updated_at: now
       };
       this.data.kots.push(kot);
+    }
+
+    // Mark restaurant table as occupied ("busy") when a dine-in / table order is placed
+    if ((payload.targetType === "table" || String(payload.targetType) === "dine_in") && payload.tableNumber && !isPendingApproval) {
+      this.updateTableStatus(payload.tableNumber, "busy", orderId);
     }
 
     this.save();

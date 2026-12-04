@@ -214,6 +214,9 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
       // Roll back order/items/KOT on insufficient stock
       if (!isAppended) {
         db.data.orders = db.data.orders.filter(o => o.id !== order.id);
+        if (order.table_number) {
+          db.updateTableStatus(order.table_number, "free", null);
+        }
       }
       const itemIds = new Set(items.map((i: any) => i.id));
       db.data.orderItems = db.data.orderItems.filter(oi => !itemIds.has(oi.id));

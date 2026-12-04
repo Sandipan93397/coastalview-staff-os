@@ -501,12 +501,12 @@ export const RestaurantPage: React.FC = () => {
                 let borderClr = "border-emerald-200 bg-emerald-50/30";
                 let badgeClr = "bg-emerald-100 text-emerald-800";
                 if (isBusy) {
-                  borderClr = "border-amber-200 bg-amber-50/30";
-                  badgeClr = "bg-amber-100 text-amber-800";
+                  borderClr = "border-2 border-amber-400 bg-amber-100/70";
+                  badgeClr = "bg-amber-500 text-white font-bold";
                 }
                 if (isBillReq) {
-                  borderClr = "border-rose-200 bg-rose-50/30";
-                  badgeClr = "bg-rose-100 text-rose-800";
+                  borderClr = "border-2 border-rose-400 bg-rose-100/70";
+                  badgeClr = "bg-rose-600 text-white font-bold";
                 }
 
                 return (

@@ -126,7 +126,7 @@ export const POSModal: React.FC<POSModalProps> = ({
       return;
     }
 
-    const targetType = targetMode;
+    const targetType = targetMode === "dine_in" ? "table" : targetMode;
 
     setLoading(true);
     try {
@@ -135,10 +135,10 @@ export const POSModal: React.FC<POSModalProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           targetType,
-          roomNumber: targetType === "room" ? selectedRoomNumber : undefined,
-          tableNumber: targetType === "dine_in" ? selectedTableNumber : undefined,
+          roomNumber: targetMode === "room" ? selectedRoomNumber : undefined,
+          tableNumber: targetMode === "dine_in" ? selectedTableNumber : undefined,
           items: cartEntries.map(e => ({ menuItemId: e.item.id, quantity: e.qty })),
-          paymentMethod: targetType === "dine_in" ? "pending" : method,
+          paymentMethod: targetMode === "dine_in" ? "pending" : method,
           notes: kitchenNotes || undefined
         })
       });
@@ -153,9 +153,9 @@ export const POSModal: React.FC<POSModalProps> = ({
       setPlacedKOT({
         orderNumber: data.order.orderNumber,
         room:
-          targetType === "dine_in"
+          targetMode === "dine_in"
             ? `Table ${selectedTableNumber} (Occupied)`
-            : targetType === "room"
+            : targetMode === "room"
             ? `Room ${selectedRoomNumber}`
             : "Takeaway",
         totalPaise: data.order.totalPaise,
