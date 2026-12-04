@@ -89,14 +89,16 @@ export function formatBaseQuantity(
 ): string {
   if (baseUnit === "g") {
     if (stockUnit === "kg" || Math.abs(baseQty) >= 1000) {
-      const kg = (baseQty / 1000).toFixed(baseQty % 1000 === 0 ? 0 : 2).replace(/\.?0+$/, "");
+      if (baseQty === 0) return "0 kg";
+      const kg = (baseQty / 1000).toFixed(baseQty % 1000 === 0 ? 0 : 2).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1");
       return `${kg} kg`;
     }
     return `${baseQty} g`;
   }
   if (baseUnit === "ml") {
     if (stockUnit === "litre" || Math.abs(baseQty) >= 1000) {
-      const l = (baseQty / 1000).toFixed(baseQty % 1000 === 0 ? 0 : 2).replace(/\.?0+$/, "");
+      if (baseQty === 0) return "0 L";
+      const l = (baseQty / 1000).toFixed(baseQty % 1000 === 0 ? 0 : 2).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1");
       return `${l} L`;
     }
     return `${baseQty} ml`;

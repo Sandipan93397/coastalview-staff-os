@@ -67,6 +67,28 @@ export const InventoryPage: React.FC = () => {
   // Filters
   const [search, setSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
+  const [dishSearch, setDishSearch] = useState("");
+  const [dishFilter, setDishFilter] = useState<"all" | "missing" | "mapped" | "soldout">("all");
+  const [menuCategories, setMenuCategories] = useState<any[]>([]);
+
+  // Add Menu Dish Form (inside Dishes tab)
+  const [showAddDish, setShowAddDish] = useState(false);
+  const [newDishName, setNewDishName] = useState("");
+  const [newDishPriceRs, setNewDishPriceRs] = useState("280");
+  const [newDishCategoryId, setNewDishCategoryId] = useState("");
+  const [newDishDiet, setNewDishDiet] = useState<"V" | "E" | "N">("N");
+
+  // Inline Dish Recipe Editor ("With 1 kg Chicken -> 2 plates Butter Chicken")
+  const [editingDishKey, setEditingDishKey] = useState<string | null>(null);
+  const [editRecipeLines, setEditRecipeLines] = useState<Array<{
+    inventoryItemId: string;
+    inputMode: "plates_per_unit" | "per_plate";
+    stockQty: string;
+    stockUnit: string;
+    platesCount: string;
+    perPlateQty: string;
+    perPlateUnit: string;
+  }>>([]);
 
   // Receive Stock Form
   const [rcvItemId, setRcvItemId] = useState("");
@@ -149,14 +171,24 @@ export const InventoryPage: React.FC = () => {
       if (setRes.ok) setSettings((await setRes.json()).settings || null);
 
       if (isManagerOrOwner) {
-        const [recRes, supRes, repRes] = await Promise.all([
+        const [recRes, supRes, repRes, menuRes] = await Promise.all([
           fetch("/api/v1/inventory/recipes"),
           fetch("/api/v1/inventory/suppliers"),
-          fetch("/api/v1/inventory/reports")
+          fetch("/api/v1/inventory/reports"),
+          fetch("/api/v1/orders/menu")
         ]);
         if (recRes.ok) setRecipes((await recRes.json()).recipes || []);
         if (supRes.ok) setSuppliers((await supRes.json()).suppliers || []);
         if (repRes.ok) setReports(await repRes.json());
+        if (menuRes.ok) {
+          const mData = await menuRes.json();
+          const cats = mData.categories || [];
+          setMenuCategories(cats);
+          if (!newDishCategoryId && cats.length > 0) {
+            const nonVeg = cats.find((c: any) => c.name.toLowerCase().includes("non veg"));
+            setNewDishCategoryId(nonVeg ? nonVeg.id : cats[0].id);
+          }
+        }
       }
     } catch (e: any) {
       setError(e.message || "Error loading inventory");
@@ -421,22 +453,386 @@ export const InventoryPage: React.FC = () => {
               </div>
             </Card>
           )}
-          <Card className="p-3 space-y-2">
-            <h2 className="text-sm font-bold text-[#14307a]">
-              Auto Sold-Out Dishes ({autoSoldOut.length}) · Missing Recipes ({missingRecipes.length})
-            </h2>
-            <div className="space-y-1.5">
-              {dishes.map((d: any, idx: number) => (
-                <div key={idx} className="border border-[#e1d8c6] rounded-lg p-2 text-xs flex items-center justify-between gap-2">
-                  <div>
-                    <span className="font-semibold">{d.staffStatusText}</span>
-                    {d.limitingIngredientName && <span className="text-[#6b7468] ml-2">Limited by {d.limitingIngredientName}</span>}
-                  </div>
-                  <span className={`font-bold ${d.effectiveSoldOut ? "text-red-700" : d.hasRecipe ? "text-emerald-700" : "text-amber-700"}`}>
-                    {d.hasRecipe ? `${d.portionsAvailable} plates` : "Recipe missing"}
-                  </span>
+          <Card className="p-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-[#14307a]">
+                Menu Dishes ({dishes.length}) · Auto Sold-Out ({autoSoldOut.length}) · Missing Recipes ({missingRecipes.length})
+              </h2>
+              {isManagerOrOwner && (
+                <Button size="sm" onClick={() => setShowAddDish(v => !v)}>
+                  {showAddDish ? "Close" : "+ Add Menu Dish"}
+                </Button>
+              )}
+            </div>
+
+            {showAddDish && isManagerOrOwner && (
+              <form
+                onSubmit={async e => {
+                  e.preventDefault();
+                  if (!newDishName.trim() || !newDishCategoryId) return;
+                  const res = await fetch("/api/v1/settings/menu/items", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      name: newDishName.trim(),
+                      categoryId: newDishCategoryId,
+                      diet: newDishDiet,
+                      pricePaise: Math.round(Number(newDishPriceRs || 0) * 100),
+                      station: "kitchen"
+                    })
+                  });
+                  const dJson = await res.json();
+                  if (!res.ok) return setError(dJson.error || "Failed to add menu dish");
+                  showToast(`Added menu dish "${newDishName.trim()}" — now set its recipe below!`);
+                  setNewDishName("");
+                  setShowAddDish(false);
+                  await loadAll();
+                }}
+                className="border border-[#14307a]/30 bg-[#f3ece0]/40 rounded-lg p-3 grid gap-2 sm:grid-cols-5 text-xs"
+              >
+                <input
+                  type="text"
+                  placeholder="Dish name (e.g. Butter Chicken)"
+                  value={newDishName}
+                  onChange={e => setNewDishName(e.target.value)}
+                  className="sm:col-span-2 border border-[#e1d8c6] rounded px-2.5 py-1.5 bg-white"
+                  required
+                />
+                <select value={newDishCategoryId} onChange={e => setNewDishCategoryId(e.target.value)} className="border border-[#e1d8c6] rounded px-2 py-1.5 bg-white">
+                  {menuCategories.map((c: any) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+                <div className="flex gap-1.5">
+                  <input type="number" min="1" placeholder="Price ₹" value={newDishPriceRs} onChange={e => setNewDishPriceRs(e.target.value)} className="w-20 border border-[#e1d8c6] rounded px-2 py-1.5 bg-white" required />
+                  <select value={newDishDiet} onChange={e => setNewDishDiet(e.target.value as any)} className="border border-[#e1d8c6] rounded px-2 py-1.5 bg-white">
+                    <option value="N">Non-Veg</option>
+                    <option value="V">Veg</option>
+                    <option value="E">Egg</option>
+                  </select>
                 </div>
-              ))}
+                <Button type="submit" size="sm">Create Dish</Button>
+              </form>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                placeholder="Search dish name (e.g. Butter Chicken, Chilli Chicken)..."
+                value={dishSearch}
+                onChange={e => setDishSearch(e.target.value)}
+                className="flex-1 border border-[#e1d8c6] rounded-lg px-3 py-1.5 text-xs"
+              />
+              <div className="flex gap-1 overflow-x-auto">
+                {([
+                  ["all", "All"],
+                  ["missing", "Missing Recipe"],
+                  ["mapped", "Has Recipe"],
+                  ["soldout", "Auto Sold-Out"]
+                ] as const).map(([val, lbl]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setDishFilter(val)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold border whitespace-nowrap cursor-pointer ${
+                      dishFilter === val ? "bg-[#14307a] text-white border-[#14307a]" : "bg-white text-[#14307a] border-[#e1d8c6]"
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {dishes
+                .filter((d: any) => {
+                  if (dishFilter === "missing" && d.hasRecipe) return false;
+                  if (dishFilter === "mapped" && !d.hasRecipe) return false;
+                  if (dishFilter === "soldout" && !d.autoSoldOut) return false;
+                  if (dishSearch && !(d.dishName || "").toLowerCase().includes(dishSearch.toLowerCase())) return false;
+                  return true;
+                })
+                .map((d: any) => {
+                  const rowKey = `${d.menuItemId}_${d.variantId || ""}`;
+                  const existingRecipe = recipes.find(
+                    (r: any) => r.menu_item_id === d.menuItemId && (r.variant_id || null) === (d.variantId || null)
+                  );
+                  const isEditing = editingDishKey === rowKey;
+
+                  return (
+                    <div key={rowKey} className="border border-[#e1d8c6] rounded-lg p-2.5 text-xs bg-white space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm text-[#1b2a22]">{d.dishName || d.menuItemId}</span>
+                            {d.categoryName && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#f3ece0] text-[#6b7468]">{d.categoryName}</span>
+                            )}
+                            {d.limitingIngredientName && (
+                              <span className="text-[#6b7468]">· Limited by {d.limitingIngredientName}</span>
+                            )}
+                          </div>
+                          {existingRecipe && (
+                            <div className="text-[11px] text-[#6b7468] mt-0.5">
+                              Recipe: {existingRecipe.lines.map((l: any) => `${l.ingredientName} ${l.quantity_base} ${l.baseUnit}/plate`).join(", ")}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className={`font-bold ${d.effectiveSoldOut ? "text-red-700" : d.hasRecipe ? "text-emerald-700" : "text-amber-700"}`}>
+                            {d.hasRecipe ? `${d.portionsAvailable} plates` : "Recipe missing"}
+                          </span>
+                          {isManagerOrOwner && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingDishKey(null);
+                                  return;
+                                }
+                                setEditingDishKey(rowKey);
+                                if (existingRecipe && existingRecipe.lines?.length > 0) {
+                                  setEditRecipeLines(
+                                    existingRecipe.lines.map((l: any) => ({
+                                      inventoryItemId: l.inventory_item_id || items[0]?.id || "",
+                                      inputMode: "per_plate" as const,
+                                      stockQty: "1",
+                                      stockUnit: l.baseUnit === "g" ? "kg" : l.baseUnit === "ml" ? "litre" : "piece",
+                                      platesCount: "2",
+                                      perPlateQty: String(l.quantity_base),
+                                      perPlateUnit: l.baseUnit || "g"
+                                    }))
+                                  );
+                                } else {
+                                  const defItem = items.find(i => i.code === "ing-chicken-raw") || items[0];
+                                  setEditRecipeLines([
+                                    {
+                                      inventoryItemId: defItem?.id || "",
+                                      inputMode: "plates_per_unit",
+                                      stockQty: "1",
+                                      stockUnit: defItem?.stockUnit || "kg",
+                                      platesCount: "2",
+                                      perPlateQty: "500",
+                                      perPlateUnit: defItem?.baseUnit || "g"
+                                    }
+                                  ]);
+                                }
+                              }}
+                            >
+                              {isEditing ? "Cancel" : d.hasRecipe ? "Edit Recipe" : "Set Recipe"}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {isEditing && isManagerOrOwner && (
+                        <div className="border-t border-[#e1d8c6] pt-2.5 space-y-2 bg-[#faf7f2] p-2.5 rounded-lg">
+                          <div className="font-semibold text-[#14307a]">
+                            Set Recipe for {d.dishName} (choose &ldquo;Plates per Stock Unit&rdquo; or &ldquo;Exact per Plate&rdquo;)
+                          </div>
+                          {editRecipeLines.map((line, lIdx) => {
+                            const selectedItem = items.find(i => i.id === line.inventoryItemId);
+                            const baseMult =
+                              line.stockUnit === "kg" || line.stockUnit === "litre"
+                                ? 1000
+                                : line.stockUnit === "dozen"
+                                ? 12
+                                : selectedItem?.purchaseUnit === line.stockUnit && selectedItem?.purchaseConversionBase
+                                ? selectedItem.purchaseConversionBase
+                                : 1;
+                            const computedPerPlateBase =
+                              line.inputMode === "plates_per_unit"
+                                ? Math.max(1, Math.round((Number(line.stockQty || 1) * baseMult) / Math.max(1, Number(line.platesCount || 1))))
+                                : Math.max(1, Math.round(Number(line.perPlateQty || 1)));
+
+                            return (
+                              <div key={lIdx} className="border border-[#e1d8c6] bg-white rounded p-2 space-y-2">
+                                <div className="flex flex-wrap gap-2 items-center">
+                                  <select
+                                    value={line.inventoryItemId}
+                                    onChange={e => {
+                                      const next = [...editRecipeLines];
+                                      const it = items.find(i => i.id === e.target.value);
+                                      next[lIdx] = {
+                                        ...next[lIdx],
+                                        inventoryItemId: e.target.value,
+                                        stockUnit: it?.stockUnit || "kg",
+                                        perPlateUnit: it?.baseUnit || "g"
+                                      };
+                                      setEditRecipeLines(next);
+                                    }}
+                                    className="border border-[#e1d8c6] rounded px-2 py-1 bg-white font-semibold"
+                                  >
+                                    {items.map(i => (
+                                      <option key={i.id} value={i.id}>{i.name} ({i.stockUnit})</option>
+                                    ))}
+                                  </select>
+                                  <select
+                                    value={line.inputMode}
+                                    onChange={e => {
+                                      const next = [...editRecipeLines];
+                                      next[lIdx] = { ...next[lIdx], inputMode: e.target.value as any };
+                                      setEditRecipeLines(next);
+                                    }}
+                                    className="border border-[#e1d8c6] rounded px-2 py-1 bg-white"
+                                  >
+                                    <option value="plates_per_unit">By plates per stock (e.g. 1 kg = 2 plates)</option>
+                                    <option value="per_plate">Exact quantity per 1 plate</option>
+                                  </select>
+                                </div>
+
+                                {line.inputMode === "plates_per_unit" ? (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span>With</span>
+                                    <input
+                                      type="number"
+                                      step="0.1"
+                                      min="0.1"
+                                      value={line.stockQty}
+                                      onChange={e => {
+                                        const next = [...editRecipeLines];
+                                        next[lIdx] = { ...next[lIdx], stockQty: e.target.value };
+                                        setEditRecipeLines(next);
+                                      }}
+                                      className="w-16 border border-[#e1d8c6] rounded px-1.5 py-1"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={line.stockUnit}
+                                      onChange={e => {
+                                        const next = [...editRecipeLines];
+                                        next[lIdx] = { ...next[lIdx], stockUnit: e.target.value };
+                                        setEditRecipeLines(next);
+                                      }}
+                                      className="w-16 border border-[#e1d8c6] rounded px-1.5 py-1"
+                                    />
+                                    <span>→ makes</span>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      value={line.platesCount}
+                                      onChange={e => {
+                                        const next = [...editRecipeLines];
+                                        next[lIdx] = { ...next[lIdx], platesCount: e.target.value };
+                                        setEditRecipeLines(next);
+                                      }}
+                                      className="w-16 border border-[#e1d8c6] rounded px-1.5 py-1 font-bold"
+                                    />
+                                    <span>plates</span>
+                                    <span className="text-[#14307a] font-semibold ml-1">
+                                      (= {computedPerPlateBase} {selectedItem?.baseUnit || "g"} / plate)
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span>Uses</span>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      value={line.perPlateQty}
+                                      onChange={e => {
+                                        const next = [...editRecipeLines];
+                                        next[lIdx] = { ...next[lIdx], perPlateQty: e.target.value };
+                                        setEditRecipeLines(next);
+                                      }}
+                                      className="w-20 border border-[#e1d8c6] rounded px-1.5 py-1 font-bold"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={line.perPlateUnit}
+                                      onChange={e => {
+                                        const next = [...editRecipeLines];
+                                        next[lIdx] = { ...next[lIdx], perPlateUnit: e.target.value };
+                                        setEditRecipeLines(next);
+                                      }}
+                                      className="w-16 border border-[#e1d8c6] rounded px-1.5 py-1"
+                                    />
+                                    <span>per 1 plate</span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                const defItem = items[0];
+                                setEditRecipeLines([
+                                  ...editRecipeLines,
+                                  {
+                                    inventoryItemId: defItem?.id || "",
+                                    inputMode: "per_plate",
+                                    stockQty: "1",
+                                    stockUnit: defItem?.stockUnit || "kg",
+                                    platesCount: "1",
+                                    perPlateQty: "20",
+                                    perPlateUnit: defItem?.baseUnit || "g"
+                                  }
+                                ]);
+                              }}
+                            >
+                              + Add Ingredient
+                            </Button>
+                            <Button
+                              size="sm"
+                              onClick={async () => {
+                                const payloadLines = editRecipeLines.map(line => {
+                                  const selectedItem = items.find(i => i.id === line.inventoryItemId);
+                                  if (line.inputMode === "plates_per_unit") {
+                                    const baseMult =
+                                      line.stockUnit === "kg" || line.stockUnit === "litre"
+                                        ? 1000
+                                        : line.stockUnit === "dozen"
+                                        ? 12
+                                        : selectedItem?.purchaseUnit === line.stockUnit && selectedItem?.purchaseConversionBase
+                                        ? selectedItem.purchaseConversionBase
+                                        : 1;
+                                    const qtyBase = Math.max(
+                                      1,
+                                      Math.round((Number(line.stockQty || 1) * baseMult) / Math.max(1, Number(line.platesCount || 1)))
+                                    );
+                                    return {
+                                      inventoryItemId: line.inventoryItemId,
+                                      quantity: qtyBase,
+                                      unit: selectedItem?.baseUnit || "g"
+                                    };
+                                  }
+                                  return {
+                                    inventoryItemId: line.inventoryItemId,
+                                    quantity: Number(line.perPlateQty),
+                                    unit: line.perPlateUnit
+                                  };
+                                });
+
+                                const res = await fetch("/api/v1/inventory/recipes", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({
+                                    menuItemId: d.menuItemId,
+                                    variantId: d.variantId || null,
+                                    lines: payloadLines
+                                  })
+                                });
+                                const rJson = await res.json();
+                                if (!res.ok) return setError(rJson.error || "Failed to save recipe");
+                                showToast(`Recipe saved for ${d.dishName}!`);
+                                setEditingDishKey(null);
+                                loadAll();
+                              }}
+                            >
+                              Save Recipe
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
             </div>
           </Card>
         </div>

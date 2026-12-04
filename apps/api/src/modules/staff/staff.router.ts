@@ -37,7 +37,12 @@ staffRouter.post("/shift/toggle", requireAuth, async (req: Request, res: Respons
 
 // Manager/Owner: Consolidated Staff Roster with live shift & device counts
 staffRouter.get("/roster", requireAuth, requireRole(["owner", "manager"]), (_req: Request, res: Response) => {
-  const users = db.getUsers();
+  const allUsers = db.getUsers();
+  const placeholderNames = new Set(["hotel owner", "hotel manager", "lead cook", "second cook"]);
+  const hasRealStaff = allUsers.some(u => !placeholderNames.has((u.full_name || "").trim().toLowerCase()));
+  const users = hasRealStaff
+    ? allUsers.filter(u => !placeholderNames.has((u.full_name || "").trim().toLowerCase()))
+    : allUsers;
   const roles = db.getRoles();
   const roleMap = new Map(roles.map(r => [r.id, r.name]));
   const shifts = db.getStaffShifts();

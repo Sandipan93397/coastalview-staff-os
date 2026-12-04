@@ -1911,10 +1911,16 @@ export async function resolveQueuedJob(
   return { success: true };
 }
 
+const GENERIC_PLACEHOLDER_NAMES = new Set(["hotel owner", "hotel manager", "lead cook", "second cook"]);
+
 export function getTeamBoard(customDb: LocalJsonDb = db, nowMs: number = Date.now()): TeamBoardResponseDTO {
   ensureCollections(customDb);
   const settings = getRoutingSettings(customDb);
-  const users = customDb.getUsers().filter(u => u.is_active !== false);
+  const allActiveUsers = customDb.getUsers().filter(u => u.is_active !== false);
+  const hasRealNamedStaff = allActiveUsers.some(u => !GENERIC_PLACEHOLDER_NAMES.has((u.full_name || "").trim().toLowerCase()));
+  const users = hasRealNamedStaff
+    ? allActiveUsers.filter(u => !GENERIC_PLACEHOLDER_NAMES.has((u.full_name || "").trim().toLowerCase()))
+    : allActiveUsers;
   const userMap = new Map(users.map(u => [u.id, u.full_name]));
   const todayStart = new Date(nowMs);
   todayStart.setUTCHours(0, 0, 0, 0);

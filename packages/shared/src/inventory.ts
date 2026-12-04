@@ -61,6 +61,8 @@ export interface DishAvailabilityDTO {
   menuItemId: string;
   variantId?: string | null;
   optionId?: string | null;
+  dishName?: string;
+  categoryName?: string;
   hasRecipe: boolean;
   manualSoldOut: boolean;
   autoSoldOut: boolean;
