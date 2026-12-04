@@ -153,6 +153,13 @@ export function getOrInitStaffStatus(userId: string, customDb: LocalJsonDb = db)
 
 export function isStaffUnreachable(statusRec: StaffStatusRecord, customDb: LocalJsonDb = db, nowMs: number = Date.now()): boolean {
   if (statusRec.android_ready === false) return true;
+  // If the staff member has an approved, active FCM push device registered, Android FCM high-priority
+  // push can still wake their phone when the screen is off even if WebView JS heartbeat paused.
+  const hasActivePushDevice = getAllDevices().some(
+    d => d.userId === statusRec.user_id && d.approved !== false && Boolean(d.fcmToken)
+  );
+  if (hasActivePushDevice) return false;
+
   const settings = getRoutingSettings(customDb);
   const staleMs = settings.heartbeatStaleMinutes * 60 * 1000;
   if (statusRec.last_heartbeat_at) {
@@ -329,7 +336,7 @@ function cancelOfferAlarm(offer: JobOfferRecord, reasonText: string, customDb: L
 
 function getRejectedOrExpiredUserIdsForJob(jobId: string, customDb: LocalJsonDb): Set<string> {
   const offers = customDb.data.jobOffers?.filter(
-    o => o.job_id === jobId && (o.status === "rejected" || o.status === "expired")
+    o => o.job_id === jobId && (o.status === "rejected" || o.status === "expired" || o.status === "accepted")
   ) || [];
   return new Set(offers.map(o => o.user_id));
 }
@@ -1668,11 +1675,18 @@ export async function tickDispatcher(
     const ageSec = (nowMs - new Date(job.created_at).getTime()) / 1000;
 
     if (job.status === "queued") {
-      // Ring all on-duty people together if enabled and threshold passed
+      // Never re-ring if someone already accepted this job
+      const alreadyAccepted = customDb.data.jobOffers!.some(
+        o => o.job_id === job.id && o.status === "accepted"
+      );
+      if (alreadyAccepted) continue;
+
+      // Ring all on-duty people together if enabled and threshold passed — but NEVER re-ring anyone who already rejected/expired once
       if (settings.ringAllIfAllBusyEnabled && ageSec >= settings.ringAllAfterSec && !job.ring_all_triggered) {
         job.ring_all_triggered = true;
+        const excludedForJob = getRejectedOrExpiredUserIdsForJob(job.id, customDb);
         const onDutyIds = customDb.getUsers()
-          .filter(u => u.is_active !== false && getUserRoleName(u.id, customDb) === job.target_role)
+          .filter(u => u.is_active !== false && getUserRoleName(u.id, customDb) === job.target_role && !excludedForJob.has(u.id))
           .filter(u => {
             const st = getOrInitStaffStatus(u.id, customDb);
             return st.on_duty && !isStaffUnreachable(st, customDb, nowMs);
