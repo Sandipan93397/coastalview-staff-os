@@ -236,8 +236,7 @@ app.get("/ready", async (req, res) => {
   });
 });
 
-// Direct APK download with correct Android package MIME type (login-protected)
-app.get("/download/staff.apk", requireAuth, (req, res) => {
+function findStaffApkPath(): string | undefined {
   const candidates = [
     path.resolve(process.cwd(), "apps/staff-android/app/build/outputs/apk/release/app-release.apk"),
     path.resolve(process.cwd(), "../staff-android/app/build/outputs/apk/release/app-release.apk"),
@@ -246,7 +245,47 @@ app.get("/download/staff.apk", requireAuth, (req, res) => {
     path.resolve(process.cwd(), "../../apps/staff-android/app/build/outputs/apk/release/app-release.apk"),
     path.resolve(process.cwd(), "../../apps/staff-android/app/build/outputs/apk/debug/app-debug.apk")
   ];
-  const apkPath = candidates.find(c => fs.existsSync(c));
+  return candidates.find(c => fs.existsSync(c));
+}
+
+function getLatestStaffAppVersion(): { versionCode: number; versionName: string } {
+  const gradleCandidates = [
+    path.resolve(process.cwd(), "apps/staff-android/app/build.gradle.kts"),
+    path.resolve(process.cwd(), "../staff-android/app/build.gradle.kts"),
+    path.resolve(process.cwd(), "../../apps/staff-android/app/build.gradle.kts")
+  ];
+  const gradlePath = gradleCandidates.find(c => fs.existsSync(c));
+  let versionCode = Number(process.env.STAFF_APP_VERSION_CODE || 2);
+  let versionName = process.env.STAFF_APP_VERSION_NAME || "1.0.2";
+  if (gradlePath) {
+    try {
+      const txt = fs.readFileSync(gradlePath, "utf8");
+      const codeMatch = txt.match(/versionCode\s*=\s*(\d+)/);
+      const nameMatch = txt.match(/versionName\s*=\s*"([^"]+)"/);
+      if (codeMatch) versionCode = Number(codeMatch[1]);
+      if (nameMatch) versionName = nameMatch[1];
+    } catch {
+      // ignore read errors
+    }
+  }
+  return { versionCode, versionName };
+}
+
+// Public app version endpoint for Android in-app online updater
+app.get("/api/v1/app/version", (_req, res) => {
+  const apkPath = findStaffApkPath();
+  const { versionCode, versionName } = getLatestStaffAppVersion();
+  res.json({
+    versionCode,
+    versionName,
+    apkAvailable: Boolean(apkPath),
+    downloadUrl: "/download/staff.apk"
+  });
+});
+
+// Direct APK download with correct Android package MIME type (login-protected)
+app.get("/download/staff.apk", requireAuth, (req, res) => {
+  const apkPath = findStaffApkPath();
   if (!apkPath) {
     return res.status(404).send("APK build not found");
   }

@@ -41,6 +41,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -152,6 +153,7 @@ class ShellActivity : AppCompatActivity() {
         Log.i("ShellActivity", "Native device registration check on launch: registered=$isRegistered")
         checkNotificationPermissionAndFetchToken()
         scheduleBackgroundHeartbeatWorker()
+        checkForAppUpdate(manual = false)
 
         if (savedInstanceState == null) {
             val initialUrl = resolveInitialUrl()
@@ -177,7 +179,8 @@ class ShellActivity : AppCompatActivity() {
             "⚡ Test Alarm Now",
             "⏱️ Test Alarm in 10 Seconds (Lock phone to test)",
             "📲 Send Server Push (Test Closed App)",
-            "🛡️ Device Alarm Readiness Status"
+            "🛡️ Device Alarm Readiness Status",
+            "🔄 Check for Online App Update"
         )
 
         AlertDialog.Builder(this)
@@ -188,6 +191,7 @@ class ShellActivity : AppCompatActivity() {
                     1 -> scheduleLocalAlarmIn10Seconds()
                     2 -> triggerTestPush()
                     3 -> showReadinessDialog()
+                    4 -> checkForAppUpdate(manual = true)
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -781,6 +785,134 @@ class ShellActivity : AppCompatActivity() {
 
             override fun onResponse(call: Call, response: Response) {
                 response.close()
+            }
+        })
+    }
+
+    private fun checkForAppUpdate(manual: Boolean) {
+        val baseUrl = ApiConfig.apiBase()
+        val client = OkHttpClient()
+        val req = Request.Builder().withApiAccess()
+            .url("$baseUrl/api/v1/app/version")
+            .get()
+            .build()
+
+        client.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (manual) {
+                    runOnUiThread {
+                        Toast.makeText(this@ShellActivity, "Could not check for updates.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val bodyStr = response.body?.string() ?: "{}"
+                response.close()
+                if (!response.isSuccessful) return
+                try {
+                    val json = JSONObject(bodyStr)
+                    val remoteCode = json.optInt("versionCode", BuildConfig.VERSION_CODE)
+                    val remoteName = json.optString("versionName", BuildConfig.VERSION_NAME)
+                    val apkAvailable = json.optBoolean("apkAvailable", false)
+                    val downloadPath = json.optString("downloadUrl", "/download/staff.apk")
+
+                    if (apkAvailable && remoteCode > BuildConfig.VERSION_CODE) {
+                        val fullDownloadUrl = if (downloadPath.startsWith("http")) downloadPath else "$baseUrl$downloadPath"
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            AlertDialog.Builder(this@ShellActivity)
+                                .setTitle("Update Available (v$remoteName)")
+                                .setMessage("A newer version of Coastal View Staff is available. Update now to get the latest alarm & app fixes.")
+                                .setPositiveButton("Update Now") { _, _ ->
+                                    downloadAndInstallApk(fullDownloadUrl)
+                                }
+                                .setNegativeButton("Later", null)
+                                .show()
+                        }
+                    } else if (manual) {
+                        runOnUiThread {
+                            Toast.makeText(
+                                this@ShellActivity,
+                                "App is up to date (v${BuildConfig.VERSION_NAME}).",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        })
+    }
+
+    private fun downloadAndInstallApk(apkUrl: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(this, "Please allow app installs from Coastal View Staff, then tap Update again.", Toast.LENGTH_LONG).show()
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } catch (_: Exception) {}
+            return
+        }
+
+        Toast.makeText(this, "Downloading update...", Toast.LENGTH_SHORT).show()
+        val client = OkHttpClient()
+        val reqBuilder = Request.Builder().withApiAccess().url(apkUrl).get()
+        val cookie = try {
+            CookieManager.getInstance().getCookie(ApiConfig.apiBase())
+        } catch (_: Exception) {
+            null
+        }
+        if (!cookie.isNullOrEmpty()) {
+            reqBuilder.addHeader("Cookie", cookie)
+        }
+
+        client.newCall(reqBuilder.build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    Toast.makeText(this@ShellActivity, "Update download failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (!response.isSuccessful) {
+                    val code = response.code
+                    response.close()
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@ShellActivity,
+                            if (code == 401) "Please sign in first, then tap Update." else "Update download failed (HTTP $code).",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    return
+                }
+                try {
+                    val updatesDir = java.io.File(cacheDir, "updates").apply { mkdirs() }
+                    val apkFile = java.io.File(updatesDir, "coastal-staff.apk")
+                    response.body?.byteStream()?.use { input ->
+                        apkFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    response.close()
+
+                    val apkUri = FileProvider.getUriForFile(
+                        this@ShellActivity,
+                        "$packageName.fileprovider",
+                        apkFile
+                    )
+                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runOnUiThread {
+                        startActivity(installIntent)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this@ShellActivity, "Failed to install update: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         })
     }
