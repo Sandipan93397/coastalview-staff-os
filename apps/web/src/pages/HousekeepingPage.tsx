@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useAuth } from "../context/AuthContext";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
+import { StaffStatusBar } from "../components/routing/StaffStatusBar";
 import { HousekeepingTaskDTO } from "@coastal-view/shared";
 import {
   ReadinessDonutDiagram,
@@ -368,6 +369,7 @@ export const HousekeepingPage: React.FC = () => {
 
       {/* MAIN CONTENT */}
       <main className="max-w-5xl mx-auto px-3 sm:px-4 pt-4 space-y-4">
+        <StaffStatusBar onStatusChange={refreshData} />
         {/* Always show Readiness Donut Diagram at top */}
         <ReadinessDonutDiagram rooms={floorRooms} />
 

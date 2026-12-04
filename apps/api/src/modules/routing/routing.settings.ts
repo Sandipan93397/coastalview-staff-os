@@ -26,6 +26,20 @@ export function getRoutingSettings(customDb: LocalJsonDb = db): RoutingSettingsD
       parsed.managerHasReceptionPermissions !== undefined
         ? Boolean(parsed.managerHasReceptionPermissions)
         : managerHasReceptionPermissions,
+    housekeepingDispatchMode:
+      parsed.housekeepingDispatchMode ||
+      (parsed.dispatchModeByRole?.housekeeping === "one_at_a_time" ? "one_at_a_time" : "ring_both"),
+    dispatchModeByRole: {
+      ...DEFAULT_ROUTING_SETTINGS.dispatchModeByRole!,
+      ...(parsed.dispatchModeByRole || {})
+    },
+    dispatchModeByJobType: {
+      ...(DEFAULT_ROUTING_SETTINGS.dispatchModeByJobType || {}),
+      ...(parsed.dispatchModeByJobType || {})
+    },
+    busyStaffBehavior: parsed.busyStaffBehavior || DEFAULT_ROUTING_SETTINGS.busyStaffBehavior,
+    pickupDispatchRule: parsed.pickupDispatchRule || DEFAULT_ROUTING_SETTINGS.pickupDispatchRule,
+    staggerFewerJobsSec: parsed.staggerFewerJobsSec ?? DEFAULT_ROUTING_SETTINGS.staggerFewerJobsSec,
     capacities: {
       ...DEFAULT_ROUTING_SETTINGS.capacities,
       ...(parsed.capacities || {})
@@ -62,6 +76,18 @@ export function updateRoutingSettings(
   const next: RoutingSettingsDTO = {
     ...before,
     ...patch,
+    dispatchModeByRole: {
+      ...DEFAULT_ROUTING_SETTINGS.dispatchModeByRole!,
+      ...(before.dispatchModeByRole || {}),
+      ...(patch.housekeepingDispatchMode && !patch.dispatchModeByRole?.housekeeping
+        ? { housekeeping: patch.housekeepingDispatchMode === "ring_both" ? "ring_together" : "one_at_a_time" }
+        : {}),
+      ...(patch.dispatchModeByRole || {})
+    },
+    dispatchModeByJobType: {
+      ...(before.dispatchModeByJobType || {}),
+      ...(patch.dispatchModeByJobType || {})
+    },
     capacities: { ...before.capacities, ...(patch.capacities || {}) },
     weights: { ...before.weights, ...(patch.weights || {}) },
     offerTimeoutsSec: { ...before.offerTimeoutsSec, ...(patch.offerTimeoutsSec || {}) },

@@ -431,3 +431,41 @@ export async function sendCancelAlarmPush(alarmId: string, claimedBy?: string, t
     getMessaging().send(message).catch(() => {});
   }
 }
+
+export async function sendTakenNoticePush(
+  userIds: string[],
+  data: {
+    alarmId: string;
+    jobId: string;
+    title: string;
+    body: string;
+    takenByName: string;
+    collapseKey?: string;
+  }
+): Promise<void> {
+  initFirebaseAdmin();
+  if (!firebaseInitialized || !userIds.length) return;
+
+  const userSet = new Set(userIds);
+  const devices = getStore().filter(d => d.approved !== false && userSet.has(d.userId));
+  const tokens = Array.from(new Set(devices.map(d => d.fcmToken)));
+  for (const token of tokens) {
+    const message: Message = {
+      token,
+      data: {
+        kind: "taken_notice",
+        alarmId: data.alarmId,
+        jobId: data.jobId,
+        title: data.title,
+        body: data.body,
+        takenByName: data.takenByName,
+        timestamp: Date.now().toString()
+      },
+      android: {
+        priority: "normal",
+        collapseKey: data.collapseKey || "taken_notice_burst"
+      }
+    };
+    getMessaging().send(message).catch(() => {});
+  }
+}

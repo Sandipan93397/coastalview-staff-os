@@ -16,6 +16,7 @@ import {
   getMyRoutingState
 } from "../src/modules/routing/routing.service.js";
 import { routingDispatcher } from "../src/modules/routing/routing.pgboss.js";
+import { updateRoutingSettings } from "../src/modules/routing/routing.settings.js";
 
 async function loginAs(username: string, password: string) {
   const agent = request.agent(app);
@@ -31,6 +32,12 @@ describe("Smart Job Routing (Busy / Free)", () => {
     db.reset();
     routingDispatcher.clearStateForTests();
     await seedDatabase(db, { forceSeedUsers: true });
+
+    // Test legacy "one_at_a_time" mode in this suite (ring_together is tested in ring-together.test.ts)
+    updateRoutingSettings({
+      housekeepingDispatchMode: "one_at_a_time",
+      dispatchModeByRole: { housekeeping: "one_at_a_time", waiter: "one_at_a_time", cook: "one_at_a_time" }
+    }, "usr_manager", db);
 
     // Put our 2 waiters, 2 cooks, 2 housekeepers, 1 manager on duty
     for (const uid of ["usr_waiter", "usr_waiter2", "usr_cook", "usr_cook2", "usr_housekeeping", "usr_housekeeping2", "usr_manager"]) {

@@ -59,6 +59,12 @@ interface WorkloadRecord {
   completedWork: number;
   inProgressWork: number;
   rejectedOrMissed: number;
+  ringingCount?: number;
+  acceptedCount?: number;
+  takenByOtherCount?: number;
+  rejectedCount?: number;
+  timedOutCount?: number;
+  avgAcceptTimeSec?: number | null;
   ordersTaken?: number;
   ordersDelivered?: number;
   ordersApproved?: number;
@@ -760,7 +766,9 @@ export default function StaffPage() {
                       <th className="p-3">Duty Time</th>
                       <th className="p-3">Completed Work</th>
                       <th className="p-3">In Progress</th>
-                      <th className="p-3">Missed / Rejected</th>
+                      <th className="p-3">Accepted / Avg</th>
+                      <th className="p-3">Taken by Other</th>
+                      <th className="p-3">Rejected / Timed Out</th>
                       <th className="p-3">Activity</th>
                     </tr>
                   </thead>
@@ -789,7 +797,18 @@ export default function StaffPage() {
                             </div>
                           </td>
                           <td className="p-3 tabular-nums font-semibold">{w.inProgressWork}</td>
-                          <td className="p-3 tabular-nums font-semibold text-rose-600">{w.rejectedOrMissed}</td>
+                          <td className="p-3 tabular-nums font-semibold text-emerald-700">
+                            {w.acceptedCount ?? 0}
+                            {w.avgAcceptTimeSec !== null && w.avgAcceptTimeSec !== undefined ? (
+                              <span className="text-[10px] text-neutral-500 ml-1">({w.avgAcceptTimeSec}s)</span>
+                            ) : null}
+                          </td>
+                          <td className="p-3 tabular-nums font-semibold text-slate-600">
+                            {w.takenByOtherCount ?? 0}
+                          </td>
+                          <td className="p-3 tabular-nums font-semibold text-rose-600">
+                            {w.rejectedCount ?? 0} / {w.timedOutCount ?? 0}
+                          </td>
                           <td className="p-3">
                             <span
                               className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${

@@ -170,6 +170,11 @@ export const AlarmBanner: React.FC = () => {
               <p className="text-xs text-white/90 mt-0.5">
                 {ringingAlarm.description}
               </p>
+              {ringingAlarm.alsoAlertedNames && ringingAlarm.alsoAlertedNames.length > 0 && (
+                <p className="text-[11px] font-bold text-amber-200 mt-0.5">
+                  Also alerted: {ringingAlarm.alsoAlertedNames.join(", ")}
+                </p>
+              )}
               {claimError && (
                 <div className="text-xs bg-black/40 text-amber-300 font-bold px-2 py-1 rounded mt-1">
                   ⚠️ {claimError}

@@ -334,44 +334,70 @@ export const StaffStatusBar: React.FC<StaffStatusBarProps> = ({
         )}
       </div>
 
-      {/* Active Job Offers (hidden on KDS where INCOMING FOR YOU renders them natively) */}
+      {/* Active Job Offers & Recently Taken Notices */}
       {!hideOffers && offers.length > 0 && (
         <div className="space-y-2 pt-1">
-          {offers.map(off => (
-            <div
-              key={off.id}
-              data-testid={`job-offer-${off.id}`}
-              className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 border border-rose-300 rounded-xl p-2.5 text-slate-900"
-            >
-              <div className="flex items-center gap-2">
-                <BellRing className="w-4 h-4 text-rose-600 animate-bounce" />
-                <div>
-                  <div className="text-xs font-bold text-rose-900">Incoming Job Offer</div>
-                  <div className="text-[11px] text-rose-700">
-                    Expires at {new Date(off.expiresAt).toLocaleTimeString()}
+          {offers.map(off =>
+            off.status === "cancelled" && off.takenByName ? (
+              <div
+                key={off.id}
+                data-testid={`job-taken-${off.id}`}
+                className="flex flex-wrap items-center justify-between gap-2 bg-slate-100 border border-slate-300 rounded-xl p-2.5 text-slate-600"
+              >
+                <div className="text-xs font-semibold">
+                  Taken by <span className="font-bold text-slate-800">{off.takenByName}</span>
+                  {off.takenAt ? ` · ${new Date(off.takenAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-200 text-slate-700">
+                  Taken
+                </span>
+              </div>
+            ) : (
+              <div
+                key={off.id}
+                data-testid={`job-offer-${off.id}`}
+                className="flex flex-wrap items-center justify-between gap-2 bg-rose-50 border border-rose-300 rounded-xl p-2.5 text-slate-900"
+              >
+                <div className="flex items-center gap-2">
+                  <BellRing className="w-4 h-4 text-rose-600 animate-bounce" />
+                  <div>
+                    <div className="text-xs font-bold text-rose-900 flex items-center gap-1.5 flex-wrap">
+                      <span>{off.silentOnly ? "Queued Notice (Busy)" : "Incoming Job Offer"}</span>
+                      {off.isOwnOrder && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-extrabold">
+                          Your order
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-rose-700">
+                      Expires at {new Date(off.expiresAt).toLocaleTimeString()}
+                      {off.alsoAlertedNames && off.alsoAlertedNames.length > 0
+                        ? ` · Also alerted: ${off.alsoAlertedNames.join(", ")}`
+                        : ""}
+                    </div>
                   </div>
                 </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleAcceptOffer(off.id)}
+                    data-testid="accept-offer-btn"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRejectOfferId(off.id)}
+                    data-testid="reject-offer-btn"
+                    className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-700 text-xs font-bold hover:bg-rose-100"
+                  >
+                    Reject
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleAcceptOffer(off.id)}
-                  data-testid="accept-offer-btn"
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
-                >
-                  Accept
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRejectOfferId(off.id)}
-                  data-testid="reject-offer-btn"
-                  className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-700 text-xs font-bold hover:bg-rose-100"
-                >
-                  Reject
-                </button>
-              </div>
-            </div>
-          ))}
+            )
+          )}
         </div>
       )}
 

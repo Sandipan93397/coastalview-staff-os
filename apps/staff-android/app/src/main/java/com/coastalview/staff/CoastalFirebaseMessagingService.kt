@@ -31,6 +31,8 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
         const val TAG = "CoastalFCM"
         const val CHANNEL_ID = "coastal_staff_alerts"
         const val CHANNEL_NAME = "Coastal Staff Alerts"
+        const val SILENT_CHANNEL_ID = "coastal_silent_notices"
+        const val SILENT_CHANNEL_NAME = "Coastal Silent Updates"
         const val PREFS_NAME = "staff_device_prefs"
         const val KEY_FCM_TOKEN = "fcm_token"
         const val KEY_DEVICE_ID = "device_id"
@@ -57,6 +59,18 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
 
                 val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 notificationManager.createNotificationChannel(channel)
+
+                val silentChannel = NotificationChannel(
+                    SILENT_CHANNEL_ID,
+                    SILENT_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Silent taken-by and queue status notices (no sound)"
+                    enableLights(false)
+                    enableVibration(false)
+                    setSound(null, null)
+                }
+                notificationManager.createNotificationChannel(silentChannel)
             }
         }
 
@@ -188,6 +202,37 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
             Log.i(TAG, "Alarm cancelled by server: ${remoteMessage.data["alarmId"]}")
             AlarmService.stopAlarm(applicationContext)
             NotificationManagerCompat.from(applicationContext).cancel(AlarmService.NOTIFICATION_ID)
+            return
+        }
+
+        if (kind == "taken_notice") {
+            // Silent "Taken by <name>" notice: stop any lingering ring, post silent notification only
+            AlarmService.stopAlarm(applicationContext)
+            NotificationManagerCompat.from(applicationContext).cancel(AlarmService.NOTIFICATION_ID)
+            createNotificationChannel(applicationContext)
+            val title = remoteMessage.data["title"] ?: "Job taken"
+            val body = remoteMessage.data["body"] ?: "Handled by a colleague"
+            val intent = Intent(this, ShellActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val silentNotif = NotificationCompat.Builder(this, SILENT_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setSilent(true)
+                .setAutoCancel(true)
+                .setGroup("coastal_taken_notices")
+                .setContentIntent(pendingIntent)
+                .build()
+            try {
+                NotificationManagerCompat.from(this).notify(9001, silentNotif)
+            } catch (_: SecurityException) {}
             return
         }
 

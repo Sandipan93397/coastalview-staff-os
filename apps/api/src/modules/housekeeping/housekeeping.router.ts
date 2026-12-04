@@ -159,6 +159,36 @@ housekeepingRouter.post("/tasks/:id/start", requireAuth, requireRole(["housekeep
   res.json({ success: true, task: result.task });
 });
 
+// 3b. POST /api/v1/housekeeping/tasks/:id/help — Second housekeeper volunteers ("I'll help too")
+housekeepingRouter.post("/tasks/:id/help", requireAuth, requireRole(["housekeeping", "manager", "owner"]), (req: Request, res: Response) => {
+  const taskId = String(req.params.id);
+  const task = db.getHousekeepingTasks().find(t => t.id === taskId);
+  if (!task) {
+    return res.status(404).json({ error: "Task not found" });
+  }
+  const helpers: Array<{ userId: string; userName: string; addedAt: string }> = Array.isArray((task as any).helpers)
+    ? (task as any).helpers
+    : [];
+  if (!helpers.some(h => h.userId === req.user!.id)) {
+    helpers.push({
+      userId: req.user!.id,
+      userName: req.user!.fullName,
+      addedAt: new Date().toISOString()
+    });
+    (task as any).helpers = helpers;
+    db.save();
+    logAudit({
+      userId: req.user!.id,
+      action: "housekeeping:helper_joined",
+      entityType: "housekeeping_task",
+      entityId: taskId,
+      afterState: { roomNumber: task.room_number, helperName: req.user!.fullName },
+      ipAddress: req.ip
+    });
+  }
+  res.json({ success: true, task, helpers });
+});
+
 // 4. POST /api/v1/housekeeping/tasks/:id/complete — Mark Clean & Ready
 housekeepingRouter.post("/tasks/:id/complete", requireAuth, requireRole(["housekeeping", "manager", "owner"]), async (req: Request, res: Response) => {
   const taskId = String(req.params.id);

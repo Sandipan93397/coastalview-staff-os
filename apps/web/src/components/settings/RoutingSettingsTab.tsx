@@ -49,30 +49,112 @@ export const RoutingSettingsTab: React.FC = () => {
       )}
 
       <Card className="p-4 space-y-4">
-        <h3 className="font-bold text-slate-900">Housekeeping Dispatch</h3>
-        <div className="space-y-2">
-          <label className="block text-sm font-medium text-slate-700" htmlFor="hk-dispatch-mode">
-            Housekeeping dispatch mode
-          </label>
-          <select
-            id="hk-dispatch-mode"
-            className="w-full max-w-md rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-            value={cfg.housekeepingDispatchMode ?? "one_at_a_time"}
-            onChange={e =>
-              setCfg({
-                ...cfg,
-                housekeepingDispatchMode: e.target.value as "one_at_a_time" | "ring_both",
-              })
-            }
-          >
-            <option value="one_at_a_time">One at a time (lowest load first, then escalate)</option>
-            <option value="ring_both">Ring both together (first accept wins)</option>
-          </select>
-          <p className="text-xs text-slate-500">
-            {(cfg.housekeepingDispatchMode ?? "one_at_a_time") === "ring_both"
-              ? "Current effect: all eligible on-duty housekeepers ring at once; the first to accept wins and other offers cancel immediately."
-              : "Current effect: offers go to the lowest-load eligible housekeeper first (with fairness alternation), then escalate to the next housekeeper after the offer timeout."}
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-slate-900">Alarm Dispatch Rules (Ring Everyone Together)</h3>
+            <p className="text-xs text-slate-500">
+              Choose whether jobs ring all eligible on-duty staff together (first accept wins) or one at a time.
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+            Active Default: Ring Everyone Together
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {(["housekeeping", "waiter", "cook"] as const).map(role => {
+            const val = cfg.dispatchModeByRole?.[role] ?? (role === "housekeeping" && cfg.housekeepingDispatchMode === "one_at_a_time" ? "one_at_a_time" : "ring_together");
+            return (
+              <div key={role} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <label className="block text-xs font-bold uppercase text-slate-700" htmlFor={`dispatch-${role}`}>
+                  {role} Dispatch Mode
+                </label>
+                <select
+                  id={`dispatch-${role}`}
+                  className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900"
+                  value={val}
+                  onChange={e => {
+                    const nextMode = e.target.value as "ring_together" | "one_at_a_time";
+                    setCfg({
+                      ...cfg,
+                      ...(role === "housekeeping"
+                        ? { housekeepingDispatchMode: nextMode === "ring_together" ? "ring_both" : "one_at_a_time" }
+                        : {}),
+                      dispatchModeByRole: {
+                        housekeeping: cfg.dispatchModeByRole?.housekeeping ?? "ring_together",
+                        waiter: cfg.dispatchModeByRole?.waiter ?? "ring_together",
+                        cook: cfg.dispatchModeByRole?.cook ?? "ring_together",
+                        [role]: nextMode
+                      }
+                    });
+                  }}
+                >
+                  <option value="ring_together">Ring everyone together (first accept wins)</option>
+                  <option value="one_at_a_time">One at a time (lowest load first)</option>
+                </select>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700" htmlFor="busy-behavior-select">
+              People who are busy get
+            </label>
+            <select
+              id="busy-behavior-select"
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              value={cfg.busyStaffBehavior ?? "silent_notification"}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  busyStaffBehavior: e.target.value as "silent_notification" | "ring" | "nothing"
+                })
+              }
+            >
+              <option value="silent_notification">Silent notification only (default)</option>
+              <option value="ring">Ring loudly anyway</option>
+              <option value="nothing">Nothing (skip while busy)</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-bold text-slate-700" htmlFor="pickup-rule-select">
+              Ready-for-pickup rings
+            </label>
+            <select
+              id="pickup-rule-select"
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+              value={cfg.pickupDispatchRule ?? "everyone_at_once"}
+              onChange={e =>
+                setCfg({
+                  ...cfg,
+                  pickupDispatchRule: e.target.value as "everyone_at_once" | "owner_first"
+                })
+              }
+            >
+              <option value="everyone_at_once">Everyone at once (owner card marked "Your order")</option>
+              <option value="owner_first">Owner first for {cfg.offerTimeoutsSec.pickupOwner}s, then everyone</option>
+            </select>
+          </div>
+        </div>
+
+        <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={(cfg.staggerFewerJobsSec ?? 0) > 0}
+            onChange={e => setCfg({ ...cfg, staggerFewerJobsSec: e.target.checked ? 5 : 0 })}
+          />
+          <span>Stagger ring by 5 seconds to the person with fewer jobs today</span>
+        </label>
+
+        <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200 text-xs text-blue-900">
+          <strong>Live Preview:</strong>{" "}
+          Housekeeping ({cfg.dispatchModeByRole?.housekeeping ?? "ring_together"}), Waiter ({cfg.dispatchModeByRole?.waiter ?? "ring_together"}), Cook ({cfg.dispatchModeByRole?.cook ?? "ring_together"}). Busy staff:{" "}
+          <span className="font-semibold">{cfg.busyStaffBehavior ?? "silent_notification"}</span>. Pickup:{" "}
+          <span className="font-semibold">{cfg.pickupDispatchRule ?? "everyone_at_once"}</span>.{" "}
+          {(cfg.staggerFewerJobsSec ?? 0) > 0 ? "5s fairness stagger ON." : "Instant simultaneous ring."}
         </div>
       </Card>
 

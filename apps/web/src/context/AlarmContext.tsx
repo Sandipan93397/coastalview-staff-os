@@ -205,6 +205,10 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               return prev;
             });
           }
+        } else if (payload.type === "alarm_taken") {
+          setActiveAlarms(prev => prev.filter(a => a.id !== payload.alarm.id));
+          notifyKitchenSubscribers();
+          setClaimedNotification(payload.message || payload.alarm.title || `Taken by ${payload.alarm.claimedByName || "colleague"}`);
         } else if (
           payload.type === "alarm_silenced" ||
           payload.type === "alarm_claimed" ||

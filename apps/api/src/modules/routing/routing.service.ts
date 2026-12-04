@@ -16,8 +16,9 @@ import {
   WorkQueueItemDTO
 } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
-import { sendAlarmPushToUsers, sendCancelAlarmPush, getAllDevices } from "../devices/devices.service.js";
+import { sendAlarmPushToUsers, sendCancelAlarmPush, sendTakenNoticePush, getAllDevices } from "../devices/devices.service.js";
 import { getRoutingSettings, isOwnerInQuietHours } from "./routing.settings.js";
+import { RoutingSettingsDTO } from "@coastal-view/shared";
 import { routingDispatcher } from "./routing.pgboss.js";
 import { broadcastAlarmEvent as defaultSseBroadcast } from "../alarms/alarm-broadcaster.js";
 import {
@@ -310,8 +311,64 @@ export function mapAlarmRecordToDTO(alarm: AlarmRecord) {
     offeredToUserId: alarm.offered_to_user_id || undefined,
     offerId: alarm.offer_id || undefined,
     expiresAt: alarm.expires_at || undefined,
+    alsoAlertedNames: alarm.also_alerted_names,
+    isOwnOrder: alarm.is_own_order,
     createdAt: alarm.created_at
   };
+}
+
+function getDispatchModeForJob(job: WorkQueueRecord, settings: RoutingSettingsDTO): "ring_together" | "one_at_a_time" {
+  if (job.target_role === "manager" || job.target_role === "owner" || job.job_type === "emergency") {
+    return "one_at_a_time";
+  }
+  const byJobType = settings.dispatchModeByJobType?.[job.job_type as RoutingJobType];
+  if (byJobType) return byJobType;
+  if (job.target_role === "housekeeping") {
+    if (settings.dispatchModeByRole?.housekeeping) return settings.dispatchModeByRole.housekeeping;
+    return settings.housekeepingDispatchMode === "one_at_a_time" ? "one_at_a_time" : "ring_together";
+  }
+  if (job.target_role === "waiter") {
+    return settings.dispatchModeByRole?.waiter || "ring_together";
+  }
+  if (job.target_role === "cook") {
+    return settings.dispatchModeByRole?.cook || "ring_together";
+  }
+  return "one_at_a_time";
+}
+
+function getTodayAcceptedCount(userId: string, customDb: LocalJsonDb, nowMs: number): number {
+  const istDay = new Date(nowMs + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+  return (customDb.data.jobOffers || []).filter(
+    o =>
+      o.user_id === userId &&
+      o.status === "accepted" &&
+      o.responded_at &&
+      new Date(new Date(o.responded_at).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10) === istDay
+  ).length;
+}
+
+function buildTakenNoticeText(job: WorkQueueRecord, takerName: string): { title: string; body: string } {
+  const roomOrTable = job.metadata?.roomNumber
+    ? `Room ${job.metadata.roomNumber}`
+    : job.metadata?.tableNumber
+      ? `Table ${job.metadata.tableNumber}`
+      : job.metadata?.targetType === "takeaway"
+        ? "Takeaway"
+        : "";
+  if (job.job_type === "housekeeping_clean" || job.job_type === "housekeeping_service" || job.job_type === "housekeeping_delivery") {
+    const label = job.metadata?.title || (roomOrTable ? `Clean ${roomOrTable}` : "Housekeeping task");
+    return { title: `${takerName} took: ${label}`, body: `Handled by ${takerName}` };
+  }
+  if (job.job_type === "kitchen_ticket") {
+    const label = job.metadata?.title || (roomOrTable ? `Ticket (${roomOrTable})` : "Kitchen ticket");
+    return { title: `${takerName} started: ${label}`, body: `Started by ${takerName}` };
+  }
+  if (job.job_type === "ready_for_pickup") {
+    const label = job.metadata?.title || (roomOrTable ? `Pickup (${roomOrTable})` : "Order pickup");
+    return { title: `${takerName} is carrying: ${label}`, body: `Picked up by ${takerName}` };
+  }
+  const label = job.metadata?.title || (roomOrTable ? `Order for ${roomOrTable}` : "Order");
+  return { title: `${takerName} took: ${label}`, body: `Accepted by ${takerName}` };
 }
 
 function cancelOfferAlarm(offer: JobOfferRecord, reasonText: string, customDb: LocalJsonDb) {
@@ -445,7 +502,8 @@ function createOfferForCandidate(
   isPreferredOwner: boolean,
   customDb: LocalJsonDb,
   nowMs: number,
-  skipStepGuard: boolean = false
+  skipStepGuard: boolean = false,
+  opts?: { alsoAlertedNames?: string[]; isOwnOrder?: boolean; silentOnly?: boolean }
 ): JobOfferRecord | null {
   if (!skipStepGuard && !routingDispatcher.markStepDispatched(job.id, job.current_step)) {
     return null; // Idempotent guard against duplicate dispatch on same step
@@ -472,7 +530,7 @@ function createOfferForCandidate(
     description: meta.description || `Assigned offer for ${job.subject_id}`,
     category: meta.category || (job.target_role === "housekeeping" ? "housekeeping" : job.target_role === "manager" ? "front_desk" : "order"),
     alarmType: meta.alarmType || (job.job_type as any),
-    urgency: job.priority === "emergency" ? "critical" : job.priority === "priority" || job.priority === "high" ? "high" : "medium",
+    urgency: opts?.silentOnly ? "low" : job.priority === "emergency" ? "critical" : job.priority === "priority" || job.priority === "high" ? "high" : "medium",
     targetRoles: [candidateRole],
     offeredToUserId: candidateUserId,
     offerId,
@@ -486,9 +544,14 @@ function createOfferForCandidate(
     kotId: meta.kotId,
     itemsSummary: meta.itemsSummary,
     idempotencyKey,
-    decisionReason: `offered_to_${candidateRole}`,
+    alsoAlertedNames: opts?.alsoAlertedNames,
+    isOwnOrder: opts?.isOwnOrder,
+    decisionReason: opts?.silentOnly ? "busy_silent_notification" : `offered_to_${candidateRole}`,
     jobStateAtTrigger: job.status
   });
+  if (opts?.silentOnly) {
+    alarm.silent_only = true;
+  }
 
   const offer: JobOfferRecord = {
     id: offerId,
@@ -500,7 +563,10 @@ function createOfferForCandidate(
     reason: null,
     offered_at: nowIso,
     expires_at: expiresIso,
-    responded_at: null
+    responded_at: null,
+    also_alerted_names: opts?.alsoAlertedNames,
+    is_own_order: opts?.isOwnOrder,
+    silent_only: opts?.silentOnly
   };
 
   customDb.data.jobOffers!.push(offer);
@@ -508,72 +574,89 @@ function createOfferForCandidate(
   job.updated_at = nowIso;
 
   // Re-verify alarm decision rules at send time before SSE/FCM delivery
-  const sendDecision = shouldRingAlarmForUser(alarm, candidateUserId, customDb, nowMs, { isDevicePlayback: false });
-  if (sendDecision.allow) {
-    const userDevices = getAllDevices().filter(d => d.userId === candidateUserId);
-    for (const dev of userDevices) {
+  if (opts?.silentOnly) {
+    emitAlarmEvent({
+      type: "alarm_created",
+      alarm: { ...mapAlarmRecordToDTO(alarm), deliveryMode: "silent" },
+      targetUserIds: [candidateUserId],
+      message: alarm.title
+    });
+    sendTakenNoticePush([candidateUserId], {
+      alarmId: alarm.id,
+      jobId: job.id,
+      title: alarm.title,
+      body: alarm.description,
+      takenByName: "",
+      collapseKey: `silent_${job.id}`
+    }).catch(() => {});
+  } else {
+    const sendDecision = shouldRingAlarmForUser(alarm, candidateUserId, customDb, nowMs, { isDevicePlayback: false });
+    if (sendDecision.allow) {
+      const userDevices = getAllDevices().filter(d => d.userId === candidateUserId);
+      for (const dev of userDevices) {
+        customDb.data.alarmDeliveries!.push({
+          id: "adel_" + crypto.randomUUID(),
+          alarm_id: alarm.id,
+          offer_id: offerId,
+          user_id: candidateUserId,
+          device_id: dev.id,
+          channel: "fcm",
+          delivered_at: nowIso,
+          cancelled_at: null
+        });
+      }
       customDb.data.alarmDeliveries!.push({
         id: "adel_" + crypto.randomUUID(),
         alarm_id: alarm.id,
         offer_id: offerId,
         user_id: candidateUserId,
-        device_id: dev.id,
-        channel: "fcm",
+        device_id: null,
+        channel: "sse",
         delivered_at: nowIso,
         cancelled_at: null
       });
-    }
-    customDb.data.alarmDeliveries!.push({
-      id: "adel_" + crypto.randomUUID(),
-      alarm_id: alarm.id,
-      offer_id: offerId,
-      user_id: candidateUserId,
-      device_id: null,
-      channel: "sse",
-      delivered_at: nowIso,
-      cancelled_at: null
-    });
 
-    // Target ONLY the offered recipient (do not ring managers/owners on normal offers!)
-    emitAlarmEvent({
-      type: "alarm_created",
-      alarm: mapAlarmRecordToDTO(alarm),
-      targetUserIds: [candidateUserId],
-      message: alarm.title
-    });
-
-    sendAlarmPushToUsers([candidateUserId], {
-      id: alarm.id,
-      category: alarm.category,
-      roomNumber: alarm.room_number || undefined,
-      summary: alarm.items_summary || alarm.title,
-      ttl: timeoutSec,
-      collapseKey: `job_${job.id}`
-    }).catch(() => {});
-  } else {
-    // Record delivery suppression/failure so manager visibility & audit show why it did not ring
-    customDb.data.alarmDeliveries!.push({
-      id: "adel_" + crypto.randomUUID(),
-      alarm_id: alarm.id,
-      offer_id: offerId,
-      user_id: candidateUserId,
-      device_id: null,
-      channel: "failed",
-      delivered_at: nowIso,
-      cancelled_at: null,
-      reason: sendDecision.reason || "suppressed"
-    } as any);
-    if (job.job_type === "housekeeping_clean" || job.job_type === "housekeeping_service" || job.job_type === "housekeeping_delivery") {
-      const mgrIds = customDb
-        .getUsers()
-        .filter(u => u.is_active !== false && ["manager", "owner"].includes(getUserRoleName(u.id, customDb)))
-        .map(u => u.id);
+      // Target ONLY the offered recipient (do not ring managers/owners on normal offers!)
       emitAlarmEvent({
-        type: "alarm_escalated",
+        type: "alarm_created",
         alarm: mapAlarmRecordToDTO(alarm),
-        targetUserIds: mgrIds,
-        message: `Housekeeping alarm for Room ${alarm.room_number || (job.metadata?.roomNumber as string) || "?"} could not be delivered (${sendDecision.reason || "suppressed"})`
+        targetUserIds: [candidateUserId],
+        message: alarm.title
       });
+
+      sendAlarmPushToUsers([candidateUserId], {
+        id: alarm.id,
+        category: alarm.category,
+        roomNumber: alarm.room_number || undefined,
+        summary: alarm.items_summary || alarm.title,
+        ttl: timeoutSec,
+        collapseKey: `job_${job.id}`
+      }).catch(() => {});
+    } else {
+      // Record delivery suppression/failure so manager visibility & audit show why it did not ring
+      customDb.data.alarmDeliveries!.push({
+        id: "adel_" + crypto.randomUUID(),
+        alarm_id: alarm.id,
+        offer_id: offerId,
+        user_id: candidateUserId,
+        device_id: null,
+        channel: "failed",
+        delivered_at: nowIso,
+        cancelled_at: null,
+        reason: sendDecision.reason || "suppressed"
+      } as any);
+      if (job.job_type === "housekeeping_clean" || job.job_type === "housekeeping_service" || job.job_type === "housekeeping_delivery") {
+        const mgrIds = customDb
+          .getUsers()
+          .filter(u => u.is_active !== false && ["manager", "owner"].includes(getUserRoleName(u.id, customDb)))
+          .map(u => u.id);
+        emitAlarmEvent({
+          type: "alarm_escalated",
+          alarm: mapAlarmRecordToDTO(alarm),
+          targetUserIds: mgrIds,
+          message: `Housekeeping alarm for Room ${alarm.room_number || (job.metadata?.roomNumber as string) || "?"} could not be delivered (${sendDecision.reason || "suppressed"})`
+        });
+      }
     }
   }
 
@@ -690,32 +773,154 @@ export async function dispatchJobLocked(
 
     const excluded = getRejectedOrExpiredUserIdsForJob(freshJob.id, customDb);
     const settings = getRoutingSettings(customDb);
+    const dispatchMode = getDispatchModeForJob(freshJob, settings);
 
-    // "Ring both together" mode for housekeeping: offer to ALL eligible housekeepers simultaneously
-    if (freshJob.target_role === "housekeeping" && settings.housekeepingDispatchMode === "ring_both") {
-      const hkCandidates = customDb
+    // "Ring everyone together" mode (default for housekeeping, waiter, cook)
+    if (dispatchMode === "ring_together") {
+      // Optional pickup rule: "owner_first" offers to owning waiter first on step 1
+      if (
+        freshJob.job_type === "ready_for_pickup" &&
+        settings.pickupDispatchRule === "owner_first" &&
+        freshJob.current_step === 1 &&
+        freshJob.preferred_user_id &&
+        !excluded.has(freshJob.preferred_user_id)
+      ) {
+        const prefSt = getOrInitStaffStatus(freshJob.preferred_user_id, customDb);
+        const prefLoad = recomputeStaffLoad(freshJob.preferred_user_id, customDb);
+        if (
+          prefSt.on_duty &&
+          prefSt.status === "AVAILABLE" &&
+          !isStaffUnreachable(prefSt, customDb, nowMs) &&
+          prefLoad.current_load < prefLoad.capacity
+        ) {
+          const ownerOffer = createOfferForCandidate(
+            freshJob,
+            freshJob.preferred_user_id,
+            freshJob.target_role as RoleName,
+            true,
+            customDb,
+            nowMs,
+            false,
+            { isOwnOrder: true }
+          );
+          if (ownerOffer) return { offered: true, offer: ownerOffer };
+        }
+      }
+
+      const roleUsers = customDb
         .getUsers()
-        .filter(u => u.is_active !== false && getUserRoleName(u.id, customDb) === "housekeeping" && !excluded.has(u.id))
-        .filter(u => {
-          const st = getOrInitStaffStatus(u.id, customDb);
-          if (!st.on_duty || st.status !== "AVAILABLE") return false;
-          const loadRec = recomputeStaffLoad(u.id, customDb);
-          return loadRec.current_load < loadRec.capacity;
-        });
+        .filter(u => u.is_active !== false && getUserRoleName(u.id, customDb) === freshJob.target_role && !excluded.has(u.id));
 
-      if (hkCandidates.length > 0) {
-        if (!routingDispatcher.markStepDispatched(freshJob.id, freshJob.current_step)) {
+      let ringCandidates: Array<{ user: any; isPreferredOwner: boolean }> = [];
+      const silentBusyCandidates: Array<{ user: any; isPreferredOwner: boolean }> = [];
+
+      for (const u of roleUsers) {
+        const st = getOrInitStaffStatus(u.id, customDb);
+        if (!st.on_duty || st.status === "ON_BREAK" || isStaffUnreachable(st, customDb, nowMs)) continue;
+        const loadRec = recomputeStaffLoad(u.id, customDb);
+        const isAvailable = st.status === "AVAILABLE" && loadRec.current_load < loadRec.capacity;
+        const isPref = freshJob.preferred_user_id === u.id;
+
+        if (isAvailable) {
+          ringCandidates.push({ user: u, isPreferredOwner: isPref });
+        } else if (settings.busyStaffBehavior === "ring") {
+          ringCandidates.push({ user: u, isPreferredOwner: isPref });
+        } else if (settings.busyStaffBehavior !== "nothing") {
+          silentBusyCandidates.push({ user: u, isPreferredOwner: isPref });
+        }
+      }
+
+      // Optional stagger: give colleague(s) with fewer accepted jobs today a N-second head-start
+      const staggerSec = settings.staggerFewerJobsSec ?? 0;
+      if (staggerSec > 0 && ringCandidates.length > 1 && freshJob.current_step === 1 && !freshJob.metadata?.staggerReleased) {
+        const withCounts = ringCandidates.map(c => ({
+          ...c,
+          todayCount: getTodayAcceptedCount(c.user.id, customDb, nowMs)
+        }));
+        const minCount = Math.min(...withCounts.map(c => c.todayCount));
+        const hasImbalance = withCounts.some(c => c.todayCount > minCount);
+        if (hasImbalance) {
+          ringCandidates = withCounts.filter(c => c.todayCount === minCount);
+          freshJob.metadata = {
+            ...(freshJob.metadata || {}),
+            staggerHoldUntilMs: nowMs + staggerSec * 1000
+          };
+        }
+      }
+
+      if (ringCandidates.length > 0 || silentBusyCandidates.length > 0) {
+        if (ringCandidates.length > 0 && !routingDispatcher.markStepDispatched(freshJob.id, freshJob.current_step)) {
           return { offered: false };
         }
         const offers: JobOfferRecord[] = [];
-        for (const u of hkCandidates) {
-          const offer = createOfferForCandidate(freshJob, u.id, "housekeeping", false, customDb, nowMs, true);
+        const ringingNames = ringCandidates.map(c => c.user.full_name);
+
+        for (const c of ringCandidates) {
+          const others = ringingNames.filter(n => n !== c.user.full_name);
+          const offer = createOfferForCandidate(
+            freshJob,
+            c.user.id,
+            freshJob.target_role as RoleName,
+            c.isPreferredOwner,
+            customDb,
+            nowMs,
+            true,
+            { alsoAlertedNames: others, isOwnOrder: c.isPreferredOwner }
+          );
           if (offer) offers.push(offer);
         }
-        freshJob.status = "offered";
-        freshJob.updated_at = new Date(nowMs).toISOString();
-        customDb.save();
-        return { offered: true, offer: offers[0] };
+
+        // Busy staff receive a silent notification only (never rings, never blocks queue state when nobody is available)
+        for (const c of silentBusyCandidates) {
+          const idempKey = `${freshJob.id}:${freshJob.current_step}:${c.user.id}:silent`;
+          if (!findExistingAlarmByIdempotencyKey(idempKey, customDb)) {
+            const meta = freshJob.metadata || {};
+            const silentAlarm = customDb.createAlarm({
+              title: meta.title || `New ${freshJob.job_type} job`,
+              description: meta.description || `Waiting in queue (${freshJob.subject_id})`,
+              category: meta.category || (freshJob.target_role === "housekeeping" ? "housekeeping" : "order"),
+              alarmType: meta.alarmType || (freshJob.job_type as any),
+              urgency: "low",
+              targetRoles: [freshJob.target_role],
+              offeredToUserId: c.user.id,
+              roomNumber: meta.roomNumber,
+              tableNumber: meta.tableNumber,
+              targetType: meta.targetType,
+              orderId: meta.orderId,
+              kotId: meta.kotId,
+              itemsSummary: meta.itemsSummary,
+              idempotencyKey: idempKey,
+              decisionReason: "busy_silent_notification",
+              jobStateAtTrigger: freshJob.status
+            });
+            silentAlarm.silent_only = true;
+            emitAlarmEvent({
+              type: "alarm_created",
+              alarm: { ...mapAlarmRecordToDTO(silentAlarm), deliveryMode: "silent" },
+              targetUserIds: [c.user.id],
+              message: silentAlarm.title
+            });
+            sendTakenNoticePush([c.user.id], {
+              alarmId: silentAlarm.id,
+              jobId: freshJob.id,
+              title: silentAlarm.title,
+              body: silentAlarm.description,
+              takenByName: "",
+              collapseKey: `silent_${freshJob.id}`
+            }).catch(() => {});
+          }
+        }
+
+        if (offers.length > 0) {
+          freshJob.status = "offered";
+          freshJob.metadata = {
+            ...(freshJob.metadata || {}),
+            ringingNames
+          };
+          freshJob.updated_at = new Date(nowMs).toISOString();
+          customDb.save();
+          return { offered: true, offer: offers[0] };
+        }
       }
     }
 
@@ -918,7 +1123,9 @@ export async function acceptOffer(
 
   return withRoleLock(job.target_role, () => {
     if (offer.status !== "offered") {
-      return { success: false, error: "Already taken" };
+      const acceptedSibling = customDb.data.jobOffers!.find(o => o.job_id === job.id && o.status === "accepted");
+      const takerName = offer.taken_by_name || (acceptedSibling ? customDb.findUserById(acceptedSibling.user_id)?.full_name : undefined);
+      return { success: false, error: takerName ? `Already taken by ${takerName}` : "Already taken" };
     }
     if (offer.user_id !== userId) {
       return { success: false, error: "Offer belongs to another staff member" };
@@ -927,17 +1134,31 @@ export async function acceptOffer(
     const nowIso = new Date(nowMs).toISOString();
     offer.status = "accepted";
     offer.responded_at = nowIso;
+    offer.time_to_accept_ms = Math.max(0, nowMs - new Date(offer.offered_at).getTime());
 
-    // Cancel any other open offers for the same job (e.g. emergency or ring-all)
+    // Cancel any other open offers for the same job (e.g. ring_together / emergency) and send silent "Taken by <name>" notice
+    const takenText = buildTakenNoticeText(job, userName);
+    const otherUserIds: string[] = [];
     for (const other of customDb.data.jobOffers!) {
       if (other.job_id === job.id && other.id !== offer.id && other.status === "offered") {
         other.status = "cancelled";
+        other.cancel_reason = "taken_by_other";
+        other.taken_by_user_id = userId;
+        other.taken_by_name = userName;
+        other.taken_at = nowIso;
         other.responded_at = nowIso;
+        otherUserIds.push(other.user_id);
         cancelOfferAlarm(other, `Claimed by ${userName}`, customDb);
       }
     }
 
     job.status = "assigned";
+    job.metadata = {
+      ...(job.metadata || {}),
+      acceptedByName: userName,
+      acceptedByUserId: userId,
+      acceptedAt: nowIso
+    };
     job.updated_at = nowIso;
 
     // Claim underlying alarm
@@ -947,9 +1168,59 @@ export async function acceptOffer(
       emitAlarmEvent({
         type: "alarm_silenced",
         alarm: mapAlarmRecordToDTO(alarm),
+        targetUserIds: [userId, ...otherUserIds],
         message: `Accepted by ${userName}`
       });
-      sendCancelAlarmPush(alarm.id, userName).catch(() => {});
+      sendCancelAlarmPush(alarm.id, userName, [userId, ...otherUserIds]).catch(() => {});
+    }
+
+    if (otherUserIds.length > 0) {
+      const mgrOwnerIds = customDb
+        .getUsers()
+        .filter(u => u.is_active !== false && ["manager", "owner"].includes(getUserRoleName(u.id, customDb)))
+        .map(u => u.id);
+      emitAlarmEvent({
+        type: "alarm_taken",
+        alarm: {
+          ...(alarm ? mapAlarmRecordToDTO(alarm) : ({ id: "taken_" + job.id, category: "order", urgency: "low", targetRoles: [job.target_role], status: "claimed", escalationLevel: 0, createdAt: nowIso } as any)),
+          title: takenText.title,
+          description: takenText.body,
+          claimedBy: userId,
+          claimedByName: userName,
+          claimedAt: nowIso,
+          deliveryMode: "silent"
+        },
+        targetUserIds: Array.from(new Set([...otherUserIds, ...mgrOwnerIds])),
+        message: takenText.title
+      });
+      sendTakenNoticePush(otherUserIds, {
+        alarmId: offer.alarm_id,
+        jobId: job.id,
+        title: takenText.title,
+        body: takenText.body,
+        takenByName: userName
+      }).catch(() => {});
+    }
+
+    // For ready_for_pickup, transfer order ownership if another waiter accepted it
+    if (job.job_type === "ready_for_pickup") {
+      const order = customDb.findOrderById(job.subject_id) ||
+        (job.metadata?.orderId ? customDb.findOrderById(job.metadata.orderId) : undefined);
+      if (order) {
+        const prevOwner = order.assigned_waiter_id;
+        order.assigned_waiter_id = userId;
+        order.assigned_waiter_name = userName;
+        order.updated_at = nowIso;
+        if (prevOwner && prevOwner !== userId && !otherUserIds.includes(prevOwner)) {
+          sendTakenNoticePush([prevOwner], {
+            alarmId: offer.alarm_id,
+            jobId: job.id,
+            title: takenText.title,
+            body: takenText.body,
+            takenByName: userName
+          }).catch(() => {});
+        }
+      }
     }
 
     // Sync KOT status when accepting a kitchen_ticket offer from any UI (StatusBar or KDS)
@@ -1049,10 +1320,14 @@ export async function rejectOffer(
 
     cancelOfferAlarm(offer, `Rejected (${offer.reason})`, customDb);
 
-    job.status = "queued";
-    job.current_step += 1;
-    job.updated_at = nowIso;
-    shouldRedispatch = true;
+    // Keep the job ringing for any other recipients who still hold an active offer on this job
+    const stillOffered = customDb.data.jobOffers!.some(o => o.job_id === job.id && o.status === "offered");
+    if (!stillOffered) {
+      job.status = "queued";
+      job.current_step += 1;
+      job.updated_at = nowIso;
+      shouldRedispatch = true;
+    }
 
     logAudit(
       {
@@ -1592,6 +1867,21 @@ export async function tickDispatcher(
     );
   }
 
+  // 1b. Release staggered ring-together offers once staggerHoldUntilMs expires
+  for (const job of customDb.data.workQueue!) {
+    if (
+      job.status === "offered" &&
+      job.metadata?.staggerHoldUntilMs &&
+      !job.metadata?.staggerReleased &&
+      Number(job.metadata.staggerHoldUntilMs) <= nowMs
+    ) {
+      job.metadata.staggerReleased = true;
+      job.current_step += 1;
+      job.updated_at = nowIso;
+      jobsToRedispatch.add(job.id);
+    }
+  }
+
   // 2. Auto-release expired manual Breaks
   for (const st of customDb.data.staffStatuses!) {
     if (st.status === "ON_BREAK" && st.break_expires_at && new Date(st.break_expires_at).getTime() <= nowMs) {
@@ -2081,8 +2371,17 @@ export function getMyRoutingState(userId: string, customDb: LocalJsonDb = db, no
       finishedAt: null,
       title: item.title
     }));
+    const jobById = new Map((customDb.data.workQueue || []).map(j => [j.id, j]));
     const activeOffers: JobOfferDTO[] = customDb.data.jobOffers!
-      .filter(o => o.user_id === userId && o.status === "offered")
+      .filter(o => {
+        if (o.user_id !== userId) return false;
+        if (o.status === "offered") return true;
+        if (o.status === "cancelled" && o.cancel_reason === "taken_by_other") {
+          const j = jobById.get(o.job_id);
+          return j && j.status === "assigned";
+        }
+        return false;
+      })
       .map(o => ({
         id: o.id,
         jobId: o.job_id,
@@ -2091,7 +2390,13 @@ export function getMyRoutingState(userId: string, customDb: LocalJsonDb = db, no
         alarmId: o.alarm_id,
         status: o.status,
         offeredAt: o.offered_at,
-        expiresAt: o.expires_at
+        expiresAt: o.expires_at,
+        takenByUserId: o.taken_by_user_id,
+        takenByName: o.taken_by_name,
+        takenAt: o.taken_at,
+        isOwnOrder: o.is_own_order,
+        alsoAlertedNames: o.also_alerted_names,
+        silentOnly: o.silent_only
       }));
     return {
       status: board.status,
@@ -2132,8 +2437,17 @@ export function getMyRoutingState(userId: string, customDb: LocalJsonDb = db, no
       tableNumber: a.table_number || undefined
     }));
 
+  const jobById = new Map((customDb.data.workQueue || []).map(j => [j.id, j]));
   const activeOffers: JobOfferDTO[] = customDb.data.jobOffers!
-    .filter(o => o.user_id === userId && o.status === "offered")
+    .filter(o => {
+      if (o.user_id !== userId) return false;
+      if (o.status === "offered") return true;
+      if (o.status === "cancelled" && o.cancel_reason === "taken_by_other") {
+        const j = jobById.get(o.job_id);
+        return j && j.status === "assigned";
+      }
+      return false;
+    })
     .map(o => ({
       id: o.id,
       jobId: o.job_id,
@@ -2142,7 +2456,13 @@ export function getMyRoutingState(userId: string, customDb: LocalJsonDb = db, no
       alarmId: o.alarm_id,
       status: o.status,
       offeredAt: o.offered_at,
-      expiresAt: o.expires_at
+      expiresAt: o.expires_at,
+      takenByUserId: o.taken_by_user_id,
+      takenByName: o.taken_by_name,
+      takenAt: o.taken_at,
+      isOwnOrder: o.is_own_order,
+      alsoAlertedNames: o.also_alerted_names,
+      silentOnly: o.silent_only
     }));
 
   return {

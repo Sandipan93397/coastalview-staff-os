@@ -814,6 +814,8 @@ export interface AlarmDTO {
   jobStateAtTrigger?: string;
   deliveryMode?: "ring_critical" | "ring_urgent" | "chime_normal" | "silent";
   burstCount?: number;
+  alsoAlertedNames?: string[];
+  isOwnOrder?: boolean;
   isTest?: boolean;
   createdAt: string;
 }
@@ -839,11 +841,13 @@ export interface CreateAlarmPayload {
   idempotencyKey?: string;
   decisionReason?: string;
   jobStateAtTrigger?: string;
+  alsoAlertedNames?: string[];
+  isOwnOrder?: boolean;
   isTest?: boolean;
 }
 
 export interface AlarmEventPayload {
-  type: "alarm_created" | "alarm_claimed" | "alarm_silenced" | "alarm_escalated" | "alarm_resolved" | "alarm_seen" | "kitchen_updated";
+  type: "alarm_created" | "alarm_claimed" | "alarm_silenced" | "alarm_taken" | "alarm_escalated" | "alarm_resolved" | "alarm_seen" | "kitchen_updated";
   alarm: AlarmDTO;
   targetUserIds?: string[];
   message?: string;
@@ -1777,6 +1781,15 @@ export interface RoutingSettingsDTO {
   managerHasReceptionPermissions: boolean;
   preferLeadCookOnEqualLoad: boolean;
   housekeepingDispatchMode?: "one_at_a_time" | "ring_both";
+  dispatchModeByRole?: {
+    housekeeping: "ring_together" | "one_at_a_time";
+    waiter: "ring_together" | "one_at_a_time";
+    cook: "ring_together" | "one_at_a_time";
+  };
+  dispatchModeByJobType?: Partial<Record<RoutingJobType, "ring_together" | "one_at_a_time">>;
+  busyStaffBehavior?: "silent_notification" | "ring" | "nothing";
+  pickupDispatchRule?: "everyone_at_once" | "owner_first";
+  staggerFewerJobsSec?: number;
   capacities: {
     waiter: number;
     cook: number;
@@ -1829,7 +1842,16 @@ export interface RoutingSettingsDTO {
 export const DEFAULT_ROUTING_SETTINGS: RoutingSettingsDTO = {
   managerHasReceptionPermissions: true,
   preferLeadCookOnEqualLoad: true,
-  housekeepingDispatchMode: "one_at_a_time",
+  housekeepingDispatchMode: "ring_both",
+  dispatchModeByRole: {
+    housekeeping: "ring_together",
+    waiter: "ring_together",
+    cook: "ring_together"
+  },
+  dispatchModeByJobType: {},
+  busyStaffBehavior: "silent_notification",
+  pickupDispatchRule: "everyone_at_once",
+  staggerFewerJobsSec: 0,
   capacities: {
     waiter: 3,
     cook: 4,
@@ -1918,6 +1940,12 @@ export interface JobOfferDTO {
   offeredAt: string;
   expiresAt: string;
   respondedAt?: string | null;
+  takenByUserId?: string | null;
+  takenByName?: string | null;
+  takenAt?: string | null;
+  isOwnOrder?: boolean;
+  alsoAlertedNames?: string[];
+  silentOnly?: boolean;
 }
 
 export interface JobAssignmentDTO {

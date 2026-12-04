@@ -203,9 +203,23 @@ staffRouter.get("/workload", requireAuth, requireRole(["owner", "manager"]), (re
       workSummary = `${ordersTaken} orders taken, ${ordersApproved} approvals`;
     }
 
-    const rejectedOrMissed = allOffers.filter(
-      (j: any) => (j.staff_id === u.id || j.user_id === u.id) && (j.status === "rejected" || j.status === "expired")
+    const myOffers = allOffers.filter((j: any) => j.staff_id === u.id || j.user_id === u.id);
+    const ringingCount = myOffers.filter((j: any) => j.status === "offered").length;
+    const acceptedOffers = myOffers.filter((j: any) => j.status === "accepted");
+    const acceptedCount = acceptedOffers.length;
+    const takenByOtherCount = myOffers.filter(
+      (j: any) => j.status === "cancelled" && j.cancel_reason === "taken_by_other"
     ).length;
+    const rejectedCount = myOffers.filter((j: any) => j.status === "rejected").length;
+    const timedOutCount = myOffers.filter((j: any) => j.status === "expired").length;
+    const acceptTimes = acceptedOffers
+      .map((j: any) => Number(j.time_to_accept_ms))
+      .filter((ms: number) => Number.isFinite(ms) && ms >= 0);
+    const avgAcceptTimeSec =
+      acceptTimes.length > 0
+        ? Math.round(acceptTimes.reduce((s: number, v: number) => s + v, 0) / acceptTimes.length / 1000)
+        : null;
+    const rejectedOrMissed = rejectedCount + timedOutCount;
 
     return {
       staffId: u.id,
@@ -217,6 +231,12 @@ staffRouter.get("/workload", requireAuth, requireRole(["owner", "manager"]), (re
       completedWork,
       inProgressWork,
       rejectedOrMissed,
+      ringingCount,
+      acceptedCount,
+      takenByOtherCount,
+      rejectedCount,
+      timedOutCount,
+      avgAcceptTimeSec,
       ordersTaken,
       ordersDelivered,
       ordersApproved,

@@ -10,6 +10,7 @@ import {
   setStaffAvailabilityStatus
 } from "../src/modules/routing/routing.service.js";
 import { getAllDevices, unregisterDevice } from "../src/modules/devices/devices.service.js";
+import { updateRoutingSettings } from "../src/modules/routing/routing.settings.js";
 
 async function loginAs(email: string, password: string, deviceId?: string) {
   const req = request(app).post("/api/v1/auth/login");
@@ -44,6 +45,12 @@ describe("Housekeeping Alarms & All-Staff Concurrent Online", () => {
     waiter2Cookie = await loginAs("waiter2@coastalview.local", "Staff@123456", "dev_w2");
     cook1Cookie = await loginAs("cook@coastalview.local", "Staff@123456", "dev_c1");
     cook2Cookie = await loginAs("cook2@coastalview.local", "Staff@123456", "dev_c2");
+
+    // Start this suite in one_at_a_time before explicitly switching to ring_both in test 3
+    updateRoutingSettings({
+      housekeepingDispatchMode: "one_at_a_time",
+      dispatchModeByRole: { housekeeping: "one_at_a_time", waiter: "one_at_a_time", cook: "one_at_a_time" }
+    }, "usr_manager", db);
 
     // Put both housekeepers online and available
     await setStaffShiftStatus("usr_housekeeping", true, "usr_manager", db);

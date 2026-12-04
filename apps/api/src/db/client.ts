@@ -747,6 +747,9 @@ export interface AlarmRecord {
   snooze_until_by_user?: Record<string, string>;
   decision_reason?: string | null;
   job_state_at_trigger?: string | null;
+  also_alerted_names?: string[];
+  is_own_order?: boolean;
+  silent_only?: boolean;
   is_test?: boolean;
   created_at: string;
   updated_at: string;
@@ -809,6 +812,14 @@ export interface JobOfferRecord {
   offered_at: string;
   expires_at: string;
   responded_at?: string | null;
+  taken_by_user_id?: string | null;
+  taken_by_name?: string | null;
+  taken_at?: string | null;
+  cancel_reason?: string | null;
+  time_to_accept_ms?: number | null;
+  also_alerted_names?: string[];
+  is_own_order?: boolean;
+  silent_only?: boolean;
 }
 
 export interface JobAssignmentRecord {
@@ -3390,6 +3401,8 @@ export class MemoryDbClient {
       snooze_until_by_user: {},
       decision_reason: (payload as any).decisionReason || null,
       job_state_at_trigger: (payload as any).jobStateAtTrigger || null,
+      also_alerted_names: Array.isArray((payload as any).alsoAlertedNames) ? (payload as any).alsoAlertedNames : undefined,
+      is_own_order: Boolean((payload as any).isOwnOrder),
       is_test: Boolean((payload as any).isTest),
       created_at: now,
       updated_at: now
