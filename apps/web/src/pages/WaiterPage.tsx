@@ -959,10 +959,15 @@ export const WaiterPage: React.FC = () => {
             </div>
 
             {tablesSubTab === "tables" ? (
-              ["Indoor", "Terrace"].map(section => {
-                const secTables = tables.filter(t => (t.section || "Indoor") === section);
-                if (secTables.length === 0) return null;
-                return (
+              tables.length === 0 ? (
+                <div className="p-6 text-center text-sm opacity-70 rounded-2xl border border-dashed">
+                  No tables configured yet.
+                </div>
+              ) : (
+                Array.from(new Set(tables.map(t => t.section || "Restaurant"))).map(section => {
+                  const secTables = tables.filter(t => (t.section || "Restaurant") === section);
+                  if (secTables.length === 0) return null;
+                  return (
                   <div key={section} className="space-y-2">
                     <h2 className="text-sm font-extrabold uppercase tracking-wider">{section}</h2>
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
@@ -1016,7 +1021,7 @@ export const WaiterPage: React.FC = () => {
                     </div>
                   </div>
                 );
-              })
+              }))
             ) : (
               <div className="space-y-3">
                 <p className={`text-xs ${mutedText}`}>{copy.tables.roomPrivacyNote}</p>
