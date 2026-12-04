@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { StaffStatusBar } from "../components/routing/StaffStatusBar";
 import { AlarmBanner } from "../components/ui/AlarmBanner";
+import { AppUpdateButton } from "../components/ui/AppUpdateButton";
 import { HousekeepingTaskDTO } from "@coastal-view/shared";
 import {
   ReadinessDonutDiagram,
@@ -349,6 +350,7 @@ export const HousekeepingPage: React.FC = () => {
             >
               <Globe className="w-3.5 h-3.5" /> {lang === "en" ? "हिन्दी" : "EN"}
             </button>
+            <AppUpdateButton variant="light" />
             <button
               type="button"
               onClick={refreshData}

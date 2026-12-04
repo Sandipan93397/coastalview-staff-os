@@ -4,6 +4,7 @@ import { useAlarm } from "../context/AlarmContext";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { StaffStatusBar } from "../components/routing/StaffStatusBar";
 import { AlarmBanner } from "../components/ui/AlarmBanner";
+import { AppUpdateButton } from "../components/ui/AppUpdateButton";
 import { CookBoardResponseDTO, KotDTO } from "@coastal-view/shared";
 import {
   Flame,
@@ -448,6 +449,8 @@ export const CookKDSPage: React.FC = () => {
           >
             {audioUnlocked ? <Volume2 size={18} /> : <VolumeX size={18} />}
           </button>
+
+          <AppUpdateButton variant="dark" />
 
           <button
             type="button"
