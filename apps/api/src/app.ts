@@ -238,6 +238,9 @@ app.get("/ready", async (req, res) => {
 
 function findStaffApkPath(): string | undefined {
   const candidates = [
+    path.resolve(process.cwd(), "apps/api/assets/staff.apk"),
+    path.resolve(process.cwd(), "assets/staff.apk"),
+    path.resolve(process.cwd(), "../assets/staff.apk"),
     path.resolve(process.cwd(), "apps/staff-android/app/build/outputs/apk/release/app-release.apk"),
     path.resolve(process.cwd(), "../staff-android/app/build/outputs/apk/release/app-release.apk"),
     path.resolve(process.cwd(), "apps/staff-android/app/build/outputs/apk/debug/app-debug.apk"),
