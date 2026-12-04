@@ -6,6 +6,19 @@ import { chromium, Browser } from "playwright";
 let browserInstance: Browser | null = null;
 
 function findChromiumExecutable(): string | undefined {
+  const envPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.PUPPETEER_EXECUTABLE_PATH;
+  if (envPath && fs.existsSync(envPath)) return envPath;
+
+  const linuxCandidates = [
+    "/usr/bin/chromium-browser",
+    "/usr/bin/chromium",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable"
+  ];
+  for (const c of linuxCandidates) {
+    if (fs.existsSync(c)) return c;
+  }
+
   const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || "C:\\Users\\Suman chatterjee", "AppData", "Local");
   const msPlaywright = path.join(localAppData, "ms-playwright");
   if (fs.existsSync(msPlaywright)) {

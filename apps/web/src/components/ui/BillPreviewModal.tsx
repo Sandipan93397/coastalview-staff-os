@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { formatPaiseToINR } from "@coastal-view/shared";
 import { useSettings } from "../../context/SettingsContext";
 import { Printer, MessageCircle, X, Settings as SettingsIcon, CheckCircle, Download } from "lucide-react";
@@ -51,6 +51,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
   const navigate = useNavigate();
   const [format, setFormat] = useState<"80mm" | "A5" | "A4">("A5");
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const previewPaperRef = useRef<HTMLDivElement>(null);
   const { displayName, hotelName, address, gstin, phones, logoUrl } = useSettings();
 
   if (!isOpen) return null;
@@ -79,36 +80,19 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
   const handleDownloadPdf = async () => {
     try {
       setDownloadingPdf(true);
-      const rowsHtml = allocations
-        .map(
-          a =>
-            `<tr><td>Room ${a.roomNumber} (${a.roomType || "Standard"}) · ${a.nights}N</td><td align="right">${formatPaiseToINR(a.totalPaise)}</td></tr>`
-        )
-        .join("");
-      const html = `<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
-        <h2>${displayName || hotelName || "Coastal View Hotel"}</h2>
-        ${address ? `<p>${address}</p>` : ""}
-        ${gstin ? `<p>GSTIN: ${gstin}</p>` : ""}
-        <hr/>
-        <p><strong>${isGRC ? "Guest Registration Card" : "Proforma / Stay Bill"}</strong> · ${groupBookingId}</p>
-        <p>Guest: ${leadGuestName} (${leadMobile})</p>
-        <p>Check-In: ${displayCheckIn} · Check-Out: ${displayCheckOut} · Payment: ${paymentMode}</p>
-        <table width="100%" cellspacing="0" cellpadding="6" border="1" style="border-collapse:collapse;margin:12px 0;">
-          <thead><tr><th align="left">Room &amp; Stay</th><th align="right">Amount</th></tr></thead>
-          <tbody>${rowsHtml}</tbody>
-        </table>
-        <p>Net Room Rent: ${formatPaiseToINR(netRoomRentPaise)} · GST (12%): ${formatPaiseToINR(taxPaise)}</p>
-        <h3>Grand Total: ${formatPaiseToINR(grandTotalPaise)}</h3>
-        <p>Advance Paid: ${formatPaiseToINR(advancePaidPaise)} · Balance Due: ${formatPaiseToINR(balanceDue)}</p>
-      </body></html>`;
+      const styleTags = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
+        .map(el => el.outerHTML)
+        .join("\n");
+      const previewHtml = previewPaperRef.current?.outerHTML || "";
+      const html = `<!doctype html><html><head><meta charset="utf-8"/><base href="${window.location.origin}/"/>${styleTags}</head><body style="margin:0;padding:12px;background:#fff;">${previewHtml}</body></html>`;
       const res = await fetch("/api/v1/printing/render-pdf", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({
           html,
-          filename: `${isGRC ? "GRC" : "Bill"}-${groupBookingId}.pdf`,
-          format: format === "A5" ? "A5" : "A4"
+          filename: `${isGRC ? "GRC" : "Bill"}-${groupBookingId}-${format}.pdf`,
+          format
         })
       });
       if (!res.ok) throw new Error("Failed to generate PDF");
@@ -116,7 +100,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${isGRC ? "GRC" : "Bill"}-${groupBookingId}.pdf`;
+      a.download = `${isGRC ? "GRC" : "Bill"}-${groupBookingId}-${format}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -201,7 +185,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
 
         {/* Scrollable Receipt Preview Paper */}
         <div className="bg-neutral-200/70 p-4 md:p-6 overflow-y-auto flex justify-center items-start grow">
-          <div className={`bg-white shadow-xl rounded-sm border border-neutral-300 leading-relaxed text-neutral-800 ${widthClasses[format]}`}>
+          <div ref={previewPaperRef} className={`bg-white shadow-xl rounded-sm border border-neutral-300 leading-relaxed text-neutral-800 ${widthClasses[format]}`}>
             {/* Header: Hotel Brand and Document Badge */}
             <div className="flex flex-col sm:flex-row sm:items-start justify-between border-b-2 border-[#14307a] pb-4 mb-4 gap-3">
               <div className="flex items-center gap-3">

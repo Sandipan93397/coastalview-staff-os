@@ -25,6 +25,10 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=3001
+ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium-browser
+
+# Install Chromium + fonts so PDF generation matches HTML/CSS formats identically
+RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont
 
 # Add non-root user for security
 RUN addgroup -S nodejs -g 1001 && adduser -S nodejs -u 1001 -G nodejs

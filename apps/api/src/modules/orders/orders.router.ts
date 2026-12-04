@@ -1548,7 +1548,13 @@ ordersRouter.get("/:id/bill-pdf", requireAuth, requireRole(["waiter", "reception
   </body></html>`;
 
   const { generatePdfFromHtml } = await import("../printing/pdf-generator.service.js");
-  const pdf = await generatePdfFromHtml(html);
+  const pdfOpts =
+    format === "80mm"
+      ? { width: "80mm", height: "297mm" }
+      : format === "A5"
+      ? { format: "A5" as const }
+      : { format: "A4" as const };
+  const pdf = await generatePdfFromHtml(html, pdfOpts);
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="bill-${order.order_number}.pdf"`);
   res.send(pdf);

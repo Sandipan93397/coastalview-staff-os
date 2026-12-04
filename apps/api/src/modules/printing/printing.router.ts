@@ -253,7 +253,13 @@ printingRouter.post("/render-pdf", requireAuth, async (req: Request, res: Respon
       return res.status(400).json({ error: "HTML content is required" });
     }
     const safeName = String(filename).replace(/[^a-zA-Z0-9._-]/g, "_") || "CoastalView-Bill.pdf";
-    const pdfBuffer = await generatePdfFromHtml(html, { format: format === "A5" ? "A5" : "A4" });
+    const pdfOpts =
+      format === "80mm"
+        ? { width: "80mm", height: "297mm" }
+        : format === "A5"
+        ? { format: "A5" as const }
+        : { format: "A4" as const };
+    const pdfBuffer = await generatePdfFromHtml(html, pdfOpts);
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
     res.setHeader("Content-Length", pdfBuffer.length);
