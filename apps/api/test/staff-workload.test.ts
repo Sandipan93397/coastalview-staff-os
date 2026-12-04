@@ -51,4 +51,50 @@ describe("Staff Duty Attendance & Workload Ranking (Owner & Manager only)", () =
     expect((await request(app).get("/api/v1/staff/attendance").set("Cookie", waiterCookie)).status).toBe(403);
     expect((await request(app).get("/api/v1/staff/workload").set("Cookie", waiterCookie)).status).toBe(403);
   });
+
+  it("filters daily/monthly order-taking records for Manager/Owner and cleans up demo accounts safely", async () => {
+    const tea = db.getMenuItems().find(m => m.name === "Tea")!;
+    const ord = await request(app)
+      .post("/api/v1/waiter/orders")
+      .set("Cookie", waiterCookie)
+      .send({ targetType: "table", tableNumber: "2", items: [{ menuItemId: tea.id, quantity: 2 }] });
+    expect(ord.status).toBe(201);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const month = today.slice(0, 7);
+
+    const dayRes = await request(app).get(`/api/v1/staff/workload?date=${today}`).set("Cookie", ownerCookie);
+    expect(dayRes.status).toBe(200);
+    expect(dayRes.body.orderRecords.length).toBeGreaterThanOrEqual(1);
+    expect(dayRes.body.orderRecords[0].takenByUserId).toBe("usr_waiter");
+
+    const monthRes = await request(app)
+      .get(`/api/v1/staff/workload?month=${month}&staffId=usr_waiter`)
+      .set("Cookie", managerCookie);
+    expect(monthRes.status).toBe(200);
+    expect(monthRes.body.orderRecords.some((r: any) => r.id === ord.body.order.id)).toBe(true);
+
+    // Create a real staff user (Tarun) via API and run cleanup-demo as Owner
+    const createTarun = await request(app)
+      .post("/api/v1/users")
+      .set("Cookie", ownerCookie)
+      .send({
+        username: "tarun",
+        email: "tarun@coastalview.local",
+        fullName: "Tarun",
+        role: "waiter"
+      });
+    expect(createTarun.status).toBe(201);
+    const tarunId = createTarun.body.user.id;
+
+    const cleanupRes = await request(app).post("/api/v1/users/cleanup-demo").set("Cookie", ownerCookie);
+    expect(cleanupRes.status).toBe(200);
+    expect(cleanupRes.body.deactivatedCount).toBeGreaterThanOrEqual(1);
+
+    // Tarun and current logged-in Owner stay active; demo Lead Cook / Manager are deactivated
+    expect(db.findUserById(tarunId)?.is_active).not.toBe(false);
+    expect(db.findUserById("usr_owner")?.is_active).not.toBe(false);
+    expect(db.findUserById("usr_cook")?.is_active).toBe(false);
+    expect(db.findUserById("usr_manager")?.is_active).toBe(false);
+  });
 });

@@ -108,21 +108,39 @@ staffRouter.get("/attendance", requireAuth, requireRole(["owner", "manager"]), (
   res.json({ success: true, attendance: records });
 });
 
-// Manager/Owner: Staff Workload & Productivity Comparison (who does more work vs who is idle)
+// Manager/Owner: Staff Workload & Daily/Monthly Order-Taking Records
 staffRouter.get("/workload", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
   const dateFilter = typeof req.query.date === "string" && req.query.date ? req.query.date : undefined;
+  const monthFilter = typeof req.query.month === "string" && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : undefined;
+  const staffIdFilter = typeof req.query.staffId === "string" && req.query.staffId ? req.query.staffId : undefined;
+  const matchesPeriod = (iso?: string | null) => {
+    if (!iso) return !dateFilter && !monthFilter;
+    if (dateFilter) return iso.slice(0, 10) === dateFilter;
+    if (monthFilter) return iso.slice(0, 7) === monthFilter;
+    return true;
+  };
+
   const nowMs = Date.now();
-  const users = db.getUsers().filter(u => u.is_active !== false);
+  const allUsers = db.getUsers();
+  const userNameMap = new Map(allUsers.map(u => [u.id, u.full_name]));
+  const users = allUsers.filter(u => u.is_active !== false);
   const roles = db.getRoles();
   const roleMap = new Map(roles.map(r => [r.id, r.name]));
   const shifts = db.getStaffShifts();
   const shiftMap = new Map(shifts.map(s => [s.staff_id, s]));
-  const allAttendance = db.getStaffAttendance({ date: dateFilter });
-  const allOrders = db.getOrders().filter(o => !dateFilter || o.created_at.slice(0, 10) === dateFilter);
-  const allHkTasks = db.getHousekeepingTasks().filter((t: any) => !dateFilter || (t.created_at || "").slice(0, 10) === dateFilter);
-  const allKots = (db.data.kots || []).filter((k: any) => !dateFilter || (k.created_at || "").slice(0, 10) === dateFilter);
-  const allOffers = (db.data.jobOffers || []).filter((j: any) => !dateFilter || (j.offered_at || "").slice(0, 10) === dateFilter);
-  const allStays = (db.data.stays || []).filter((s: any) => !dateFilter || (s.check_in_at || "").slice(0, 10) === dateFilter);
+  const allAttendance = db.getStaffAttendance({}).filter(a => matchesPeriod(a.punch_in_at));
+  const allOrders = db.getOrders().filter(o => matchesPeriod(o.created_at));
+  const allHkTasks = db.getHousekeepingTasks().filter((t: any) => matchesPeriod(t.created_at));
+  const allKots = (db.data.kots || []).filter((k: any) => matchesPeriod(k.created_at));
+  const allOffers = (db.data.jobOffers || []).filter((j: any) => matchesPeriod(j.offered_at));
+  const allStays = (db.data.stays || []).filter((s: any) => matchesPeriod(s.check_in_at));
+  const kotByOrderId = new Map<string, any>();
+  for (const k of allKots) {
+    if (k.order_id && !kotByOrderId.has(k.order_id)) kotByOrderId.set(k.order_id, k);
+  }
+
+  const orderTakenByUser = (o: any, uid: string) =>
+    o.created_by_user_id === uid || o.created_by === uid || o.placed_by === uid;
 
   const rows = users.map(u => {
     const role = roleMap.get(u.role_id) || "staff";
@@ -137,17 +155,26 @@ staffRouter.get("/workload", requireAuth, requireRole(["owner", "manager"]), (re
       }
     }
 
+    const ordersTakenList = allOrders.filter(o => orderTakenByUser(o, u.id));
+    const ordersTaken = ordersTakenList.length;
+    const ordersDelivered = allOrders.filter(o => o.assigned_waiter_id === u.id && o.status === "delivered").length;
+    const ordersApproved = allOrders.filter(o => o.approved_by === u.full_name || o.approved_by === u.id).length;
+    const kotsPrepared = allKots.filter((k: any) => (k.completed_by === u.id || k.accepted_by === u.id) && ["ready", "served", "completed"].includes(k.status)).length;
+    const totalOrderRevenuePaise = ordersTakenList
+      .filter(o => o.status !== "cancelled" && o.status !== "rejected")
+      .reduce((sum, o) => sum + (Number(o.total_paise) || 0), 0);
+
     let completedWork = 0;
     let inProgressWork = 0;
     let workSummary = "";
 
     if (role === "waiter") {
-      const myOrders = allOrders.filter(o => o.assigned_waiter_id === u.id || o.created_by_user_id === u.id);
+      const myOrders = allOrders.filter(o => o.assigned_waiter_id === u.id || orderTakenByUser(o, u.id));
       const delivered = myOrders.filter(o => o.status === "delivered").length;
       const active = myOrders.filter(o => !["delivered", "cancelled", "rejected"].includes(o.status)).length;
-      completedWork = delivered;
+      completedWork = Math.max(delivered, ordersTaken);
       inProgressWork = active;
-      workSummary = `${delivered} delivered, ${active} active`;
+      workSummary = `${ordersTaken} taken, ${delivered} delivered, ${active} active`;
     } else if (role === "housekeeping") {
       const myTasks = allHkTasks.filter((t: any) => t.accepted_by === u.id);
       const done = myTasks.filter((t: any) => t.status === "done" || t.status === "completed").length;
@@ -157,20 +184,18 @@ staffRouter.get("/workload", requireAuth, requireRole(["owner", "manager"]), (re
       inProgressWork = active;
       workSummary = `${done} rooms cleaned${lf ? `, ${lf} L&F` : ""}`;
     } else if (role === "cook") {
-      const doneKots = allKots.filter((k: any) => (k.completed_by === u.id || !k.completed_by) && ["ready", "served", "completed"].includes(k.status)).length;
+      const doneKots = allKots.filter((k: any) => (k.completed_by === u.id || k.accepted_by === u.id || !k.completed_by) && ["ready", "served", "completed"].includes(k.status)).length;
       const activeKots = allKots.filter((k: any) => ["new", "preparing", "accepted"].includes(k.status)).length;
-      completedWork = doneKots;
+      completedWork = kotsPrepared || doneKots;
       inProgressWork = activeKots;
-      workSummary = `${doneKots} KOTs ready/done`;
+      workSummary = `${completedWork} KOTs ready/done`;
     } else if (role === "reception") {
       const checkins = allStays.filter((s: any) => s.checked_in_by === u.id).length;
-      const approved = allOrders.filter(o => o.approved_by === u.full_name).length;
-      completedWork = checkins + approved;
-      workSummary = `${checkins} check-ins, ${approved} orders approved`;
+      completedWork = checkins + ordersApproved + ordersTaken;
+      workSummary = `${checkins} check-ins, ${ordersTaken} orders taken, ${ordersApproved} approved`;
     } else {
-      const approved = allOrders.filter(o => o.approved_by === u.full_name).length;
-      completedWork = approved;
-      workSummary = `${approved} approvals`;
+      completedWork = ordersApproved + ordersTaken;
+      workSummary = `${ordersTaken} orders taken, ${ordersApproved} approvals`;
     }
 
     const rejectedOrMissed = allOffers.filter(
@@ -187,11 +212,16 @@ staffRouter.get("/workload", requireAuth, requireRole(["owner", "manager"]), (re
       completedWork,
       inProgressWork,
       rejectedOrMissed,
+      ordersTaken,
+      ordersDelivered,
+      ordersApproved,
+      kotsPrepared,
+      totalOrderRevenuePaise,
       workSummary
     };
   });
 
-  rows.sort((a, b) => b.completedWork - a.completedWork || b.totalDutyMinutes - a.totalDutyMinutes);
+  rows.sort((a, b) => b.completedWork - a.completedWork || b.ordersTaken - a.ordersTaken || b.totalDutyMinutes - a.totalDutyMinutes);
   const maxWork = Math.max(0, ...rows.map(r => r.completedWork));
 
   const ranked = rows.map((r, idx) => ({
@@ -205,7 +235,62 @@ staffRouter.get("/workload", requireAuth, requireRole(["owner", "manager"]), (re
           : "idle"
   }));
 
-  res.json({ success: true, workload: ranked });
+  const allOrderItems = db.data.orderItems || [];
+  const orderRecords = allOrders
+    .filter(o => {
+      if (!staffIdFilter) return true;
+      const kot = kotByOrderId.get(o.id);
+      return (
+        orderTakenByUser(o, staffIdFilter) ||
+        o.assigned_waiter_id === staffIdFilter ||
+        o.approved_by === staffIdFilter ||
+        o.approved_by === userNameMap.get(staffIdFilter) ||
+        kot?.accepted_by === staffIdFilter ||
+        kot?.completed_by === staffIdFilter
+      );
+    })
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 250)
+    .map(o => {
+      const kot = kotByOrderId.get(o.id);
+      const takenUid = o.created_by_user_id || o.created_by || o.placed_by || null;
+      const takenByName =
+        o.placed_by_name ||
+        (takenUid ? userNameMap.get(takenUid) : null) ||
+        (o.source === "guest_portal" ? "Guest Portal" : "Staff");
+      const takenByRole = o.placed_by_role || (takenUid ? roleMap.get(allUsers.find(u => u.id === takenUid)?.role_id || "") : null) || o.source || "";
+      const items = allOrderItems
+        .filter((it: any) => it.order_id === o.id)
+        .map((it: any) => `${it.quantity}× ${it.item_name || it.name || "Item"}`)
+        .join(", ");
+      const location =
+        o.target_type === "room" && o.room_number
+          ? `Room ${o.room_number}`
+          : o.target_type === "table" && o.table_number
+            ? `Table ${o.table_number}`
+            : "Takeaway";
+      const cookId = kot?.completed_by || kot?.accepted_by || null;
+      return {
+        id: o.id,
+        orderNumber: o.order_number,
+        createdAt: o.created_at,
+        location,
+        itemsSummary: items || "Order items",
+        totalPaise: Number(o.total_paise) || 0,
+        status: o.status,
+        source: o.source || "staff",
+        takenByUserId: takenUid,
+        takenByName,
+        takenByRole,
+        approvedBy: o.approved_by || null,
+        assignedWaiterId: o.assigned_waiter_id || null,
+        assignedWaiterName: o.assigned_waiter_id ? userNameMap.get(o.assigned_waiter_id) || "Waiter" : null,
+        cookId,
+        cookName: cookId ? userNameMap.get(cookId) || "Cook" : null
+      };
+    });
+
+  res.json({ success: true, workload: ranked, orderRecords });
 });
 
 // 1. Get consolidated staff tasks based on role

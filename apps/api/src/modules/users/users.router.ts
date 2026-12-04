@@ -314,6 +314,59 @@ usersRouter.patch("/:id/pin", requireAuth, requireRole(["owner", "manager"]), as
   res.json({ success: true, message: "PIN set successfully." });
 });
 
+// 5a. Deactivate leftover demo/seeded accounts while keeping real staff & current user intact
+usersRouter.post("/cleanup-demo", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const SEEDED_DEMO_IDS = new Set([
+    "usr_owner",
+    "usr_manager",
+    "usr_reception",
+    "usr_waiter",
+    "usr_waiter2",
+    "usr_cook",
+    "usr_cook2",
+    "usr_housekeeping",
+    "usr_housekeeping2"
+  ]);
+
+  const users = db.getUsers();
+  const deactivatedNames: string[] = [];
+
+  for (const u of users) {
+    if (u.is_active === false) continue;
+    if (u.id === req.user!.id) continue; // Never deactivate the currently logged-in user
+    const targetRole = db.findRoleById(u.role_id)?.name || "";
+    if (targetRole === "owner" && req.user!.role !== "owner") continue;
+
+    const isSeededDemo = u.is_demo === true || SEEDED_DEMO_IDS.has(u.id);
+    if (!isSeededDemo) continue;
+
+    db.updateUser(u.id, { is_active: false });
+    db.revokeUserSessions(u.id);
+    revokePushDevicesForUser(u.id);
+    deactivatedNames.push(u.full_name);
+  }
+
+  logAudit({
+    userId: req.user!.id,
+    action: "user:cleanup_demo",
+    entityType: "user",
+    entityId: "demo_accounts",
+    afterState: { deactivatedNames },
+    reason: "Deactivated demo/seeded staff accounts",
+    ipAddress: req.ip
+  });
+
+  res.json({
+    success: true,
+    deactivatedCount: deactivatedNames.length,
+    deactivatedNames,
+    message:
+      deactivatedNames.length > 0
+        ? `Removed ${deactivatedNames.length} demo account(s): ${deactivatedNames.join(", ")}`
+        : "No active demo accounts found to remove."
+  });
+});
+
 // 5. Deactivate / Terminate user account (Instantly revokes all active sessions)
 usersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
   const targetId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;

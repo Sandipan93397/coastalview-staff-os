@@ -210,6 +210,25 @@ export const StaffManagementPage: React.FC = () => {
     }
   };
 
+  const handleCleanupDemo = async () => {
+    if (!window.confirm("Deactivate all leftover Demo / Seeded staff accounts (keeping your real staff and your own account)?")) {
+      return;
+    }
+    setErrorMsg("");
+    try {
+      const res = await fetch("/api/v1/users/cleanup-demo", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || "Failed to clean up demo accounts");
+        return;
+      }
+      showFeedback(data.message);
+      loadData();
+    } catch {
+      setErrorMsg("Network error cleaning up demo accounts.");
+    }
+  };
+
   const handleToggleStatus = async (targetUser: UserItem) => {
     try {
       const res = await fetch(`/api/v1/users/${targetUser.id}/status`, {
@@ -421,7 +440,18 @@ export const StaffManagementPage: React.FC = () => {
 
       {/* Tab 1: Staff Accounts */}
       {activeTab === "users" && (
-        <Card className="p-0 overflow-hidden border-[#e1d8c6]">
+        <div className="space-y-3">
+          {usersList.some(u => u.isActive && u.isDemo) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-amber-200 bg-amber-50/70 text-xs">
+              <span className="text-amber-900 font-medium">
+                Demo / seeded accounts are still active alongside your real team.
+              </span>
+              <Button size="sm" variant="secondary" onClick={handleCleanupDemo}>
+                Remove Demo Accounts
+              </Button>
+            </div>
+          )}
+          <Card className="p-0 overflow-hidden border-[#e1d8c6]">
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-[#f3ece0] text-[#14307a] font-bold border-b border-[#e1d8c6]">
@@ -553,6 +583,7 @@ export const StaffManagementPage: React.FC = () => {
             </table>
           </div>
         </Card>
+        </div>
       )}
 
       {/* Tab 2: Registered Shared Devices */}

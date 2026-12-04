@@ -59,9 +59,33 @@ interface WorkloadRecord {
   completedWork: number;
   inProgressWork: number;
   rejectedOrMissed: number;
+  ordersTaken?: number;
+  ordersDelivered?: number;
+  ordersApproved?: number;
+  kotsPrepared?: number;
+  totalOrderRevenuePaise?: number;
   workSummary: string;
   rank: number;
   activityStatus: "top" | "active" | "idle";
+}
+
+interface StaffOrderRecord {
+  id: string;
+  orderNumber: string;
+  createdAt: string;
+  location: string;
+  itemsSummary: string;
+  totalPaise: number;
+  status: string;
+  source: string;
+  takenByUserId: string | null;
+  takenByName: string;
+  takenByRole: string;
+  approvedBy: string | null;
+  assignedWaiterId: string | null;
+  assignedWaiterName: string | null;
+  cookId: string | null;
+  cookName: string | null;
 }
 
 interface DeviceItem {
@@ -93,6 +117,7 @@ export default function StaffPage() {
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [workload, setWorkload] = useState<WorkloadRecord[]>([]);
+  const [orderRecords, setOrderRecords] = useState<StaffOrderRecord[]>([]);
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -100,6 +125,10 @@ export default function StaffPage() {
   // Filters
   const [attendanceDate, setAttendanceDate] = useState("");
   const [attendanceStaffId, setAttendanceStaffId] = useState("");
+  const [workloadPeriod, setWorkloadPeriod] = useState<"day" | "month" | "all">("day");
+  const [workloadDate, setWorkloadDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [workloadMonth, setWorkloadMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [workloadStaffId, setWorkloadStaffId] = useState("");
 
   // Add Staff Modal
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -126,10 +155,15 @@ export default function StaffPage() {
       if (attendanceDate) attParams.set("date", attendanceDate);
       if (attendanceStaffId) attParams.set("staffId", attendanceStaffId);
 
+      const wlParams = new URLSearchParams();
+      if (workloadPeriod === "day" && workloadDate) wlParams.set("date", workloadDate);
+      if (workloadPeriod === "month" && workloadMonth) wlParams.set("month", workloadMonth);
+      if (workloadStaffId) wlParams.set("staffId", workloadStaffId);
+
       const [rRes, aRes, wRes, dRes] = await Promise.all([
         fetch("/api/v1/staff/roster"),
         fetch(`/api/v1/staff/attendance?${attParams.toString()}`),
-        fetch(`/api/v1/staff/workload?${attParams.toString()}`),
+        fetch(`/api/v1/staff/workload?${wlParams.toString()}`),
         fetch("/api/v1/devices")
       ]);
 
@@ -149,6 +183,7 @@ export default function StaffPage() {
       if (wRes.ok) {
         const wData = await wRes.json();
         setWorkload(wData.workload || []);
+        setOrderRecords(wData.orderRecords || []);
       }
       if (dRes.ok) {
         const dData = await dRes.json();
@@ -633,9 +668,60 @@ export default function StaffPage() {
             </div>
           )}
 
-          {/* TAB 2b: WORK & ACTIVITY (Who does more work vs who does not) */}
+          {/* TAB 2b: WORK & ACTIVITY (Who does more work vs who does not + Daily/Monthly Order Records) */}
           {activeTab === "workload" && (
             <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl border border-neutral-200 bg-neutral-50 text-xs">
+                <div className="inline-flex rounded-lg border border-neutral-300 bg-white overflow-hidden">
+                  {(["day", "month", "all"] as const).map(mode => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setWorkloadPeriod(mode)}
+                      className={`px-3 py-1.5 font-semibold capitalize cursor-pointer ${
+                        workloadPeriod === mode ? "bg-[#14307a] text-white" : "text-neutral-700 hover:bg-neutral-100"
+                      }`}
+                    >
+                      {mode === "all" ? "All Time" : mode === "day" ? "By Day" : "By Month"}
+                    </button>
+                  ))}
+                </div>
+                {workloadPeriod === "day" && (
+                  <input
+                    type="date"
+                    value={workloadDate}
+                    onChange={e => setWorkloadDate(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white"
+                  />
+                )}
+                {workloadPeriod === "month" && (
+                  <input
+                    type="month"
+                    value={workloadMonth}
+                    onChange={e => setWorkloadMonth(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white"
+                  />
+                )}
+                <select
+                  value={workloadStaffId}
+                  onChange={e => setWorkloadStaffId(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white"
+                >
+                  <option value="">All Staff Members</option>
+                  {staff.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.fullName} ({s.role})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={fetchAll}
+                  className="px-3 py-1.5 rounded-lg bg-[#14307a] text-white font-semibold cursor-pointer hover:bg-[#1e3d8f]"
+                >
+                  Apply
+                </button>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60">
                   <div className="text-[11px] font-bold uppercase text-emerald-800">Most Active Staff</div>
@@ -726,6 +812,74 @@ export default function StaffPage() {
                     })}
                   </tbody>
                 </table>
+              </div>
+
+              <div className="border border-neutral-200 rounded-xl overflow-hidden">
+                <div className="px-3.5 py-2.5 bg-neutral-50 border-b border-neutral-200 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-extrabold text-[#14307a] uppercase tracking-wide">
+                      Orders Taken &amp; Handled by Staff ({orderRecords.length})
+                    </h3>
+                    <p className="text-[11px] text-neutral-500">
+                      {workloadPeriod === "day"
+                        ? `Showing orders for ${workloadDate}`
+                        : workloadPeriod === "month"
+                          ? `Showing orders for ${workloadMonth}`
+                          : "Showing all recorded orders"}
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-white border-b border-neutral-200 text-neutral-500 uppercase text-[11px]">
+                        <th className="p-2.5">Order #</th>
+                        <th className="p-2.5">Date &amp; Time</th>
+                        <th className="p-2.5">Room / Table</th>
+                        <th className="p-2.5">Items</th>
+                        <th className="p-2.5">Amount</th>
+                        <th className="p-2.5">Taken By</th>
+                        <th className="p-2.5">Waiter</th>
+                        <th className="p-2.5">Cook</th>
+                        <th className="p-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-200 bg-white">
+                      {orderRecords.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="p-6 text-center text-neutral-400">
+                            No orders recorded for this {workloadPeriod === "day" ? "day" : workloadPeriod === "month" ? "month" : "period"}.
+                          </td>
+                        </tr>
+                      ) : (
+                        orderRecords.map(ord => (
+                          <tr key={ord.id} className="hover:bg-neutral-50">
+                            <td className="p-2.5 font-mono font-bold text-[#14307a]">{ord.orderNumber}</td>
+                            <td className="p-2.5 text-neutral-600 whitespace-nowrap">
+                              {new Date(ord.createdAt).toLocaleString("en-IN", { dateStyle: "short", timeStyle: "short" })}
+                            </td>
+                            <td className="p-2.5 font-semibold">{ord.location}</td>
+                            <td className="p-2.5 max-w-[220px] truncate" title={ord.itemsSummary}>{ord.itemsSummary}</td>
+                            <td className="p-2.5 font-bold tabular-nums">₹{(ord.totalPaise / 100).toFixed(2)}</td>
+                            <td className="p-2.5 font-semibold text-neutral-900">
+                              {ord.takenByName}
+                              {ord.takenByRole ? (
+                                <span className="ml-1 text-[10px] uppercase text-neutral-400">({ord.takenByRole})</span>
+                              ) : null}
+                            </td>
+                            <td className="p-2.5 text-neutral-700">{ord.assignedWaiterName || "—"}</td>
+                            <td className="p-2.5 text-neutral-700">{ord.cookName || "—"}</td>
+                            <td className="p-2.5">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-neutral-100 text-neutral-700">
+                                {ord.status}
+                              </span>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
