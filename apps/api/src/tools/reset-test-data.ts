@@ -438,6 +438,15 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
 
       for (const entry of sortedClear) {
         if (entry.pgTable === "users") continue;
+        if (entry.appendOnly) {
+          await client.query(`SAVEPOINT sp_trig_dis`);
+          try {
+            await client.query(`ALTER TABLE "${entry.pgTable}" DISABLE TRIGGER USER`);
+            await client.query(`RELEASE SAVEPOINT sp_trig_dis`);
+          } catch {
+            await client.query(`ROLLBACK TO SAVEPOINT sp_trig_dis`);
+          }
+        }
         await client.query(`SAVEPOINT sp_del`);
         try {
           await client.query(`DELETE FROM "${entry.pgTable}"`);
@@ -446,6 +455,15 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
           await client.query(`ROLLBACK TO SAVEPOINT sp_del`);
           // Ignore missing optional tables; rethrow permission/constraint errors
           if (delErr?.code !== "42P01") throw delErr;
+        }
+        if (entry.appendOnly) {
+          await client.query(`SAVEPOINT sp_trig_en`);
+          try {
+            await client.query(`ALTER TABLE "${entry.pgTable}" ENABLE TRIGGER USER`);
+            await client.query(`RELEASE SAVEPOINT sp_trig_en`);
+          } catch {
+            await client.query(`ROLLBACK TO SAVEPOINT sp_trig_en`);
+          }
         }
       }
 
@@ -459,10 +477,21 @@ export async function runResetTestData(options: ResetOptions = {}): Promise<Rese
         await client.query(`DELETE FROM "users" WHERE id LIKE 'demo_%' OR LOWER(username) LIKE 'demo%' OR LOWER(email) LIKE '%@demo.local'`);
       }
 
-      // Reset rooms, tables, staff statuses
-      await client.query(`UPDATE "rooms" SET status = 'available', housekeeping_status = 'clean'`).catch(() => {});
-      await client.query(`UPDATE "restaurant_tables" SET status = 'free', current_order_id = NULL`).catch(() => {});
-      await client.query(`UPDATE "staff_statuses" SET on_duty = false, status = 'OFF_DUTY', manual_flag = false, break_expires_at = NULL`).catch(() => {});
+      // Reset rooms, tables, staff statuses (with SAVEPOINTs so schema differences never abort transaction)
+      for (const updSql of [
+        `UPDATE "rooms" SET status = 'available', housekeeping_status = 'clean'`,
+        `UPDATE "rooms" SET status = 'available'`,
+        `UPDATE "restaurant_tables" SET status = 'free', current_order_id = NULL`,
+        `UPDATE "staff_statuses" SET on_duty = false, status = 'OFF_DUTY', manual_flag = false, break_expires_at = NULL`
+      ]) {
+        await client.query(`SAVEPOINT sp_upd`);
+        try {
+          await client.query(updSql);
+          await client.query(`RELEASE SAVEPOINT sp_upd`);
+        } catch {
+          await client.query(`ROLLBACK TO SAVEPOINT sp_upd`);
+        }
+      }
 
       // Sync cleared/reset collections into app_state_collections so pg-store hydrates clean state
       for (const row of planRows) {
