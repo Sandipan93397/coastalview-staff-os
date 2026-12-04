@@ -116,13 +116,32 @@ class AlarmActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    private var actionInFlight = false
+
     private fun handleAction(accepted: Boolean) {
+        if (actionInFlight) return
+        actionInFlight = true
+        btnAccept.isEnabled = false
+        btnReject.isEnabled = false
+        btnAccept.text = if (accepted) "Accepting..." else btnAccept.text
+        btnReject.text = if (!accepted) "Rejecting..." else btnReject.text
+
         // Stop the alarm sound and foreground service immediately
         AlarmService.stopAlarm(this)
         handler.removeCallbacks(timerRunnable)
 
         val isTest = intent.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false)
         val alarmId = intent.getStringExtra(AlarmService.EXTRA_ALARM_ID)
+
+        fun completeAndClose() {
+            if (accepted) {
+                val shellIntent = Intent(this@AlarmActivity, ShellActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                startActivity(shellIntent)
+            }
+            finish()
+        }
 
         if (!isTest && !alarmId.isNullOrEmpty()) {
             val baseUrl = ApiConfig.apiBase()
@@ -154,6 +173,7 @@ class AlarmActivity : AppCompatActivity() {
                 override fun onFailure(call: Call, e: IOException) {
                     runOnUiThread {
                         Log.w("AlarmActivity", "Claim call failed: ${e.message}")
+                        completeAndClose()
                     }
                 }
 
@@ -174,20 +194,14 @@ class AlarmActivity : AppCompatActivity() {
                                     Toast.makeText(this@AlarmActivity, "Order Claimed & Accepted!", Toast.LENGTH_SHORT).show()
                                 }
                             }
+                            completeAndClose()
                         }
                     }
                 }
             })
+        } else {
+            completeAndClose()
         }
-
-        if (accepted) {
-            val intent = Intent(this, ShellActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            startActivity(intent)
-        }
-
-        finish()
     }
 
     override fun onDestroy() {

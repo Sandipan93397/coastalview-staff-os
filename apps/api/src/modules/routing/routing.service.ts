@@ -1174,6 +1174,26 @@ export async function acceptOffer(
       sendCancelAlarmPush(alarm.id, userName, [userId, ...otherUserIds]).catch(() => {});
     }
 
+    // Sweep any other active alarms linked to this same KOT/job so nothing keeps ringing
+    const kotIdForJob = job.job_type === "kitchen_ticket" ? (job.metadata?.kotId || job.subject_id) : undefined;
+    for (const extraAlarm of customDb.getAlarms()) {
+      if (
+        extraAlarm.status === "active" &&
+        extraAlarm.id !== offer.alarm_id &&
+        ((kotIdForJob && extraAlarm.kot_id === kotIdForJob && extraAlarm.alarm_type === "order_for_kitchen") ||
+          (extraAlarm.offer_id && customDb.data.jobOffers?.some(o => o.id === extraAlarm.offer_id && o.job_id === job.id)))
+      ) {
+        customDb.claimAlarm(extraAlarm.id, userId, userName);
+        emitAlarmEvent({
+          type: "alarm_silenced",
+          alarm: mapAlarmRecordToDTO(extraAlarm),
+          targetUserIds: [userId, ...otherUserIds],
+          message: `Accepted by ${userName}`
+        });
+        sendCancelAlarmPush(extraAlarm.id, userName, [userId, ...otherUserIds]).catch(() => {});
+      }
+    }
+
     if (otherUserIds.length > 0) {
       const mgrOwnerIds = customDb
         .getUsers()

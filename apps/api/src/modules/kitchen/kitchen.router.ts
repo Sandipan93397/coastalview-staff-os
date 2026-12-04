@@ -97,8 +97,9 @@ kitchenRouter.post("/kots/:id/accept", async (req: Request, res: Response) => {
       });
     }
 
-    // Keep routing state synchronized when claimed directly
+    // Keep routing state & active alarms synchronized when claimed directly
     const nowIso = new Date().toISOString();
+    const cancelledUserIds: string[] = [];
     if (linkedJob) {
       linkedJob.status = "assigned";
       linkedJob.updated_at = nowIso;
@@ -106,6 +107,13 @@ kitchenRouter.post("/kots/:id/accept", async (req: Request, res: Response) => {
         if (o.job_id === linkedJob.id && o.status === "offered") {
           o.status = o.user_id === cookId ? "accepted" : "cancelled";
           o.responded_at = nowIso;
+          if (o.user_id !== cookId) {
+            o.cancel_reason = "taken_by_other";
+            o.taken_by_user_id = cookId;
+            o.taken_by_name = cookName;
+            o.taken_at = nowIso;
+            cancelledUserIds.push(o.user_id);
+          }
         }
       }
       const existingAsgn = db.data.jobAssignments?.find(
@@ -130,6 +138,37 @@ kitchenRouter.post("/kots/:id/accept", async (req: Request, res: Response) => {
         });
       }
       recomputeStaffLoad(cookId, db);
+    }
+
+    // Claim & silence any active kitchen alarms for this KOT so no device keeps ringing
+    const kotAlarms = db.getAlarms().filter(
+      a => a.status === "active" && (a.kot_id === kotId || (linkedJob && a.offer_id && db.data.jobOffers?.some(o => o.id === a.offer_id && o.job_id === linkedJob.id)))
+    );
+    for (const a of kotAlarms) {
+      db.claimAlarm(a.id, cookId, cookName);
+      broadcastAlarmEvent({
+        type: "alarm_silenced",
+        alarm: {
+          id: a.id,
+          category: a.category,
+          urgency: a.urgency,
+          title: a.title,
+          description: a.description,
+          roomNumber: a.room_number || undefined,
+          orderId: a.order_id || undefined,
+          kotId: a.kot_id || undefined,
+          targetRoles: a.target_roles,
+          status: "claimed",
+          claimedBy: cookId,
+          claimedByName: cookName,
+          claimedAt: nowIso,
+          escalationLevel: a.escalation_level,
+          createdAt: a.created_at
+        },
+        targetUserIds: Array.from(new Set([cookId, ...cancelledUserIds])),
+        message: `Accepted by ${cookName}`
+      });
+      sendCancelAlarmPush(a.id, cookName, Array.from(new Set([cookId, ...cancelledUserIds]))).catch(() => {});
     }
   }
 
