@@ -238,7 +238,11 @@ export const WaiterPage: React.FC = () => {
   useEffect(() => {
     refreshAll();
     const timer = setInterval(refreshAll, 3500);
-    return () => clearInterval(timer);
+    const unsubUnlock = WebAlarmAudio.subscribeUnlockState(setAudioReady);
+    return () => {
+      clearInterval(timer);
+      unsubUnlock();
+    };
   }, [refreshAll]);
 
   useEffect(() => {

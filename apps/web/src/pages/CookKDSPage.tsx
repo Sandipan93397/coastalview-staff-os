@@ -41,6 +41,8 @@ export const CookKDSPage: React.FC = () => {
   const [filterMode, setFilterMode] = useState<BoardFilter>("mine");
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [audioUnlocked, setAudioUnlocked] = useState(WebAlarmAudio.isAudioUnlocked());
+
+  useEffect(() => WebAlarmAudio.subscribeUnlockState(setAudioUnlocked), []);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showLoadModal, setShowLoadModal] = useState(false);
 

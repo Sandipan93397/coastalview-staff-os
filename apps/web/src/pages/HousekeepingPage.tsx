@@ -90,6 +90,8 @@ export const HousekeepingPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [isOnDuty, setIsOnDuty] = useState(true);
   const [audioUnlocked, setAudioUnlocked] = useState(WebAlarmAudio.isAudioUnlocked());
+
+  useEffect(() => WebAlarmAudio.subscribeUnlockState(setAudioUnlocked), []);
   const [toast, setToast] = useState<string | null>(null);
 
   // Data

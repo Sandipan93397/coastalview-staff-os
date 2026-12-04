@@ -1,6 +1,8 @@
 // Web Audio API Synthesizer and Screen Wake Lock Manager for Coastal View OS
 
 type AutoplayListener = (blocked: boolean) => void;
+type UnlockListener = (unlocked: boolean) => void;
+const SOUND_ENABLED_KEY = "coastal_alarm_sound_enabled";
 
 class WebAlarmAudioManager {
   private audioCtx: AudioContext | null = null;
@@ -12,25 +14,34 @@ class WebAlarmAudioManager {
   private isWakeLockRequested: boolean = false;
   private listenersAttached: boolean = false;
   private autoplayListeners: Set<AutoplayListener> = new Set();
+  private unlockListeners: Set<UnlockListener> = new Set();
   private lastAutoplayBlockedState: boolean = false;
+  private lastUnlockedState: boolean = false;
 
   constructor() {
     this.setupGlobalGestureListeners();
+    if (typeof window !== "undefined" && localStorage.getItem(SOUND_ENABLED_KEY) === "true") {
+      this.initAudio();
+    }
   }
 
-  // Proactively attach user gesture listeners so the moment staff taps or clicks anywhere,
-  // suspended AudioContext immediately un-suspends and plays continuous alarm.
+  // Proactively attach user gesture & visibility listeners so the moment staff taps or wakes the screen,
+  // suspended/uninitialized AudioContext immediately resumes and never stays stuck muted.
   private setupGlobalGestureListeners() {
     if (this.listenersAttached || typeof window === "undefined") return;
     this.listenersAttached = true;
 
     const resumeOnGesture = () => {
+      const wantsSound = localStorage.getItem(SOUND_ENABLED_KEY) === "true";
+      if (!this.audioCtx && (wantsSound || this.isRinging)) {
+        this.initAudio();
+      }
       if (this.audioCtx && this.audioCtx.state === "suspended") {
         this.audioCtx.resume().then(() => {
           this.checkAutoplayState();
         }).catch(() => {});
       }
-      if (this.isRinging && this.audioCtx && this.audioCtx.state === "running") {
+      if (this.audioCtx && this.audioCtx.state === "running") {
         this.checkAutoplayState();
       }
     };
@@ -39,6 +50,12 @@ class WebAlarmAudioManager {
     events.forEach(evt => {
       window.addEventListener(evt, resumeOnGesture, { passive: true });
       document.addEventListener(evt, resumeOnGesture, { passive: true });
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && localStorage.getItem(SOUND_ENABLED_KEY) === "true") {
+        resumeOnGesture();
+      }
     });
   }
 
@@ -50,11 +67,24 @@ class WebAlarmAudioManager {
     };
   }
 
+  public subscribeUnlockState(listener: UnlockListener): () => void {
+    this.unlockListeners.add(listener);
+    listener(this.isAudioUnlocked());
+    return () => {
+      this.unlockListeners.delete(listener);
+    };
+  }
+
   private checkAutoplayState() {
     const blocked = this.isAutoplayBlocked();
     if (blocked !== this.lastAutoplayBlockedState) {
       this.lastAutoplayBlockedState = blocked;
       this.autoplayListeners.forEach(fn => fn(blocked));
+    }
+    const unlocked = this.isAudioUnlocked();
+    if (unlocked !== this.lastUnlockedState) {
+      this.lastUnlockedState = unlocked;
+      this.unlockListeners.forEach(fn => fn(unlocked));
     }
   }
 
@@ -228,6 +258,9 @@ class WebAlarmAudioManager {
   // Audio Unlock / Pre-activation
   public async unlockAudio(): Promise<boolean> {
     try {
+      if (typeof window !== "undefined") {
+        localStorage.setItem(SOUND_ENABLED_KEY, "true");
+      }
       this.initAudio();
       if (this.audioCtx && this.audioCtx.state === "suspended") {
         await this.audioCtx.resume();
@@ -235,7 +268,7 @@ class WebAlarmAudioManager {
       // Play brief pulse to firmly unlock browser policy
       this.playPulse(520, 30);
       this.checkAutoplayState();
-      return this.audioCtx?.state === "running";
+      return this.isAudioUnlocked();
     } catch {
       return false;
     }
