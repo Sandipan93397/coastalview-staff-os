@@ -170,10 +170,15 @@ app.use("/api/v1/auth/login", authLimiter);
 
 const globalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 1000,
+  max: Number(process.env.GLOBAL_RATE_LIMIT_MAX || 10000),
   standardHeaders: true,
   legacyHeaders: false,
-  skip: (req) => config.NODE_ENV === "test" || process.env.NODE_ENV === "development" || req.path.startsWith("/api/v1/guest"),
+  skip: (req) =>
+    config.NODE_ENV === "test" ||
+    process.env.NODE_ENV === "development" ||
+    !req.path.startsWith("/api/") ||
+    req.path.startsWith("/api/v1/guest") ||
+    req.path.endsWith("/stream"),
   message: { error: "Too many requests, please try again later." }
 });
 app.use(globalLimiter);
