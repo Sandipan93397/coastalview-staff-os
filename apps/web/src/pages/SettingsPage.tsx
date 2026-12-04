@@ -1544,6 +1544,15 @@ export const SettingsPage: React.FC = () => {
                               ⏱️ Test Lock-Screen in 10s
                             </Button>
                           )}
+                          {(window as any).CoastalStaffNative?.checkForAppUpdate && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => (window as any).CoastalStaffNative.checkForAppUpdate()}
+                            >
+                              🔄 Check for App Update
+                            </Button>
+                          )}
                           {(isOwner || isManager) && (
                             <Link
                               to="/alarm-log"

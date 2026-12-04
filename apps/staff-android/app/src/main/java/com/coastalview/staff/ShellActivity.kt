@@ -400,6 +400,17 @@ class ShellActivity : AppCompatActivity() {
                     put("alarmVolumePercent", status.alarmVolumePercent)
                 }.toString()
             }
+
+            @JavascriptInterface
+            fun checkForAppUpdate() {
+                runOnUiThread { checkForAppUpdate(manual = true) }
+            }
+
+            @JavascriptInterface
+            fun getAppVersionName(): String = BuildConfig.VERSION_NAME
+
+            @JavascriptInterface
+            fun getAppVersionCode(): Int = BuildConfig.VERSION_CODE
         }, "CoastalStaffNative")
 
         webView.webViewClient = object : WebViewClient() {
@@ -808,8 +819,17 @@ class ShellActivity : AppCompatActivity() {
 
             override fun onResponse(call: Call, response: Response) {
                 val bodyStr = response.body?.string() ?: "{}"
+                val code = response.code
+                val ok = response.isSuccessful
                 response.close()
-                if (!response.isSuccessful) return
+                if (!ok) {
+                    if (manual) {
+                        runOnUiThread {
+                            Toast.makeText(this@ShellActivity, "Update check failed (HTTP $code).", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    return
+                }
                 try {
                     val json = JSONObject(bodyStr)
                     val remoteCode = json.optInt("versionCode", BuildConfig.VERSION_CODE)
@@ -831,10 +851,15 @@ class ShellActivity : AppCompatActivity() {
                                 .show()
                         }
                     } else if (manual) {
+                        val msg = if (!apkAvailable) {
+                            "No APK available on server yet (v$remoteName)."
+                        } else {
+                            "App is up to date (v${BuildConfig.VERSION_NAME})."
+                        }
                         runOnUiThread {
                             Toast.makeText(
                                 this@ShellActivity,
-                                "App is up to date (v${BuildConfig.VERSION_NAME}).",
+                                msg,
                                 Toast.LENGTH_SHORT
                             ).show()
                         }

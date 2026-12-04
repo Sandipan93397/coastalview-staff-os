@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
-import { KeyRound, LogOut, ShieldCheck, Users, ChevronDown, CheckCircle2, AlertCircle } from "lucide-react";
+import { KeyRound, LogOut, ShieldCheck, Users, ChevronDown, CheckCircle2, AlertCircle, RefreshCw } from "lucide-react";
 import { Dialog } from "./Dialog";
 import { Button } from "./Button";
 
@@ -120,6 +120,29 @@ export const ProfileMenu: React.FC = () => {
               >
                 <KeyRound size={14} className="text-[#14307a]" />
                 <span>Change Password</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setMenuOpen(false);
+                  const native = (window as any).CoastalStaffNative;
+                  if (native?.checkForAppUpdate) {
+                    native.checkForAppUpdate();
+                  } else {
+                    window.location.href = "/download/staff.apk";
+                  }
+                }}
+                className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2 text-[#1b2a22] hover:bg-[#f3ece0] transition-colors text-left"
+              >
+                <span className="flex items-center gap-2.5">
+                  <RefreshCw size={14} className="text-[#14307a]" />
+                  <span>Check for App Update</span>
+                </span>
+                {(window as any).CoastalStaffNative?.getAppVersionName && (
+                  <span className="text-[10px] font-semibold text-[#6b7468]">
+                    v{(window as any).CoastalStaffNative.getAppVersionName()}
+                  </span>
+                )}
               </button>
             </div>
 
