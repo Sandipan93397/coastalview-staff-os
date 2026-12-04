@@ -6,6 +6,7 @@ import {
 } from "@coastal-view/shared";
 import { AlarmRecord, LocalJsonDb, db } from "../../db/client.js";
 import { getRoutingSettings, isOwnerInQuietHours } from "../routing/routing.settings.js";
+import { getAllDevices } from "../devices/devices.service.js";
 import { formatIstDateIso } from "../../utils/ist.js";
 
 export type AlarmDeliveryMode = "ring_critical" | "ring_urgent" | "chime_normal" | "silent";
@@ -36,11 +37,17 @@ function getUserRoleName(userId: string, customDb: LocalJsonDb): RoleName {
 }
 
 function isStaffUnreachable(
-  statusRec: { android_ready?: boolean; last_heartbeat_at?: string | null },
+  statusRec: { user_id?: string; android_ready?: boolean; last_heartbeat_at?: string | null },
   settings: RoutingSettingsDTO,
   nowMs: number
 ): boolean {
   if (statusRec.android_ready === false) return true;
+  if (
+    statusRec.user_id &&
+    getAllDevices().some(d => d.userId === statusRec.user_id && d.approved !== false && Boolean(d.fcmToken))
+  ) {
+    return false;
+  }
   const staleMs = settings.heartbeatStaleMinutes * 60 * 1000;
   if (statusRec.last_heartbeat_at) {
     const hbMs = new Date(statusRec.last_heartbeat_at).getTime();
@@ -52,15 +59,28 @@ function isStaffUnreachable(
 }
 
 export function mapPriorityToDeliveryMode(
-  alarm: Pick<AlarmRecord, "urgency" | "alarm_type" | "category">,
+  alarm: Pick<AlarmRecord, "urgency" | "alarm_type" | "category" | "offer_id" | "silent_only">,
   settings: RoutingSettingsDTO,
   nowMs: number,
   alarmCreatedAtIso?: string
 ): AlarmDeliveryMode {
+  if (alarm.silent_only) return "silent";
   const isEmergency = alarm.alarm_type === "emergency" || alarm.category === "emergency";
   const isCritical = isEmergency || alarm.urgency === "critical";
-  const isUrgent = alarm.urgency === "high";
-  const isNormal = alarm.urgency === "medium";
+  const isActionableJobOffer =
+    Boolean(alarm.offer_id) ||
+    [
+      "housekeeping_clean",
+      "housekeeping_service",
+      "housekeeping_delivery",
+      "guest_order_waiter",
+      "ready_for_pickup",
+      "order_for_kitchen",
+      "kitchen_ticket",
+      "kitchen_new_order"
+    ].includes(String(alarm.alarm_type || ""));
+  const isUrgent = alarm.urgency === "high" || (alarm.urgency === "medium" && isActionableJobOffer);
+  const isNormal = alarm.urgency === "medium" && !isActionableJobOffer;
 
   if (isCritical) {
     if (alarmCreatedAtIso) {
