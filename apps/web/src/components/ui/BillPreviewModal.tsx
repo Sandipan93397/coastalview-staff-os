@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { formatPaiseToINR } from "@coastal-view/shared";
 import { useSettings } from "../../context/SettingsContext";
-import { Printer, MessageCircle, X, Settings as SettingsIcon, CheckCircle } from "lucide-react";
+import { Printer, MessageCircle, X, Settings as SettingsIcon, CheckCircle, Download } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
 interface BillPreviewModalProps {
@@ -50,6 +50,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
 }) => {
   const navigate = useNavigate();
   const [format, setFormat] = useState<"80mm" | "A5" | "A4">("A5");
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const { displayName, hotelName, address, gstin, phones, logoUrl } = useSettings();
 
   if (!isOpen) return null;
@@ -73,6 +74,58 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
     setTimeout(() => {
       window.print();
     }, 100);
+  };
+
+  const handleDownloadPdf = async () => {
+    try {
+      setDownloadingPdf(true);
+      const rowsHtml = allocations
+        .map(
+          a =>
+            `<tr><td>Room ${a.roomNumber} (${a.roomType || "Standard"}) · ${a.nights}N</td><td align="right">${formatPaiseToINR(a.totalPaise)}</td></tr>`
+        )
+        .join("");
+      const html = `<!doctype html><html><body style="font-family:sans-serif;padding:24px;">
+        <h2>${displayName || hotelName || "Coastal View Hotel"}</h2>
+        ${address ? `<p>${address}</p>` : ""}
+        ${gstin ? `<p>GSTIN: ${gstin}</p>` : ""}
+        <hr/>
+        <p><strong>${isGRC ? "Guest Registration Card" : "Proforma / Stay Bill"}</strong> · ${groupBookingId}</p>
+        <p>Guest: ${leadGuestName} (${leadMobile})</p>
+        <p>Check-In: ${displayCheckIn} · Check-Out: ${displayCheckOut} · Payment: ${paymentMode}</p>
+        <table width="100%" cellspacing="0" cellpadding="6" border="1" style="border-collapse:collapse;margin:12px 0;">
+          <thead><tr><th align="left">Room &amp; Stay</th><th align="right">Amount</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <p>Net Room Rent: ${formatPaiseToINR(netRoomRentPaise)} · GST (12%): ${formatPaiseToINR(taxPaise)}</p>
+        <h3>Grand Total: ${formatPaiseToINR(grandTotalPaise)}</h3>
+        <p>Advance Paid: ${formatPaiseToINR(advancePaidPaise)} · Balance Due: ${formatPaiseToINR(balanceDue)}</p>
+      </body></html>`;
+      const res = await fetch("/api/v1/printing/render-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          html,
+          filename: `${isGRC ? "GRC" : "Bill"}-${groupBookingId}.pdf`,
+          format: format === "A5" ? "A5" : "A4"
+        })
+      });
+      if (!res.ok) throw new Error("Failed to generate PDF");
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${isGRC ? "GRC" : "Bill"}-${groupBookingId}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      alert(err?.message || "Failed to download PDF");
+    } finally {
+      setDownloadingPdf(false);
+    }
   };
 
   const widthClasses = {
@@ -342,6 +395,13 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
               className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs"
             >
               <MessageCircle size={14} /> WhatsApp Welcome
+            </button>
+            <button
+              onClick={handleDownloadPdf}
+              disabled={downloadingPdf}
+              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded text-xs font-bold flex items-center gap-1 transition-colors shadow-xs cursor-pointer"
+            >
+              <Download size={13} /> {downloadingPdf ? "Generating..." : "Download PDF"}
             </button>
             <button
               onClick={() => handlePrint("80mm")}

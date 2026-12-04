@@ -96,8 +96,23 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "bill_requested" })
       });
-      window.open(`/api/v1/orders/${order.id}/bill-pdf?format=${format}`, "_blank");
-      onSuccess(`Bill requested & opened (${format}) for Table ${tableNumber}.`);
+      const pdfRes = await fetch(`/api/v1/orders/${order.id}/bill-pdf?format=${format}`, {
+        credentials: "include"
+      });
+      if (!pdfRes.ok) {
+        const errData = await pdfRes.json().catch(() => ({}));
+        throw new Error(errData.error || `Failed to download bill PDF (HTTP ${pdfRes.status})`);
+      }
+      const blob = await pdfRes.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `bill-${order.orderNumber || tableNumber}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      onSuccess(`Bill requested & downloaded (${format}) for Table ${tableNumber}.`);
       onClose();
     } catch (e: any) {
       setError(e.message || "Failed to print bill");

@@ -241,3 +241,24 @@ printingRouter.get("/escpos/:id", requireAuth, requireRole(["owner", "manager", 
     return res.status(500).json({ error: err.message || "Failed to generate ESC/POS stream" });
   }
 });
+
+/**
+ * POST /api/v1/printing/render-pdf
+ * Render any bill/GRC HTML snippet to downloadable PDF
+ */
+printingRouter.post("/render-pdf", requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { html, filename = "CoastalView-Bill.pdf", format = "A4" } = req.body || {};
+    if (!html || typeof html !== "string") {
+      return res.status(400).json({ error: "HTML content is required" });
+    }
+    const safeName = String(filename).replace(/[^a-zA-Z0-9._-]/g, "_") || "CoastalView-Bill.pdf";
+    const pdfBuffer = await generatePdfFromHtml(html, { format: format === "A5" ? "A5" : "A4" });
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+    res.setHeader("Content-Length", pdfBuffer.length);
+    return res.end(pdfBuffer);
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || "Failed to generate PDF" });
+  }
+});
