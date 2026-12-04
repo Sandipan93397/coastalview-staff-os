@@ -3,6 +3,8 @@ import crypto from "crypto";
 import { db } from "../../db/client.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
+import { enqueueAndDispatchJob } from "../routing/routing.service.js";
+import { getRoutingSettings } from "../routing/routing.settings.js";
 import { logAudit } from "../audit/audit.service.js";
 import { formatIstDateCompact } from "../../utils/ist.js";
 
@@ -397,7 +399,7 @@ waiterRouter.get("/insights", (req: Request, res: Response) => {
 });
 
 // 4. POST /api/v1/waiter/orders (with idempotencyKey, sold-out check, variant/allergy/course/rush)
-waiterRouter.post("/orders", (req: Request, res: Response) => {
+waiterRouter.post("/orders", async (req: Request, res: Response) => {
   const waiterId = req.user!.id;
   const waiterName = req.user!.fullName;
   const {
@@ -563,10 +565,17 @@ waiterRouter.post("/orders", (req: Request, res: Response) => {
     order_id: orderId,
     kot_number: orderNumber,
     status: "new",
+    target_type: resolvedTargetType,
+    room_number: orderRec.room_number || null,
+    table_number: orderRec.table_number || null,
+    placed_by: waiterId,
+    placed_by_name: waiterName,
     has_allergy: preparedItems.some(p => p.allergyFlag),
     is_rush: orderRec.is_rush,
     course_summary: preparedItems.map(p => p.courseTag),
     items: preparedItems.map(p => ({
+      menu_item_id: p.menuItem.id,
+      item_name: p.displayName,
       name: p.displayName,
       quantity: p.quantity,
       notes: p.notes,
@@ -593,18 +602,61 @@ waiterRouter.post("/orders", (req: Request, res: Response) => {
 
   db.save();
 
-  emitAlarm({
-    title: `${orderRec.is_rush ? "RUSH " : ""}KOT ${orderNumber} · ${
-      resolvedTargetType === "table" ? `Table ${tableNumber}` : `Room ${roomNumber}`
-    }`,
-    description: preparedItems
-      .map(p => `${p.quantity}x ${p.displayName}${p.allergyFlag ? " [ALLERGY]" : ""}`)
-      .join(", "),
-    category: "kitchen_new_order",
-    urgency: orderRec.is_rush || preparedItems.some(p => p.allergyFlag) ? "high" : "medium",
-    targetRoles: ["cook"],
-    orderId
-  });
+  const itemsSummary = preparedItems
+    .map(p => `${p.quantity}x ${p.displayName}${p.allergyFlag ? " [ALLERGY]" : ""}`)
+    .join(", ");
+  const targetLabel =
+    resolvedTargetType === "table"
+      ? `Table ${tableNumber}`
+      : resolvedTargetType === "room"
+        ? `Room ${roomNumber}`
+        : "Takeaway";
+
+  try {
+    const routingSettings = getRoutingSettings(db);
+    await enqueueAndDispatchJob(
+      {
+        jobType: "kitchen_ticket",
+        targetRole: "cook",
+        subjectType: "kot",
+        subjectId: kotId,
+        weight: routingSettings.weights.cookTicket,
+        priority: orderRec.is_rush || preparedItems.some(p => p.allergyFlag) ? "emergency" : "high",
+        metadata: {
+          title: `${orderRec.is_rush ? "RUSH " : ""}Food Order ${orderNumber} · ${targetLabel}`,
+          description: `${itemsSummary} · Placed by ${waiterName}`,
+          category: "order",
+          alarmType: "order_for_kitchen",
+          roomNumber: orderRec.room_number || undefined,
+          tableNumber: orderRec.table_number || undefined,
+          targetType: resolvedTargetType,
+          placedBy: waiterId,
+          triggeredBy: waiterId,
+          orderId,
+          kotId,
+          itemsSummary
+        }
+      },
+      db
+    );
+    broadcastAlarmEvent({
+      type: "kitchen_updated",
+      alarm: {
+        id: "kds_new_" + kotId,
+        title: `Food Order ${orderNumber} · ${targetLabel}`,
+        description: itemsSummary,
+        category: "order",
+        urgency: orderRec.is_rush ? "critical" : "high",
+        targetRoles: ["cook"],
+        status: "active",
+        escalationLevel: 0,
+        createdAt: now
+      },
+      message: `New order ${orderNumber} sent to Kitchen`
+    });
+  } catch (err) {
+    console.error("[WaiterOrder] Failed to dispatch kitchen_ticket:", err);
+  }
 
   logAudit({
     userId: waiterId,
