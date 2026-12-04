@@ -14,6 +14,7 @@ import {
 } from "@coastal-view/shared";
 import {
   generatePdfFromHtml,
+  generateInvoicePdfFromData,
   storeInvoicePdfInVault
 } from "./pdf-generator.service.js";
 import { mapInvoiceRecordToPrintData } from "./invoice-mapper.js";
@@ -77,13 +78,7 @@ printingRouter.get("/pdf/:id", requireAuth, requireRole(["owner", "manager", "re
     const printData = mapInvoiceRecordToPrintData(invoice, { format, language, isDuplicate });
     const html = getHtmlForFormat(printData, format);
 
-    // Generate PDF via Playwright
-    const pdfFormat = format === "a5" ? "A5" : "A4";
-    const pdfOptions = format === "80mm"
-      ? { width: "80mm", height: "297mm" }
-      : { format: pdfFormat as "A4" | "A5" };
-
-    const pdfBuffer = await generatePdfFromHtml(html, pdfOptions);
+    const pdfBuffer = await generateInvoicePdfFromData(printData, html, format);
 
     // If first time generated and not duplicate, save in vault
     if (!invoice.pdf_hash && !isDuplicate) {
@@ -207,7 +202,7 @@ printingRouter.post("/proforma/pdf", requireAuth, requireRole(["owner", "manager
 
     const format = (req.query.format as PrintFormat) || "a4";
     const html = getHtmlForFormat(proformaData, format);
-    const pdfBuffer = await generatePdfFromHtml(html, { format: format === "a5" ? "A5" : "A4" });
+    const pdfBuffer = await generateInvoicePdfFromData(proformaData, html, format);
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename="Proforma-Quote.pdf"`);
