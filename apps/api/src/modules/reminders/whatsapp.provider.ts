@@ -47,6 +47,8 @@ export class DefaultWhatsAppProvider implements WhatsAppProvider {
     // If external WhatsApp API token is configured, we dispatch to the official Graph API
     if (this.isConfigured() && process.env.WHATSAPP_PHONE_ID) {
       try {
+        const cleanDigits = options.recipientMobile.replace(/\D/g, "");
+        const formattedTo = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
         const url = `https://graph.facebook.com/v18.0/${process.env.WHATSAPP_PHONE_ID}/messages`;
         const res = await fetch(url, {
           method: "POST",
@@ -56,7 +58,7 @@ export class DefaultWhatsAppProvider implements WhatsAppProvider {
           },
           body: JSON.stringify({
             messaging_product: "whatsapp",
-            to: options.recipientMobile.replace(/\D/g, ""),
+            to: formattedTo,
             type: "text",
             text: { body: options.messageText }
           })
