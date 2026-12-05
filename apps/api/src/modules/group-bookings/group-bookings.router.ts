@@ -329,6 +329,7 @@ groupBookingsRouter.get("/:id/documents/:docType", async (req: Request, res: Res
       const useV2 = req.query.v2 !== "false";
       if (useV2) {
         const { buffer, filename } = await generateImprovedGroupInvoicePdf(groupId, {
+          invoiceId: typeof req.query.invoiceId === "string" ? req.query.invoiceId : undefined,
           format,
           mode: req.query.mode === "compact" ? "compact" : "detailed",
           isDuplicate: req.query.duplicate === "true",

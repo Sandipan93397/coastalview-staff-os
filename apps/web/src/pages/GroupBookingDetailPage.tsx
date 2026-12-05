@@ -1,18 +1,23 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import {
   ArrowLeft,
-  CheckCircle2,
+  Check,
+  Copy,
   CreditCard,
+  Download,
+  Eye,
   FileText,
   KeyRound,
   Printer,
+  Receipt,
   ShieldAlert,
   Sparkles,
   Upload,
   Users,
-  Utensils
+  Utensils,
+  X
 } from "lucide-react";
 
 function fmtRs(paise: number): string {
@@ -81,10 +86,36 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [scanQueueIdx, setScanQueueIdx] = useState<number | null>(null);
   const [memberLinkUrl, setMemberLinkUrl] = useState<string | null>(null);
 
-  // Invoice Print Options
+  // Invoice Print Options & Document Preview
   const [invoiceMode, setInvoiceMode] = useState<"compact" | "detailed">("detailed");
   const [includeRoomingAnnexure, setIncludeRoomingAnnexure] = useState(false);
   const [includeStatementAnnexure, setIncludeStatementAnnexure] = useState(false);
+  const [includeDuplicateCopy, setIncludeDuplicateCopy] = useState(false);
+  const [unmaskReason, setUnmaskReason] = useState("");
+  const [copiedVerifyLink, setCopiedVerifyLink] = useState(false);
+
+  // Check-Out Modal State
+  const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
+  const [checkoutPayMode, setCheckoutPayMode] = useState("UPI");
+  const [checkoutPayRef, setCheckoutPayRef] = useState("");
+  const [checkoutIsCredit, setCheckoutIsCredit] = useState(false);
+  const [checkoutDueDate, setCheckoutDueDate] = useState("");
+  const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
+
+  // Document / Invoice Preview Modal State
+  const [previewDoc, setPreviewDoc] = useState<{
+    type: string;
+    title: string;
+    invoiceId?: string;
+    invoiceNumber?: string;
+    unmask?: boolean;
+    reason?: string;
+  } | null>(null);
+  const [previewFormat, setPreviewFormat] = useState<"a4" | "a5" | "80mm">("a4");
+  const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
   // Edit Group Info State
   const [editingGroup, setEditingGroup] = useState(false);
@@ -151,6 +182,132 @@ export const GroupBookingDetailPage: React.FC = () => {
     loadDetail();
   }, [id]);
 
+  const buildDocumentUrl = (
+    docType: string,
+    opts: {
+      format?: "a4" | "a5" | "80mm";
+      invoiceId?: string;
+      unmask?: boolean;
+      reason?: string;
+    } = {}
+  ) => {
+    const params = new URLSearchParams();
+    params.set("format", opts.format || "a4");
+    if (docType === "gst_invoice") {
+      params.set("mode", invoiceMode);
+      params.set("roomingAnnexure", String(includeRoomingAnnexure));
+      params.set("statementAnnexure", String(includeStatementAnnexure));
+      params.set("duplicate", String(includeDuplicateCopy));
+      if (opts.invoiceId) params.set("invoiceId", opts.invoiceId);
+    }
+    if (docType === "id_copy_sheet" && opts.unmask) {
+      params.set("unmask", "true");
+      if (opts.reason) params.set("reason", opts.reason);
+    }
+    return `/api/v1/group-bookings/${id}/documents/${docType}?${params.toString()}`;
+  };
+
+  useEffect(() => {
+    if (!previewDoc || !id) return;
+    let cancelled = false;
+    let objectUrlToRevoke: string | null = null;
+
+    const fetchPreview = async () => {
+      setPreviewLoading(true);
+      setPreviewError(null);
+      try {
+        const url = buildDocumentUrl(previewDoc.type, {
+          format: previewFormat,
+          invoiceId: previewDoc.invoiceId,
+          unmask: previewDoc.unmask,
+          reason: previewDoc.reason
+        });
+        const res = await fetch(url, { credentials: "include" });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || `Failed to load document (${res.status})`);
+        }
+        const blob = await res.blob();
+        if (cancelled) return;
+        const objUrl = URL.createObjectURL(blob);
+        objectUrlToRevoke = objUrl;
+        setPreviewBlobUrl(prev => {
+          if (prev) URL.revokeObjectURL(prev);
+          return objUrl;
+        });
+      } catch (e: any) {
+        if (!cancelled) setPreviewError(e.message || "Unable to preview document");
+      } finally {
+        if (!cancelled) setPreviewLoading(false);
+      }
+    };
+
+    fetchPreview();
+    return () => {
+      cancelled = true;
+      if (objectUrlToRevoke) URL.revokeObjectURL(objectUrlToRevoke);
+    };
+  }, [previewDoc, previewFormat, invoiceMode, includeRoomingAnnexure, includeStatementAnnexure, includeDuplicateCopy, id]);
+
+  const downloadGroupDoc = async (
+    docType: string,
+    suggestedName: string,
+    opts: { format?: "a4" | "a5" | "80mm"; invoiceId?: string; unmask?: boolean; reason?: string } = {}
+  ) => {
+    setErr(null);
+    try {
+      const url = buildDocumentUrl(docType, opts);
+      const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Download failed");
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = suggestedName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objUrl);
+    } catch (e: any) {
+      setErr(e.message || "Failed to download document");
+    }
+  };
+
+  const handleCheckoutSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail?.group?.id) return;
+    setCheckoutSubmitting(true);
+    setErr(null);
+    setMsg(null);
+    try {
+      const data = await runAction(
+        `/api/v1/group-bookings/${detail.group.id}/check-out`,
+        {
+          paymentMode: checkoutPayMode,
+          paymentReference: checkoutPayRef.trim() || undefined,
+          isCreditSale: checkoutIsCredit,
+          creditDueDate: checkoutIsCredit && checkoutDueDate ? checkoutDueDate : undefined
+        },
+        "Group checked out & GST Invoice issued."
+      );
+      if (data?.invoice) {
+        setCheckoutModalOpen(false);
+        setPreviewFormat("a4");
+        setPreviewDoc({
+          type: "gst_invoice",
+          title: `GST Invoice — ${data.invoice.invoice_number}`,
+          invoiceId: data.invoice.id,
+          invoiceNumber: data.invoice.invoice_number
+        });
+      }
+    } finally {
+      setCheckoutSubmitting(false);
+    }
+  };
+
   const runAction = async (url: string, body: any, successText: string, method: "POST" | "PATCH" | "DELETE" = "POST") => {
     setErr(null);
     setMsg(null);
@@ -209,10 +366,32 @@ export const GroupBookingDetailPage: React.FC = () => {
           )}
           {["partly_checked_in", "checked_in"].includes(group.status) && (
             <button
-              onClick={() => runAction(`/api/v1/group-bookings/${group.id}/check-out`, { paymentMode: payMode, isCreditSale }, "Group checked out & GST Invoice issued.")}
-              className="px-3 py-2 text-xs font-bold rounded-lg bg-amber-600 text-white"
+              onClick={() => {
+                setCheckoutPayMode(payMode);
+                setCheckoutIsCredit(isCreditSale);
+                setCheckoutDueDate((group.check_out_at || "").slice(0, 10));
+                setCheckoutModalOpen(true);
+              }}
+              className="px-3 py-2 text-xs font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white"
             >
               Check-Out & Issue Invoice
+            </button>
+          )}
+          {group.status === "checked_out" && invoices.length > 0 && (
+            <button
+              onClick={() => {
+                const latestInv = invoices[invoices.length - 1];
+                setPreviewFormat("a4");
+                setPreviewDoc({
+                  type: "gst_invoice",
+                  title: `GST Invoice — ${latestInv.invoice_number}`,
+                  invoiceId: latestInv.id,
+                  invoiceNumber: latestInv.invoice_number
+                });
+              }}
+              className="px-3 py-2 text-xs font-bold rounded-lg bg-[#14307a] hover:bg-[#0f255e] text-white flex items-center gap-1"
+            >
+              <Receipt size={14} /> View GST Invoice
             </button>
           )}
         </div>
@@ -928,66 +1107,364 @@ export const GroupBookingDetailPage: React.FC = () => {
         )}
 
         {tab === "documents" && (
-          <div className="space-y-4">
-            <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5"><FileText size={15} /> Printable Group Documents & Improved Invoice</h3>
-            <div className="flex flex-wrap gap-4 p-3 bg-[#f3ece0]/40 rounded-lg border">
-              <label className="flex items-center gap-1.5 font-semibold">
-                Mode:
-                <select value={invoiceMode} onChange={e => setInvoiceMode(e.target.value as any)} className="p-1 border rounded bg-white">
-                  <option value="detailed">Detailed</option>
-                  <option value="compact">Compact</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-1.5 font-semibold">
-                <input type="checkbox" checked={includeRoomingAnnexure} onChange={e => setIncludeRoomingAnnexure(e.target.checked)} />
-                Include Rooming List Annexure (No IDs)
-              </label>
-              <label className="flex items-center gap-1.5 font-semibold">
-                <input type="checkbox" checked={includeStatementAnnexure} onChange={e => setIncludeStatementAnnexure(e.target.checked)} />
-                Include Day-by-Day Statement Annexure
-              </label>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <a href={`/api/v1/group-bookings/${group.id}/documents/quotation?format=a4`} target="_blank" rel="noreferrer" className="px-3 py-2 border rounded-lg font-bold hover:bg-[#f3ece0] flex items-center gap-1">
-                <Printer size={14} /> Proforma / Quotation
-              </a>
-              <a href={`/api/v1/group-bookings/${group.id}/documents/confirmation_voucher?format=a4`} target="_blank" rel="noreferrer" className="px-3 py-2 border rounded-lg font-bold hover:bg-[#f3ece0] flex items-center gap-1">
-                <CheckCircle2 size={14} /> Confirmation Voucher
-              </a>
-              <a href={`/api/v1/group-bookings/${group.id}/documents/grc_sheet?format=a4`} target="_blank" rel="noreferrer" className="px-3 py-2 border rounded-lg font-bold hover:bg-[#f3ece0] flex items-center gap-1">
-                <Printer size={14} /> Group GRC Sheet
-              </a>
-              {invoices.length > 0 && (
-                <>
-                  <a
-                    href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=a4&mode=${invoiceMode}&roomingAnnexure=${includeRoomingAnnexure}&statementAnnexure=${includeStatementAnnexure}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold flex items-center gap-1"
+          <div className="space-y-5">
+            {/* Issued GST Invoices Section */}
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5">
+                  <Receipt size={16} /> Group Checkout GST Invoices
+                </h3>
+                <div className="flex flex-wrap items-center gap-3 text-xs bg-[#f3ece0]/60 px-3 py-2 rounded-lg border border-[#e1d8c6]">
+                  <label className="flex items-center gap-1.5 font-semibold">
+                    Mode:
+                    <select
+                      value={invoiceMode}
+                      onChange={e => setInvoiceMode(e.target.value as any)}
+                      className="p-1 border rounded bg-white"
+                    >
+                      <option value="detailed">Detailed (Itemized)</option>
+                      <option value="compact">Compact (Summary)</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeRoomingAnnexure}
+                      onChange={e => setIncludeRoomingAnnexure(e.target.checked)}
+                    />
+                    Rooming List Annexure
+                  </label>
+                  <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeStatementAnnexure}
+                      onChange={e => setIncludeStatementAnnexure(e.target.checked)}
+                    />
+                    Day-by-Day Statement
+                  </label>
+                  <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeDuplicateCopy}
+                      onChange={e => setIncludeDuplicateCopy(e.target.checked)}
+                    />
+                    Duplicate Copy
+                  </label>
+                </div>
+              </div>
+
+              {invoices.length === 0 ? (
+                <div className="p-4 rounded-xl border border-dashed border-[#cbd5e1] bg-slate-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <div className="font-bold text-slate-800">No GST Invoice Issued Yet</div>
+                    <p className="text-slate-600 mt-0.5">
+                      The final GST Invoice is generated automatically when you check out the group. You can print a Proforma / Quotation before checkout.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewFormat("a4");
+                      setPreviewDoc({ type: "quotation", title: `Proforma / Quotation — ${group.group_code}` });
+                    }}
+                    className="px-3 py-2 rounded-lg bg-[#14307a] text-white font-bold flex items-center gap-1.5 shrink-0"
                   >
-                    <Printer size={14} /> GST Invoice (A4)
-                  </a>
-                  <a
-                    href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=a5&mode=${invoiceMode}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold"
-                  >
-                    A5
-                  </a>
-                  <a
-                    href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=80mm&mode=${invoiceMode}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold"
-                  >
-                    80mm
-                  </a>
-                </>
+                    <Eye size={14} /> Preview Proforma
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {invoices.map((inv: any) => {
+                    const isUnpaid = inv.payment_status === "UNPAID";
+                    const cleanNum = String(inv.invoice_number || "invoice").replace(/[^a-zA-Z0-9-_]/g, "_");
+                    return (
+                      <div
+                        key={inv.id}
+                        className="p-3.5 rounded-xl border border-[#e1d8c6] bg-[#faf7f2] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm text-[#14307a]">{inv.invoice_number}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isUnpaid ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"
+                              }`}
+                            >
+                              {isUnpaid ? `UNPAID CREDIT${inv.credit_due_date ? ` (Due ${inv.credit_due_date})` : ""}` : "PAID & SETTLED"}
+                            </span>
+                            {(inv.reprint_count || 0) > 0 && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200 text-slate-700">
+                                Reprints: {inv.reprint_count}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[#475569]">
+                            Date: <strong>{inv.invoice_date}</strong> · Billed To: <strong>{inv.customer_name}</strong> ·
+                            Mode: <strong>{inv.payment_mode}</strong> · Total Receipt:{" "}
+                            <strong className="text-[#14307a]">{fmtRs(inv.total_receipt_paise)}</strong>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPreviewFormat("a4");
+                              setPreviewDoc({
+                                type: "gst_invoice",
+                                title: `GST Invoice — ${inv.invoice_number}`,
+                                invoiceId: inv.id,
+                                invoiceNumber: inv.invoice_number
+                              });
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#14307a] hover:bg-[#0f255e] text-white font-bold flex items-center gap-1"
+                          >
+                            <Eye size={13} /> Preview & Print
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadGroupDoc("gst_invoice", `${cleanNum}_a4.pdf`, { format: "a4", invoiceId: inv.id })}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#14307a] text-[#14307a] hover:bg-blue-50 font-bold flex items-center gap-1"
+                          >
+                            <Download size={13} /> A4 PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadGroupDoc("gst_invoice", `${cleanNum}_a5.pdf`, { format: "a5", invoiceId: inv.id })}
+                            className="px-2.5 py-1.5 rounded-lg border rounded-lg hover:bg-white font-bold"
+                          >
+                            A5
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadGroupDoc("gst_invoice", `${cleanNum}_80mm.pdf`, { format: "80mm", invoiceId: inv.id })}
+                            className="px-2.5 py-1.5 rounded-lg border rounded-lg hover:bg-white font-bold"
+                          >
+                            80mm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(inv.invoice_number)}`;
+                              navigator.clipboard?.writeText(verifyUrl);
+                              setCopiedVerifyLink(true);
+                              setTimeout(() => setCopiedVerifyLink(false), 2000);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border hover:bg-white font-semibold flex items-center gap-1"
+                            title="Copy public PII-free invoice verification link"
+                          >
+                            {copiedVerifyLink ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                            {copiedVerifyLink ? "Copied" : "Verify Link"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
-              <a href={`/api/v1/group-bookings/${group.id}/documents/id_copy_sheet`} target="_blank" rel="noreferrer" className="px-3 py-2 border border-amber-400 text-amber-900 bg-amber-50 rounded-lg font-bold flex items-center gap-1">
-                <ShieldAlert size={14} /> Internal ID Copy Sheet (Never Emailed)
-              </a>
+            </div>
+
+            {/* Standard Group Documents Grid */}
+            <div className="space-y-2.5">
+              <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5">
+                <FileText size={15} /> Pre-Arrival, Stay & Payment Documents
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {[
+                  {
+                    docType: "quotation",
+                    title: "Proforma / Quotation",
+                    desc: "Pre-checkout cost estimate with room & meal breakdown (Not a Tax Invoice).",
+                    supportsA5: true
+                  },
+                  {
+                    docType: "confirmation_voucher",
+                    title: "Confirmation Voucher",
+                    desc: "Official group reservation voucher with room block & check-in/out schedule.",
+                    supportsA5: true
+                  },
+                  {
+                    docType: "advance_receipt",
+                    title: "Advance Payment Receipt",
+                    desc: `Receipt for advance payments collected (${fmtRs(pricing.advancePaidPaise)} paid).`,
+                    supportsA5: true
+                  },
+                  {
+                    docType: "grc_sheet",
+                    title: "Group GRC Sheet",
+                    desc: "Group Guest Registration Card & rooming list for front-desk signature.",
+                    supportsA5: false
+                  }
+                ].map(card => (
+                  <div
+                    key={card.docType}
+                    className="p-3.5 rounded-xl border border-[#e1d8c6] bg-white flex flex-col justify-between gap-3"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900">{card.title}</div>
+                      <div className="text-[#6b7468] mt-0.5">{card.desc}</div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreviewFormat("a4");
+                          setPreviewDoc({ type: card.docType, title: `${card.title} — ${group.group_code}` });
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#f3ece0] hover:bg-[#e7dcc9] text-[#14307a] font-bold flex items-center gap-1"
+                      >
+                        <Eye size={13} /> Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadGroupDoc(card.docType, `${group.group_code}_${card.docType}_a4.pdf`, { format: "a4" })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border hover:bg-slate-50 font-bold flex items-center gap-1"
+                      >
+                        <Download size={13} /> A4 PDF
+                      </button>
+                      {card.supportsA5 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadGroupDoc(card.docType, `${group.group_code}_${card.docType}_a5.pdf`, { format: "a5" })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border hover:bg-slate-50 font-bold"
+                        >
+                          A5
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Restricted Internal ID Copy Sheet */}
+            <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50/70 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <div className="font-bold text-amber-900 flex items-center gap-1.5">
+                    <ShieldAlert size={15} /> Internal ID Copy Sheet (Restricted — Never Emailed)
+                  </div>
+                  <p className="text-amber-800 text-[11px] mt-0.5">
+                    Confidential guest register copy. Every print is recorded in the audit log.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewFormat("a4");
+                      setPreviewDoc({
+                        type: "id_copy_sheet",
+                        title: `Internal ID Copy Sheet (Masked) — ${group.group_code}`
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-amber-500 bg-white text-amber-900 font-bold flex items-center gap-1"
+                  >
+                    <Eye size={13} /> Preview Masked
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadGroupDoc("id_copy_sheet", `${group.group_code}_id_copy_sheet.pdf`, { format: "a4" })
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-amber-700 text-white font-bold flex items-center gap-1"
+                  >
+                    <Download size={13} /> Download Masked
+                  </button>
+                </div>
+              </div>
+
+              {["owner", "manager"].includes(String(user?.role || "").toLowerCase()) && (
+                <div className="pt-2 border-t border-amber-200 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <input
+                    type="text"
+                    value={unmaskReason}
+                    onChange={e => setUnmaskReason(e.target.value)}
+                    placeholder="Mandatory audit reason for unmasked ID sheet (e.g. Police verification)..."
+                    className="flex-1 p-1.5 border border-amber-300 rounded bg-white text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={!unmaskReason.trim()}
+                    onClick={() => {
+                      setPreviewFormat("a4");
+                      setPreviewDoc({
+                        type: "id_copy_sheet",
+                        title: `Internal ID Copy Sheet (UNMASKED) — ${group.group_code}`,
+                        unmask: true,
+                        reason: unmaskReason.trim()
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-red-700 text-white font-bold disabled:opacity-40 shrink-0"
+                  >
+                    Preview Unmasked (Owner/Manager)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Member Uploaded ID Documents Summary */}
+            <div className="p-3.5 rounded-xl border border-[#e1d8c6] bg-white space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-bold text-[#14307a] flex items-center gap-1.5">
+                    <Users size={15} /> Guest ID & Vault Documents ({membersData.members.length} Members)
+                  </h4>
+                  <p className="text-[11px] text-[#6b7468]">
+                    Verified IDs: {membersData.progress?.verified || 0} / {membersData.members.length} · Checked-in:{" "}
+                    {membersData.progress?.checkedIn || 0}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab("members")}
+                  className="px-3 py-1.5 rounded-lg border border-[#14307a] text-[#14307a] font-bold hover:bg-blue-50"
+                >
+                  Manage in Members Tab
+                </button>
+              </div>
+              {membersData.members.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b bg-slate-50 text-[#475569]">
+                        <th className="p-2">Guest</th>
+                        <th className="p-2">Room</th>
+                        <th className="p-2">ID Type & Masked No</th>
+                        <th className="p-2">Status</th>
+                        <th className="p-2 text-right">Uploaded Docs</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {membersData.members.map((m: any) => (
+                        <tr key={m.id} className="border-b last:border-0">
+                          <td className="p-2 font-semibold">{m.full_name}</td>
+                          <td className="p-2">{m.room_number || "Unassigned"}</td>
+                          <td className="p-2">
+                            {m.id_type ? `${m.id_type}: ${m.id_number_masked || "Pending"}` : "Not provided"}
+                          </td>
+                          <td className="p-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                m.id_status === "verified"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {m.id_status || "pending"}
+                            </span>
+                          </td>
+                          <td className="p-2 text-right font-bold">{m.documents_count || 0}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1003,6 +1480,253 @@ export const GroupBookingDetailPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Group Check-Out & Issue Invoice Modal */}
+      {checkoutModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCheckoutSubmit}
+            className="bg-white rounded-2xl shadow-2xl border border-[#e1d8c6] max-w-lg w-full overflow-hidden"
+          >
+            <div className="px-5 py-3.5 bg-[#14307a] text-white flex items-center justify-between">
+              <div className="font-bold text-sm flex items-center gap-2">
+                <Receipt size={16} /> Check-Out Group & Issue GST Invoice
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutModalOpen(false)}
+                className="p-1 rounded hover:bg-white/15"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-[#f3ece0]/60 border border-[#e1d8c6] space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-[#475569]">Rooms & Stay Revenue</span>
+                  <span className="font-semibold">{fmtRs(pricing.roomRevenuePaise)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#475569]">Food, Dining & Services</span>
+                  <span className="font-semibold">{fmtRs(pricing.extrasRevenuePaise)}</span>
+                </div>
+                {pricing.discountPaise > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Group Discount</span>
+                    <span>-{fmtRs(pricing.discountPaise)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span className="text-[#475569]">GST ({pricing.isInterState ? "IGST" : "CGST + SGST"})</span>
+                  <span className="font-semibold">
+                    {fmtRs((pricing.cgstPaise || 0) + (pricing.sgstPaise || 0) + (pricing.igstPaise || 0))}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#475569]">Less Advance Paid</span>
+                  <span className="font-semibold">-{fmtRs(pricing.advancePaidPaise)}</span>
+                </div>
+                <div className="pt-1.5 border-t border-[#d4c8b2] flex justify-between text-sm font-bold text-[#14307a]">
+                  <span>Balance Due at Check-Out</span>
+                  <span>{fmtRs(pricing.balanceDuePaise)}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="font-bold text-slate-700">Payment Mode</span>
+                  <select
+                    value={checkoutPayMode}
+                    onChange={e => setCheckoutPayMode(e.target.value)}
+                    disabled={checkoutIsCredit}
+                    className="w-full p-2 border rounded-lg bg-white disabled:bg-slate-100"
+                  >
+                    <option value="UPI">UPI</option>
+                    <option value="Cash">Cash</option>
+                    <option value="Card">Card</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Cheque">Cheque</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="font-bold text-slate-700">Payment Reference (Optional)</span>
+                  <input
+                    type="text"
+                    value={checkoutPayRef}
+                    onChange={e => setCheckoutPayRef(e.target.value)}
+                    disabled={checkoutIsCredit}
+                    placeholder="UTR / Txn / Card Last 4"
+                    className="w-full p-2 border rounded-lg bg-white disabled:bg-slate-100"
+                  />
+                </label>
+              </div>
+
+              {["owner", "manager"].includes(String(user?.role || "").toLowerCase()) && (
+                <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 space-y-2">
+                  <label className="flex items-center gap-2 font-bold text-amber-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checkoutIsCredit}
+                      onChange={e => setCheckoutIsCredit(e.target.checked)}
+                    />
+                    Issue as UNPAID Company Credit Invoice (Owner/Manager only)
+                  </label>
+                  {checkoutIsCredit && (
+                    <label className="block space-y-1">
+                      <span className="font-semibold text-amber-900">Credit Due Date</span>
+                      <input
+                        type="date"
+                        value={checkoutDueDate}
+                        onChange={e => setCheckoutDueDate(e.target.value)}
+                        className="w-full p-1.5 border rounded bg-white"
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t flex justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setCheckoutModalOpen(false)}
+                className="px-4 py-2 rounded-lg border font-bold hover:bg-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={checkoutSubmitting}
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold disabled:opacity-50"
+              >
+                {checkoutSubmitting ? "Issuing Invoice..." : "Confirm Check-Out & Open Invoice"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Document & Invoice Preview Modal */}
+      {previewDoc && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden">
+            {/* Toolbar */}
+            <div className="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-bold flex items-center gap-2">
+                <FileText size={15} /> {previewDoc.title}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Format Selector */}
+                <div className="flex items-center bg-slate-800 rounded-lg p-0.5 border border-slate-700">
+                  {(["a4", "a5", "80mm"] as const)
+                    .filter(fmt => (previewDoc.type === "gst_invoice" ? true : fmt !== "80mm"))
+                    .map(fmt => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => setPreviewFormat(fmt)}
+                        className={`px-2.5 py-1 rounded uppercase font-bold ${
+                          previewFormat === fmt ? "bg-[#14307a] text-white" : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        {fmt}
+                      </button>
+                    ))}
+                </div>
+
+                {previewDoc.type === "gst_invoice" && (
+                  <>
+                    <select
+                      value={invoiceMode}
+                      onChange={e => setInvoiceMode(e.target.value as any)}
+                      className="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-white font-semibold"
+                    >
+                      <option value="detailed">Detailed</option>
+                      <option value="compact">Compact</option>
+                    </select>
+                    <label className="flex items-center gap-1 cursor-pointer text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={includeRoomingAnnexure}
+                        onChange={e => setIncludeRoomingAnnexure(e.target.checked)}
+                      />
+                      Rooming
+                    </label>
+                    <label className="flex items-center gap-1 cursor-pointer text-slate-200">
+                      <input
+                        type="checkbox"
+                        checked={includeStatementAnnexure}
+                        onChange={e => setIncludeStatementAnnexure(e.target.checked)}
+                      />
+                      Statement
+                    </label>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (previewIframeRef.current?.contentWindow) {
+                      previewIframeRef.current.contentWindow.focus();
+                      previewIframeRef.current.contentWindow.print();
+                    }
+                  }}
+                  disabled={!previewBlobUrl || previewLoading}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1 disabled:opacity-40"
+                >
+                  <Printer size={13} /> Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadGroupDoc(
+                      previewDoc.type,
+                      `${(previewDoc.invoiceNumber || group.group_code).replace(/[^a-zA-Z0-9-_]/g, "_")}_${previewDoc.type}_${previewFormat}.pdf`,
+                      {
+                        format: previewFormat,
+                        invoiceId: previewDoc.invoiceId,
+                        unmask: previewDoc.unmask,
+                        reason: previewDoc.reason
+                      }
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1"
+                >
+                  <Download size={13} /> Download PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            {/* Preview Body */}
+            <div className="flex-1 bg-slate-200 p-3 overflow-auto flex items-center justify-center min-h-[520px]">
+              {previewLoading && <div className="text-xs font-semibold text-slate-700">Generating PDF preview...</div>}
+              {!previewLoading && previewError && (
+                <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+                  {previewError}
+                </div>
+              )}
+              {!previewLoading && !previewError && previewBlobUrl && (
+                <iframe
+                  ref={previewIframeRef}
+                  title="Group Document Preview"
+                  src={previewBlobUrl}
+                  className="w-full h-[76vh] bg-white rounded-lg shadow border border-slate-300"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
