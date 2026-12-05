@@ -387,4 +387,64 @@ describe("Group Bookings v2 — Food, Services, Members, Vault & Improved Invoic
     const pdf = await generateImprovedGroupInvoicePdf(grp.group.id, { format: "a4", mode: "detailed" });
     expect(pdf.buffer.subarray(0, 4).toString()).toBe("%PDF");
   });
+
+  it("6. Group Food Edit & Delete syncs folio and final invoice", async () => {
+    const manager = issueSession("manager");
+    const room = db.getRooms()[0];
+    const grp = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Edit Delete Group", mobile: "9800066778" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "phone",
+        checkInAt: "2026-12-19T12:00:00+05:30",
+        checkOutAt: "2026-12-20T09:30:00+05:30",
+        rooms: [{ roomId: room.id, appliedRatePaise: 250000 }]
+      },
+      manager.userId
+    );
+
+    db.data.menuItems.push(
+      { id: "m_cc_ed", name: "Chilli Chicken", price_paise: 25000 } as any,
+      { id: "m_tea_ed", name: "Tea", price_paise: 5000 } as any
+    );
+
+    const meal = createGroupMeal(
+      grp.group.id,
+      {
+        mealDate: "2026-12-19",
+        mealTime: "13:30",
+        place: "restaurant",
+        adultsCount: 5,
+        selectionMode: "a_la_carte",
+        items: [{ menuItemId: "m_cc_ed", quantity: 2 }],
+        serveImmediately: true
+      },
+      manager.userId,
+      "manager"
+    );
+
+    // Edit via PATCH -> change to 4 Tea (20000 paise)
+    const editRes = await request(app)
+      .patch(`/api/v1/group-bookings/${grp.group.id}/meals/${meal.id}`)
+      .set("Cookie", manager.cookie)
+      .send({ items: [{ menuItemId: "m_tea_ed", quantity: 4 }] });
+    expect(editRes.status).toBe(200);
+    const gbAfterEdit = db.data.groupBookings.find(g => g.id === grp.group.id) as any;
+    expect(gbAfterEdit.extras_json.some((e: any) => e.description.includes("Tea"))).toBe(true);
+    expect(gbAfterEdit.extras_json.some((e: any) => e.description.includes("Chilli Chicken"))).toBe(false);
+
+    // Delete via DELETE -> removes meal and removes Tea from folio
+    const delRes = await request(app)
+      .delete(`/api/v1/group-bookings/${grp.group.id}/meals/${meal.id}`)
+      .set("Cookie", manager.cookie);
+    expect(delRes.status).toBe(200);
+    const gbAfterDel = db.data.groupBookings.find(g => g.id === grp.group.id) as any;
+    expect(gbAfterDel.extras_json.length).toBe(0);
+
+    // Final invoice has only the room rate (250000 paise)
+    const co = checkOutGroup(grp.group.id, { paymentMode: "UPI", userRole: "manager" }, manager.userId);
+    expect(co.invoice.subtotal_paise).toBe(250000);
+  });
 });

@@ -35,6 +35,7 @@ import {
 import {
   cancelGroupMeal,
   createGroupMeal,
+  deleteGroupMeal,
   getKitchenUpcomingGroupMeals,
   listGroupMeals,
   listSetMenus,
@@ -435,6 +436,15 @@ groupBookingsRouter.post("/:id/meals/:mealId/cancel", (req: Request, res: Respon
   try {
     const meal = cancelGroupMeal(String(req.params.id), String(req.params.mealId), req.body?.reason, (req as any).user?.id);
     res.json({ success: true, meal });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+groupBookingsRouter.delete("/:id/meals/:mealId", (req: Request, res: Response) => {
+  try {
+    const result = deleteGroupMeal(String(req.params.id), String(req.params.mealId), (req as any).user?.id);
+    res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }

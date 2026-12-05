@@ -450,6 +450,45 @@ export function processDueGroupMealTickets(nowDate = new Date()): Array<{ mealId
   return created;
 }
 
+function postMealItemsToGroupFolio(gb: any, meal: any): void {
+  const mealItems = (db.data.groupMealItems || []).filter((i: any) => i.group_meal_id === meal.id);
+  const extrasToAdd: any[] = [];
+  if (meal.selection_mode === "a_la_carte" && mealItems.length > 0) {
+    for (const mi of mealItems) {
+      const unitP = mi.override_price_paise !== null && mi.override_price_paise !== undefined ? mi.override_price_paise : mi.unit_price_paise;
+      const variantLabel = mi.variant_name ? ` (${mi.variant_name})` : "";
+      extrasToAdd.push({
+        description: `Group Food — ${mi.menu_item_name}${variantLabel} × ${mi.quantity} (${meal.meal_date} ${meal.meal_time})`,
+        categoryId: "restaurant_food",
+        unitPricePaise: unitP,
+        quantity: mi.quantity,
+        sourceMealId: meal.id
+      });
+    }
+    if ((meal.discount_paise || 0) > 0) {
+      extrasToAdd.push({
+        description: `Group Food Discount (${meal.meal_date} ${meal.meal_time})`,
+        categoryId: "restaurant_food",
+        unitPricePaise: -Math.abs(meal.discount_paise),
+        quantity: 1,
+        sourceMealId: meal.id
+      });
+    }
+  } else {
+    const smName = meal.set_menu_id
+      ? (db.data.setMenus || []).find((s: any) => s.id === meal.set_menu_id)?.name || "Set Menu"
+      : "Group Meal";
+    extrasToAdd.push({
+      description: `Group Food — ${smName} (${meal.meal_date} ${meal.meal_time}, ${meal.adults_count + meal.children_count} Pax)`,
+      categoryId: "restaurant_food",
+      unitPricePaise: Math.max(0, meal.total_paise - meal.tax_paise),
+      quantity: 1,
+      sourceMealId: meal.id
+    });
+  }
+  gb.extras_json = [...(gb.extras_json || []).filter((e: any) => e.sourceMealId !== meal.id), ...extrasToAdd];
+}
+
 export function updateGroupMealAfterTicket(
   groupId: string,
   mealId: string,
@@ -457,24 +496,121 @@ export function updateGroupMealAfterTicket(
   staffUserId?: string
 ): GroupMealDTO {
   ensureFoodCollections();
+  const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
+  if (!gb) throw new Error("Group booking not found.");
+  if (gb.status === "checked_out") throw new Error("Cannot edit food orders after group check-out.");
+
   const meal = (db.data.groupMeals || []).find((m: any) => m.id === mealId && m.group_booking_id === groupId);
   if (!meal) throw new Error("Group meal not found.");
+  if (meal.status === "cancelled") throw new Error("Cannot edit a cancelled group meal.");
+
+  if (updates.mealDate !== undefined) meal.meal_date = updates.mealDate;
+  if (updates.mealTime !== undefined) meal.meal_time = updates.mealTime;
+  if (updates.place !== undefined) meal.place = updates.place;
   if (updates.adultsCount !== undefined) meal.adults_count = updates.adultsCount;
   if (updates.childrenCount !== undefined) meal.children_count = updates.childrenCount;
+  if (updates.dietVeg !== undefined) meal.diet_veg = updates.dietVeg;
+  if (updates.dietEgg !== undefined) meal.diet_egg = updates.dietEgg;
+  if (updates.dietNonVeg !== undefined) meal.diet_non_veg = updates.dietNonVeg;
+  if (updates.dietJain !== undefined) meal.diet_jain = updates.dietJain;
   if (updates.allergyNote !== undefined) meal.allergy_note = updates.allergyNote;
   if (updates.waiterNote !== undefined) meal.waiter_note = updates.waiterNote;
+
+  // Recalculate prep_start_at if date/time changed
+  if (updates.mealDate !== undefined || updates.mealTime !== undefined) {
+    const mealDateTime = new Date(`${meal.meal_date}T${meal.meal_time}:00+05:30`);
+    meal.prep_start_at = new Date(mealDateTime.getTime() - (meal.prep_lead_minutes || 90) * 60 * 1000).toISOString();
+  }
+
+  // Update menu items & recalculate totals if items are provided
+  if (updates.items && updates.items.length > 0) {
+    db.data.groupMealItems = (db.data.groupMealItems || []).filter((i: any) => i.group_meal_id !== mealId);
+    let subtotalPaise = 0;
+    for (const item of updates.items) {
+      const menuItem = db.data.menuItems.find(m => m.id === item.menuItemId);
+      const unitPrice = menuItem?.price_paise || 0;
+      const effectivePrice = item.overridePricePaise !== undefined ? item.overridePricePaise : unitPrice;
+      const qty = Math.max(1, item.quantity);
+      subtotalPaise += effectivePrice * qty;
+      db.data.groupMealItems.push({
+        id: "gmi_" + crypto.randomUUID(),
+        group_meal_id: mealId,
+        menu_item_id: item.menuItemId,
+        menu_item_name: item.menuItemName || menuItem?.name || item.menuItemId,
+        variant_name: item.variantName || null,
+        quantity: qty,
+        unit_price_paise: unitPrice,
+        override_price_paise: item.overridePricePaise ?? null,
+        override_reason: item.overrideReason || null,
+        course: item.course || "main"
+      });
+    }
+    const taxablePaise = Math.max(0, subtotalPaise - (meal.discount_paise || 0));
+    const taxResult = computeGstTaxes(
+      [{ description: `Group Meal (${meal.meal_date} ${meal.meal_time})`, categoryId: "restaurant_food", unitPricePaise: taxablePaise, quantity: 1, isInclusive: false }],
+      db.getGstEngineConfig(),
+      db.getTaxCategories(),
+      db.getAccommodationSlabs()
+    );
+    meal.total_paise = taxResult.grandTotalPaise;
+    meal.tax_paise = taxResult.totalTaxPaise;
+  }
+
   meal.updated_at = new Date().toISOString();
 
+  // If already posted to folio, refresh the folio items so Final Invoice reflects the edit
+  if (meal.folio_posted_at) {
+    postMealItemsToGroupFolio(gb, meal);
+  }
+
   if (meal.kitchen_ticket_id) {
-    const kot = db.data.kots.find((k: any) => k.id === meal.kitchen_ticket_id);
+    const kot = db.data.kots.find((k: any) => k.id === meal.kitchen_ticket_id) as any;
     if (kot) {
+      kot.items = (db.data.groupMealItems || []).filter((i: any) => i.group_meal_id === mealId);
+      kot.headcount = (meal.adults_count || 0) + (meal.children_count || 0);
+      kot.serve_time = meal.meal_time;
       kot.has_change_notice = true;
-      kot.change_notice_text = `CHANGE NOTICE: Updated headcount (${meal.adults_count + meal.children_count} Pax) / notes`;
+      kot.change_notice_text = `CHANGE NOTICE: Updated headcount (${kot.headcount} Pax) / items / notes`;
     }
   }
   db.save();
-  logAudit({ userId: staffUserId, action: "group_meal:updated", entityType: "group_meal", entityId: mealId, reason: "Updated group meal" });
+  logAudit({ userId: staffUserId, action: "group_meal:updated", entityType: "group_meal", entityId: mealId, reason: "Edited group meal order" });
   return listGroupMeals(groupId).find(m => m.id === mealId)!;
+}
+
+export function deleteGroupMeal(groupId: string, mealId: string, staffUserId?: string): { deleted: boolean; mealId: string } {
+  ensureFoodCollections();
+  const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
+  if (!gb) throw new Error("Group booking not found.");
+  if (gb.status === "checked_out") throw new Error("Cannot delete food orders after group check-out.");
+
+  const meal = (db.data.groupMeals || []).find((m: any) => m.id === mealId && m.group_booking_id === groupId);
+  if (!meal) throw new Error("Group meal not found.");
+
+  // Cancel any linked KOT
+  if (meal.kitchen_ticket_id) {
+    const kot = db.data.kots.find((k: any) => k.id === meal.kitchen_ticket_id);
+    if (kot) kot.status = "cancelled";
+  }
+
+  // Release reserved stock
+  for (const res of db.data.stockReservations || []) {
+    if ((res as any).source_type === "group_meal" && (res as any).source_id === mealId) {
+      res.status = "released";
+    }
+  }
+
+  // Remove from group folio / final invoice if posted
+  if (gb.extras_json) {
+    gb.extras_json = gb.extras_json.filter((e: any) => e.sourceMealId !== mealId);
+  }
+
+  db.data.groupMealItems = (db.data.groupMealItems || []).filter((i: any) => i.group_meal_id !== mealId);
+  db.data.groupMeals = (db.data.groupMeals || []).filter((m: any) => m.id !== mealId);
+  db.save();
+
+  logAudit({ userId: staffUserId, action: "group_meal:deleted", entityType: "group_meal", entityId: mealId, reason: "Deleted group food order" });
+  return { deleted: true, mealId };
 }
 
 export function cancelGroupMeal(groupId: string, mealId: string, reason: string, staffUserId?: string): GroupMealDTO {

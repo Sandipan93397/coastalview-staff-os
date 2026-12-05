@@ -59,6 +59,7 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [selectedMenuItemId, setSelectedMenuItemId] = useState("");
   const [selectedMenuItemQty, setSelectedMenuItemQty] = useState(11);
   const [mealCartItems, setMealCartItems] = useState<Array<{ menuItemId: string; menuItemName: string; unitPricePaise: number; quantity: number }>>([]);
+  const [editingMealId, setEditingMealId] = useState<string | null>(null);
   const [dietVeg, setDietVeg] = useState(4);
   const [dietNonVeg, setDietNonVeg] = useState(7);
   const [dietJain, setDietJain] = useState(0);
@@ -134,13 +135,13 @@ export const GroupBookingDetailPage: React.FC = () => {
     loadDetail();
   }, [id]);
 
-  const runAction = async (url: string, body: any, successText: string, method: "POST" | "PATCH" = "POST") => {
+  const runAction = async (url: string, body: any, successText: string, method: "POST" | "PATCH" | "DELETE" = "POST") => {
     setErr(null);
     setMsg(null);
     const res = await fetch(url, {
       method,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      body: method === "DELETE" ? undefined : JSON.stringify(body)
     });
     const data = await res.json();
     if (!res.ok) {
@@ -352,77 +353,130 @@ export const GroupBookingDetailPage: React.FC = () => {
               <input type="number" placeholder="Jain Count" value={dietJain} onChange={e => setDietJain(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
               <input placeholder="Allergy Note (shown large on KOT)" value={allergyNote} onChange={e => setAllergyNote(e.target.value)} className="p-1.5 border rounded bg-white" />
               <div className="sm:col-span-4 flex flex-wrap gap-2">
-                <button
-                  onClick={async () => {
-                    const itemsPayload =
-                      mealMode === "a_la_carte"
-                        ? mealCartItems.length > 0
-                          ? mealCartItems.map(c => ({ menuItemId: c.menuItemId, quantity: c.quantity }))
-                          : selectedMenuItemId
-                          ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }]
-                          : []
-                        : [];
-                    const ok = await runAction(
-                      `/api/v1/group-bookings/${group.id}/meals`,
-                      {
-                        mealDate,
-                        mealTime,
-                        place: mealPlace,
-                        adultsCount: mealAdults,
-                        childrenCount: mealChildren,
-                        selectionMode: mealMode,
-                        setMenuId: mealMode === "set_menu" ? selectedSetMenuId : undefined,
-                        items: itemsPayload,
-                        dietVeg,
-                        dietNonVeg,
-                        dietJain,
-                        allergyNote,
-                        shortageAction: "will_purchase"
-                      },
-                      "Group meal scheduled (posts to final invoice when served)."
-                    );
-                    if (ok) setMealCartItems([]);
-                  }}
-                  className="flex-1 py-2 px-3 bg-[#14307a] text-white font-bold rounded-lg"
-                >
-                  + Schedule Group Meal
-                </button>
-                <button
-                  onClick={async () => {
-                    const itemsPayload =
-                      mealMode === "a_la_carte"
-                        ? mealCartItems.length > 0
-                          ? mealCartItems.map(c => ({ menuItemId: c.menuItemId, quantity: c.quantity }))
-                          : selectedMenuItemId
-                          ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }]
-                          : []
-                        : [];
-                    const ok = await runAction(
-                      `/api/v1/group-bookings/${group.id}/meals`,
-                      {
-                        mealDate,
-                        mealTime,
-                        place: mealPlace,
-                        adultsCount: mealAdults,
-                        childrenCount: mealChildren,
-                        selectionMode: mealMode,
-                        setMenuId: mealMode === "set_menu" ? selectedSetMenuId : undefined,
-                        items: itemsPayload,
-                        dietVeg,
-                        dietNonVeg,
-                        dietJain,
-                        allergyNote,
-                        shortageAction: "will_purchase",
-                        serveImmediately: true
-                      },
-                      "Menu order added & posted to final invoice!"
-                    );
-                    if (ok) setMealCartItems([]);
-                  }}
-                  className="flex-1 py-2 px-3 bg-emerald-700 text-white font-bold rounded-lg"
-                >
-                  + Add Menu Order & Post to Final Invoice
-                </button>
+                {editingMealId ? (
+                  <>
+                    <button
+                      onClick={async () => {
+                        const itemsPayload =
+                          mealMode === "a_la_carte"
+                            ? mealCartItems.length > 0
+                              ? mealCartItems.map(c => ({ menuItemId: c.menuItemId, quantity: c.quantity }))
+                              : selectedMenuItemId
+                              ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }]
+                              : []
+                            : undefined;
+                        const ok = await runAction(
+                          `/api/v1/group-bookings/${group.id}/meals/${editingMealId}`,
+                          {
+                            mealDate,
+                            mealTime,
+                            place: mealPlace,
+                            adultsCount: mealAdults,
+                            childrenCount: mealChildren,
+                            items: itemsPayload,
+                            dietVeg,
+                            dietNonVeg,
+                            dietJain,
+                            allergyNote
+                          },
+                          "Group food order updated (folio & KOT synced).",
+                          "PATCH"
+                        );
+                        if (ok) {
+                          setEditingMealId(null);
+                          setMealCartItems([]);
+                        }
+                      }}
+                      className="flex-1 py-2 px-3 bg-amber-600 text-white font-bold rounded-lg"
+                    >
+                      Save Food Order Changes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingMealId(null);
+                        setMealCartItems([]);
+                      }}
+                      className="py-2 px-3 border rounded-lg font-bold bg-white"
+                    >
+                      Cancel Edit
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={async () => {
+                        const itemsPayload =
+                          mealMode === "a_la_carte"
+                            ? mealCartItems.length > 0
+                              ? mealCartItems.map(c => ({ menuItemId: c.menuItemId, quantity: c.quantity }))
+                              : selectedMenuItemId
+                              ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }]
+                              : []
+                            : [];
+                        const ok = await runAction(
+                          `/api/v1/group-bookings/${group.id}/meals`,
+                          {
+                            mealDate,
+                            mealTime,
+                            place: mealPlace,
+                            adultsCount: mealAdults,
+                            childrenCount: mealChildren,
+                            selectionMode: mealMode,
+                            setMenuId: mealMode === "set_menu" ? selectedSetMenuId : undefined,
+                            items: itemsPayload,
+                            dietVeg,
+                            dietNonVeg,
+                            dietJain,
+                            allergyNote,
+                            shortageAction: "will_purchase"
+                          },
+                          "Group meal scheduled (posts to final invoice when served)."
+                        );
+                        if (ok) setMealCartItems([]);
+                      }}
+                      className="flex-1 py-2 px-3 bg-[#14307a] text-white font-bold rounded-lg"
+                    >
+                      + Schedule Group Meal
+                    </button>
+                    <button
+                      onClick={async () => {
+                        const itemsPayload =
+                          mealMode === "a_la_carte"
+                            ? mealCartItems.length > 0
+                              ? mealCartItems.map(c => ({ menuItemId: c.menuItemId, quantity: c.quantity }))
+                              : selectedMenuItemId
+                              ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }]
+                              : []
+                            : [];
+                        const ok = await runAction(
+                          `/api/v1/group-bookings/${group.id}/meals`,
+                          {
+                            mealDate,
+                            mealTime,
+                            place: mealPlace,
+                            adultsCount: mealAdults,
+                            childrenCount: mealChildren,
+                            selectionMode: mealMode,
+                            setMenuId: mealMode === "set_menu" ? selectedSetMenuId : undefined,
+                            items: itemsPayload,
+                            dietVeg,
+                            dietNonVeg,
+                            dietJain,
+                            allergyNote,
+                            shortageAction: "will_purchase",
+                            serveImmediately: true
+                          },
+                          "Menu order added & posted to final invoice!"
+                        );
+                        if (ok) setMealCartItems([]);
+                      }}
+                      className="flex-1 py-2 px-3 bg-emerald-700 text-white font-bold rounded-lg"
+                    >
+                      + Add Menu Order & Post to Final Invoice
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -443,7 +497,7 @@ export const GroupBookingDetailPage: React.FC = () => {
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-bold uppercase text-[10px]">{m.status}</span>
                     {m.status !== "served" && m.status !== "cancelled" && (
                       <button
@@ -452,6 +506,46 @@ export const GroupBookingDetailPage: React.FC = () => {
                       >
                         Mark Served
                       </button>
+                    )}
+                    {group.status !== "checked_out" && m.status !== "cancelled" && (
+                      <>
+                        <button
+                          onClick={() => {
+                            setEditingMealId(m.id);
+                            setMealDate(m.meal_date);
+                            setMealTime(m.meal_time);
+                            setMealPlace(m.place);
+                            setMealAdults(m.adults_count);
+                            setMealChildren(m.children_count || 0);
+                            setDietVeg(m.diet_veg || 0);
+                            setDietNonVeg(m.diet_non_veg || 0);
+                            setDietJain(m.diet_jain || 0);
+                            setAllergyNote(m.allergy_note || "");
+                            setMealMode(m.selection_mode === "set_menu" ? "set_menu" : "a_la_carte");
+                            setMealCartItems(
+                              (m.items || []).map((it: any) => ({
+                                menuItemId: it.menu_item_id,
+                                menuItemName: it.menu_item_name,
+                                unitPricePaise: it.override_price_paise ?? it.unit_price_paise ?? 0,
+                                quantity: it.quantity
+                              }))
+                            );
+                          }}
+                          className="px-2.5 py-1 border border-[#14307a] text-[#14307a] rounded font-bold hover:bg-[#14307a]/5"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (window.confirm("Delete this group food order? This will also remove it from the final invoice if posted.")) {
+                              runAction(`/api/v1/group-bookings/${group.id}/meals/${m.id}`, {}, "Group food order deleted.", "DELETE");
+                            }
+                          }}
+                          className="px-2.5 py-1 border border-red-300 text-red-700 rounded font-bold hover:bg-red-50"
+                        >
+                          Delete
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
