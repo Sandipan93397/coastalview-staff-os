@@ -41,7 +41,14 @@ import { floorsRouter } from "./modules/floors/floors.router.js";
 import { routingRouter } from "./modules/routing/routing.router.js";
 import { expensesRouter } from "./modules/expenses/expenses.router.js";
 import { inventoryRouter } from "./modules/inventory/inventory.router.js";
-import { groupBookingsRouter, companiesRouter, publicRoomingListRouter } from "./modules/group-bookings/group-bookings.router.js";
+import {
+  groupBookingsRouter,
+  companiesRouter,
+  publicRoomingListRouter,
+  kitchenGroupMealsRouter,
+  publicVerifyInvoiceRouter,
+  publicMemberUploadRouter
+} from "./modules/group-bookings/group-bookings.router.js";
 import { db } from "./db/client.js";
 import { checkPostgresHealth } from "./db/pg-health.js";
 import { requireAuth } from "./middleware/auth.js";
@@ -366,6 +373,9 @@ app.use("/api/v1/routing", routingRouter);
 app.use("/api/v1/group-bookings", groupBookingsRouter);
 app.use("/api/v1/companies", companiesRouter);
 app.use("/api/v1/public/rooming-list", publicRoomingListRouter);
+app.use("/api/v1/public/verify-invoice", publicVerifyInvoiceRouter);
+app.use("/api/v1/public/member-upload", publicMemberUploadRouter);
+app.use("/api/v1/kitchen/group-meals", kitchenGroupMealsRouter);
 
 // Single-server static frontend serving (used on Hostinger Node.js & Windows Cloudflare Tunnel).
 // Disable explicitly with SERVE_WEB_DIST=false if Nginx serves static assets separately.

@@ -2018,6 +2018,7 @@ export interface TeamBoardResponseDTO {
 }
 
 export * from "./group-bookings.js";
+export * from "./group-bookings-v2.js";
 
 
 

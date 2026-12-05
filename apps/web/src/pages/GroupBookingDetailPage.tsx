@@ -1,7 +1,19 @@
 import React, { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { ArrowLeft, CheckCircle2, FileText, KeyRound, Printer, Users, CreditCard, ShieldAlert } from "lucide-react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  CreditCard,
+  FileText,
+  KeyRound,
+  Printer,
+  ShieldAlert,
+  Sparkles,
+  Upload,
+  Users,
+  Utensils
+} from "lucide-react";
 
 function fmtRs(paise: number): string {
   return `₹${(Number(paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -13,30 +25,104 @@ export const GroupBookingDetailPage: React.FC = () => {
   const { user } = useAuth();
   const [detail, setDetail] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<"overview" | "rooms" | "guests" | "folio" | "payments" | "documents" | "history">("overview");
+  const [tab, setTab] = useState<
+    "overview" | "rooms" | "food" | "services" | "members" | "folio" | "payments" | "documents" | "history"
+  >("overview");
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  // V2 Data States
+  const [meals, setMeals] = useState<any[]>([]);
+  const [setMenus, setSetMenus] = useState<any[]>([]);
+  const [menuItems, setMenuItems] = useState<any[]>([]);
+  const [services, setServices] = useState<any[]>([]);
+  const [serviceCatalogue, setServiceCatalogue] = useState<any[]>([]);
+  const [itinerary, setItinerary] = useState<any[]>([]);
+  const [membersData, setMembersData] = useState<{ members: any[]; progress: any }>({
+    members: [],
+    progress: { total: 0, checkedIn: 0, verified: 0, arrived: 0 }
+  });
 
   // Quick action states
   const [payAmountRs, setPayAmountRs] = useState(0);
   const [payMode, setPayMode] = useState("UPI");
-  const [roomingUrl, setRoomingUrl] = useState<string | null>(null);
-  const [newGuestName, setNewGuestName] = useState("");
-  const [newGuestRoomId, setNewGuestRoomId] = useState("");
-  const [newGuestIdNumber, setNewGuestIdNumber] = useState("");
   const [isCreditSale, setIsCreditSale] = useState(false);
+
+  // Food Form State
+  const [mealDate, setMealDate] = useState(new Date().toISOString().slice(0, 10));
+  const [mealTime, setMealTime] = useState("13:00");
+  const [mealPlace, setMealPlace] = useState<"restaurant" | "terrace" | "in_room" | "packed">("restaurant");
+  const [mealAdults, setMealAdults] = useState(10);
+  const [mealChildren, setMealChildren] = useState(1);
+  const [mealMode, setMealMode] = useState<"set_menu" | "a_la_carte">("a_la_carte");
+  const [selectedSetMenuId, setSelectedSetMenuId] = useState("");
+  const [selectedMenuItemId, setSelectedMenuItemId] = useState("");
+  const [selectedMenuItemQty, setSelectedMenuItemQty] = useState(11);
+  const [dietVeg, setDietVeg] = useState(4);
+  const [dietNonVeg, setDietNonVeg] = useState(7);
+  const [dietJain, setDietJain] = useState(0);
+  const [allergyNote, setAllergyNote] = useState("");
+
+  // Service Form State
+  const [svcCatId, setSvcCatId] = useState("svc_bonfire");
+  const [svcQty, setSvcQty] = useState(1);
+  const [svcDate, setSvcDate] = useState(new Date().toISOString().slice(0, 10));
+  const [svcTime, setSvcTime] = useState("19:30");
+  const [svcNote, setSvcNote] = useState("");
+
+  // Member Form State
+  const [memberSearch, setMemberSearch] = useState("");
+  const [newMemberName, setNewMemberName] = useState("");
+  const [newMemberRoomId, setNewMemberRoomId] = useState("");
+  const [newMemberIdType, setNewMemberIdType] = useState("Passport");
+  const [newMemberIdNumber, setNewMemberIdNumber] = useState("");
+  const [scanQueueIdx, setScanQueueIdx] = useState<number | null>(null);
+  const [memberLinkUrl, setMemberLinkUrl] = useState<string | null>(null);
+
+  // Invoice Print Options
+  const [invoiceMode, setInvoiceMode] = useState<"compact" | "detailed">("detailed");
+  const [includeRoomingAnnexure, setIncludeRoomingAnnexure] = useState(false);
+  const [includeStatementAnnexure, setIncludeStatementAnnexure] = useState(false);
 
   const loadDetail = async () => {
     if (!id) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/v1/group-bookings/${id}`);
-      if (res.ok) {
-        const data = await res.json();
+      const [detRes, mealsRes, smRes, menuRes, svcRes, catRes, itinRes, mbrRes] = await Promise.all([
+        fetch(`/api/v1/group-bookings/${id}`),
+        fetch(`/api/v1/group-bookings/${id}/meals`),
+        fetch(`/api/v1/group-bookings/catalogue/set-menus`),
+        fetch(`/api/v1/orders/menu`),
+        fetch(`/api/v1/group-bookings/${id}/services`),
+        fetch(`/api/v1/group-bookings/catalogue/services`),
+        fetch(`/api/v1/group-bookings/${id}/itinerary`),
+        fetch(`/api/v1/group-bookings/${id}/members`)
+      ]);
+
+      if (detRes.ok) {
+        const data = await detRes.json();
         setDetail(data);
-        if (data.rooms?.[0]?.id && !newGuestRoomId) {
-          setNewGuestRoomId(data.rooms[0].id);
+        if (data.rooms?.[0]?.id && !newMemberRoomId) setNewMemberRoomId(data.rooms[0].id);
+        if (data.group?.check_in_at) {
+          const d = data.group.check_in_at.slice(0, 10);
+          setMealDate(d);
+          setSvcDate(d);
         }
+      }
+      if (mealsRes.ok) setMeals((await mealsRes.json()).meals || []);
+      if (smRes.ok) setSetMenus((await smRes.json()).setMenus || []);
+      if (menuRes.ok) {
+        const md = await menuRes.json();
+        const items = md.items || md.menuItems || [];
+        setMenuItems(items);
+        if (items[0]?.id && !selectedMenuItemId) setSelectedMenuItemId(items[0].id);
+      }
+      if (svcRes.ok) setServices((await svcRes.json()).services || []);
+      if (catRes.ok) setServiceCatalogue((await catRes.json()).services || []);
+      if (itinRes.ok) setItinerary((await itinRes.json()).itinerary || []);
+      if (mbrRes.ok) {
+        const mData = await mbrRes.json();
+        setMembersData({ members: mData.members || [], progress: mData.progress || { total: 0, checkedIn: 0, verified: 0 } });
       }
     } finally {
       setLoading(false);
@@ -47,27 +133,35 @@ export const GroupBookingDetailPage: React.FC = () => {
     loadDetail();
   }, [id]);
 
-  const runAction = async (url: string, body: any, successText: string) => {
+  const runAction = async (url: string, body: any, successText: string, method: "POST" | "PATCH" = "POST") => {
     setErr(null);
     setMsg(null);
     const res = await fetch(url, {
-      method: "POST",
+      method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
     });
     const data = await res.json();
     if (!res.ok) {
       setErr(data.error || "Action failed");
-      return;
+      return null;
     }
     setMsg(successText);
     await loadDetail();
+    return data;
   };
 
   if (loading) return <div className="p-8 text-center text-xs">Loading group booking...</div>;
   if (!detail) return <div className="p-8 text-center text-xs text-red-600">Group booking not found.</div>;
 
-  const { group, leadGuest, company, rooms, guests, paymentSchedule, folioRule, statusHistory, invoices, pricing } = detail;
+  const { group, leadGuest, company, rooms, paymentSchedule, folioRule, statusHistory, invoices, pricing } = detail;
+
+  const filteredMembers = membersData.members.filter(
+    m =>
+      !memberSearch.trim() ||
+      m.full_name.toLowerCase().includes(memberSearch.toLowerCase()) ||
+      String(m.room_number || "").includes(memberSearch)
+  );
 
   return (
     <div className="max-w-7xl mx-auto space-y-4">
@@ -76,7 +170,7 @@ export const GroupBookingDetailPage: React.FC = () => {
           <button onClick={() => navigate("/group-bookings")} className="text-xs text-[#14307a] font-semibold flex items-center gap-1 mb-1">
             <ArrowLeft size={14} /> Back to Group Bookings
           </button>
-          <h1 className="text-xl font-bold text-[#14307a] flex items-center gap-2">
+          <h1 className="text-xl font-bold text-[#14307a] flex items-center gap-2 flex-wrap">
             <span>{group.group_code}</span>
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 uppercase">{String(group.status).replace(/_/g, " ")}</span>
           </h1>
@@ -86,44 +180,21 @@ export const GroupBookingDetailPage: React.FC = () => {
         </div>
         <div className="flex flex-wrap gap-2">
           {["quotation", "tentative"].includes(group.status) && (
-            <button
-              onClick={() => runAction(`/api/v1/group-bookings/${group.id}/confirm`, {}, "Group booking confirmed.")}
-              className="px-3 py-2 text-xs font-bold rounded-lg bg-emerald-700 text-white"
-            >
+            <button onClick={() => runAction(`/api/v1/group-bookings/${group.id}/confirm`, {}, "Group booking confirmed.")} className="px-3 py-2 text-xs font-bold rounded-lg bg-emerald-700 text-white">
               Confirm Group
             </button>
           )}
           {["confirmed", "partly_checked_in", "tentative"].includes(group.status) && (
-            <button
-              onClick={() => runAction(`/api/v1/group-bookings/${group.id}/check-in`, { skipIdReason: "Pending verification at desk" }, "Group checked in.")}
-              className="px-3 py-2 text-xs font-bold rounded-lg bg-[#14307a] text-white"
-            >
+            <button onClick={() => runAction(`/api/v1/group-bookings/${group.id}/check-in`, { skipIdReason: "Pending verification at desk" }, "Group checked in.")} className="px-3 py-2 text-xs font-bold rounded-lg bg-[#14307a] text-white">
               Check-In Group
             </button>
           )}
           {["partly_checked_in", "checked_in"].includes(group.status) && (
             <button
-              onClick={() =>
-                runAction(
-                  `/api/v1/group-bookings/${group.id}/check-out`,
-                  { paymentMode: payMode, isCreditSale },
-                  "Group checked out & GST Invoice issued."
-                )
-              }
+              onClick={() => runAction(`/api/v1/group-bookings/${group.id}/check-out`, { paymentMode: payMode, isCreditSale }, "Group checked out & GST Invoice issued.")}
               className="px-3 py-2 text-xs font-bold rounded-lg bg-amber-600 text-white"
             >
               Check-Out & Issue Invoice
-            </button>
-          )}
-          {!["checked_in", "checked_out", "cancelled"].includes(group.status) && (
-            <button
-              onClick={() => {
-                const reason = window.prompt("Cancellation reason:");
-                if (reason) runAction(`/api/v1/group-bookings/${group.id}/cancel`, { reason }, "Group cancelled.");
-              }}
-              className="px-3 py-2 text-xs font-bold rounded-lg border border-red-300 text-red-700"
-            >
-              Cancel
             </button>
           )}
         </div>
@@ -138,15 +209,18 @@ export const GroupBookingDetailPage: React.FC = () => {
           [
             ["overview", "Overview"],
             ["rooms", `Rooms (${rooms.length})`],
-            ["guests", `Guests (${guests.length})`],
+            ["food", `Food & Dining (${meals.length})`],
+            ["services", `Services (${services.length})`],
+            ["members", `Members & Check-in (${membersData.members.length})`],
             ["folio", "Charges & Folio"],
-            ["payments", "Payments & Schedule"],
+            ["payments", "Payments"],
             ["documents", "Documents"],
             ["history", "History"]
           ] as const
         ).map(([key, label]) => (
           <button
             key={key}
+            data-testid={`tab-${key}`}
             onClick={() => setTab(key)}
             className={`px-3 py-2 rounded-lg text-xs font-bold whitespace-nowrap ${
               tab === key ? "bg-[#14307a] text-white" : "bg-white border border-[#e1d8c6] text-[#14307a]"
@@ -192,7 +266,6 @@ export const GroupBookingDetailPage: React.FC = () => {
               <div key={r.id} className="p-3 border rounded-lg flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-bold text-sm">Room {r.room_number}</span> · {r.room_type_name}
-                  {r.is_driver_room && <span className="ml-2 px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded text-[10px] font-bold">DRIVER ROOM</span>}
                   <div className="text-[#6b7468]">{(r.check_in_at || "").slice(0, 10)} → {(r.check_out_at || "").slice(0, 10)} · {fmtRs(r.applied_rate_paise)}/night</div>
                 </div>
                 <span className="px-2 py-0.5 rounded bg-slate-100 font-bold uppercase text-[10px]">{r.status}</span>
@@ -201,60 +274,310 @@ export const GroupBookingDetailPage: React.FC = () => {
           </div>
         )}
 
-        {tab === "guests" && (
+        {tab === "food" && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5"><Users size={15} /> Rooming List</h3>
+            <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5">
+              <Utensils size={15} /> Schedule Group Meal Pre-Order (No Kitchen Alarm Until Prep Time)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-3 bg-[#f3ece0]/40 rounded-lg border">
+              <input type="date" value={mealDate} onChange={e => setMealDate(e.target.value)} className="p-1.5 border rounded bg-white" />
+              <input type="time" value={mealTime} onChange={e => setMealTime(e.target.value)} className="p-1.5 border rounded bg-white" />
+              <select value={mealPlace} onChange={e => setMealPlace(e.target.value as any)} className="p-1.5 border rounded bg-white">
+                <option value="restaurant">Restaurant</option>
+                <option value="terrace">Terrace</option>
+                <option value="in_room">In-Room Delivery</option>
+                <option value="packed">Packed</option>
+              </select>
+              <select value={mealMode} onChange={e => setMealMode(e.target.value as any)} className="p-1.5 border rounded bg-white">
+                <option value="a_la_carte">A La Carte</option>
+                <option value="set_menu">Set Menu Package</option>
+              </select>
+              <input type="number" placeholder="Adults" value={mealAdults} onChange={e => setMealAdults(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
+              <input type="number" placeholder="Children" value={mealChildren} onChange={e => setMealChildren(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
+              {mealMode === "set_menu" ? (
+                <select value={selectedSetMenuId} onChange={e => setSelectedSetMenuId(e.target.value)} className="sm:col-span-2 p-1.5 border rounded bg-white">
+                  <option value="">Select Set Menu...</option>
+                  {setMenus.map(sm => (
+                    <option key={sm.id} value={sm.id}>{sm.name} ({fmtRs(sm.price_per_adult_paise)}/adult)</option>
+                  ))}
+                </select>
+              ) : (
+                <>
+                  <select value={selectedMenuItemId} onChange={e => setSelectedMenuItemId(e.target.value)} className="p-1.5 border rounded bg-white">
+                    {menuItems.map(mi => (
+                      <option key={mi.id} value={mi.id}>{mi.name} ({fmtRs(mi.price_paise)})</option>
+                    ))}
+                  </select>
+                  <input type="number" min={1} value={selectedMenuItemQty} onChange={e => setSelectedMenuItemQty(Number(e.target.value))} className="p-1.5 border rounded bg-white" placeholder="Qty" />
+                </>
+              )}
+              <input type="number" placeholder="Veg Count" value={dietVeg} onChange={e => setDietVeg(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
+              <input type="number" placeholder="Non-Veg Count" value={dietNonVeg} onChange={e => setDietNonVeg(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
+              <input type="number" placeholder="Jain Count" value={dietJain} onChange={e => setDietJain(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
+              <input placeholder="Allergy Note (shown large on KOT)" value={allergyNote} onChange={e => setAllergyNote(e.target.value)} className="p-1.5 border rounded bg-white" />
               <button
-                onClick={async () => {
-                  const res = await fetch(`/api/v1/group-bookings/${group.id}/rooming-link`, { method: "POST" });
-                  const data = await res.json();
-                  if (res.ok) setRoomingUrl(`${window.location.origin}${data.urlPath}`);
-                }}
-                className="px-3 py-1.5 bg-[#14307a] text-white rounded font-bold flex items-center gap-1"
+                onClick={() =>
+                  runAction(
+                    `/api/v1/group-bookings/${group.id}/meals`,
+                    {
+                      mealDate,
+                      mealTime,
+                      place: mealPlace,
+                      adultsCount: mealAdults,
+                      childrenCount: mealChildren,
+                      selectionMode: mealMode,
+                      setMenuId: mealMode === "set_menu" ? selectedSetMenuId : undefined,
+                      items: mealMode === "a_la_carte" && selectedMenuItemId ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }] : [],
+                      dietVeg,
+                      dietNonVeg,
+                      dietJain,
+                      allergyNote,
+                      shortageAction: "will_purchase"
+                    },
+                    "Group meal scheduled (no kitchen alarm until prep time)."
+                  )
+                }
+                className="sm:col-span-4 py-2 bg-[#14307a] text-white font-bold rounded-lg"
               >
-                <KeyRound size={13} /> Generate Pre-Arrival Link
+                + Schedule Group Meal
               </button>
             </div>
-            {roomingUrl && (
-              <div className="p-2.5 bg-blue-50 border border-blue-200 rounded font-mono text-[11px] break-all">
-                Share with Lead Guest (expires at check-out): <a href={roomingUrl} target="_blank" rel="noreferrer" className="underline text-[#14307a]">{roomingUrl}</a>
+
+            <div className="space-y-2">
+              {meals.map(m => (
+                <div key={m.id} className="p-3 border rounded-lg flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold">
+                      {m.meal_date} @ {m.meal_time} · {m.place.toUpperCase()} ({m.adults_count + m.children_count} Pax)
+                    </div>
+                    <div className="text-[11px] text-[#6b7468]">
+                      Diet: Veg {m.diet_veg}, Non-Veg {m.diet_non_veg}, Jain {m.diet_jain} {m.allergy_note ? `| Allergy: ${m.allergy_note}` : ""} · Total {fmtRs(m.total_paise)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-bold uppercase text-[10px]">{m.status}</span>
+                    {m.status !== "served" && m.status !== "cancelled" && (
+                      <button
+                        onClick={() => runAction(`/api/v1/group-bookings/${group.id}/meals/${m.id}/serve`, {}, "Meal marked SERVED & posted to folio.")}
+                        className="px-2.5 py-1 bg-emerald-700 text-white rounded font-bold"
+                      >
+                        Mark Served
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === "services" && (
+          <div className="space-y-4">
+            <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5"><Sparkles size={15} /> Services & Extras</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 p-3 bg-[#f3ece0]/40 rounded-lg border">
+              <select value={svcCatId} onChange={e => setSvcCatId(e.target.value)} className="sm:col-span-2 p-1.5 border rounded bg-white">
+                {serviceCatalogue.map(c => (
+                  <option key={c.id} value={c.id}>{c.name} ({fmtRs(c.default_price_paise)})</option>
+                ))}
+              </select>
+              <input type="number" min={1} value={svcQty} onChange={e => setSvcQty(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
+              <input type="date" value={svcDate} onChange={e => setSvcDate(e.target.value)} className="p-1.5 border rounded bg-white" />
+              <input type="time" value={svcTime} onChange={e => setSvcTime(e.target.value)} className="p-1.5 border rounded bg-white" />
+              <input placeholder="Place / Note" value={svcNote} onChange={e => setSvcNote(e.target.value)} className="sm:col-span-3 p-1.5 border rounded bg-white" />
+              <button
+                onClick={() =>
+                  runAction(
+                    `/api/v1/group-bookings/${group.id}/services`,
+                    { catalogueId: svcCatId, quantity: svcQty, serviceDate: svcDate, serviceTime: svcTime, note: svcNote },
+                    "Service added & single task created."
+                  )
+                }
+                className="sm:col-span-2 py-1.5 bg-[#14307a] text-white font-bold rounded"
+              >
+                + Add Service
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {services.map(s => (
+                <div key={s.id} className="p-3 border rounded-lg flex flex-wrap justify-between items-center gap-2">
+                  <div>
+                    <div className="font-bold">{s.name} (×{s.quantity}) — {fmtRs(s.total_paise)}</div>
+                    <div className="text-[11px] text-[#6b7468]">{s.service_date} {s.service_time} · SAC {s.sac_code} ({s.tax_rate_percent}% GST)</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-slate-100 font-bold uppercase text-[10px]">{s.status}</span>
+                    {s.status !== "done" && s.status !== "cancelled" && (
+                      <button
+                        onClick={() => runAction(`/api/v1/group-bookings/${group.id}/services/${s.id}/status`, { status: "done" }, "Service marked Done & posted.", "PATCH")}
+                        className="px-2.5 py-1 bg-emerald-700 text-white rounded font-bold"
+                      >
+                        Mark Done
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="pt-3 border-t">
+              <h4 className="font-bold text-[#14307a] mb-2">Group Day-by-Day Itinerary</h4>
+              <div className="space-y-1">
+                {itinerary.map((it, idx) => (
+                  <div key={idx} className="flex justify-between p-2 bg-slate-50 rounded">
+                    <span><strong>{it.date} {it.time}</strong> — {it.title}</span>
+                    <span className="uppercase text-[10px] font-bold">{it.status}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === "members" && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5">
+                  <Users size={15} /> All-Member Check-In Board ({membersData.progress.checkedIn} of {membersData.progress.total} checked in, {membersData.progress.verified} verified)
+                </h3>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setScanQueueIdx(0)}
+                  className="px-3 py-1.5 bg-[#14307a] text-white rounded font-bold"
+                >
+                  Scan Next Member
+                </button>
+                <button
+                  onClick={() => runAction(`/api/v1/group-bookings/${group.id}/members/check-in`, { skipIdReason: "Desk batch check-in" }, "Checked in all arrived members.")}
+                  className="px-3 py-1.5 bg-emerald-700 text-white rounded font-bold"
+                >
+                  Check In All Arrived
+                </button>
+              </div>
+            </div>
+
+            {scanQueueIdx !== null && membersData.members[scanQueueIdx] && (
+              <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong>Scanning Member {scanQueueIdx + 1} of {membersData.members.length}:</strong> {membersData.members[scanQueueIdx].full_name} (Aadhaar disabled — use Passport/DL/Voter ID)
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={async () => {
+                      const mbr = membersData.members[scanQueueIdx];
+                      await runAction(`/api/v1/group-bookings/${group.id}/members/${mbr.id}/verify`, { decision: "verified" }, `Verified ${mbr.full_name}`);
+                      if (scanQueueIdx + 1 < membersData.members.length) setScanQueueIdx(scanQueueIdx + 1);
+                      else setScanQueueIdx(null);
+                    }}
+                    className="px-3 py-1 bg-emerald-700 text-white rounded font-bold"
+                  >
+                    Confirm & Next →
+                  </button>
+                  <button onClick={() => setScanQueueIdx(null)} className="px-2 py-1 border rounded bg-white">Close</button>
+                </div>
               </div>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 p-2.5 bg-[#f3ece0]/40 rounded-lg">
-              <input placeholder="Guest Full Name" value={newGuestName} onChange={e => setNewGuestName(e.target.value)} className="p-1.5 border rounded bg-white" />
-              <select value={newGuestRoomId} onChange={e => setNewGuestRoomId(e.target.value)} className="p-1.5 border rounded bg-white">
+
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 p-2.5 bg-[#f3ece0]/40 rounded-lg">
+              <input placeholder="Member Full Name *" value={newMemberName} onChange={e => setNewMemberName(e.target.value)} className="p-1.5 border rounded bg-white" />
+              <select value={newMemberRoomId} onChange={e => setNewMemberRoomId(e.target.value)} className="p-1.5 border rounded bg-white">
                 {rooms.map((r: any) => (
                   <option key={r.id} value={r.id}>Room {r.room_number}</option>
                 ))}
               </select>
-              <input placeholder="ID Number (masked)" value={newGuestIdNumber} onChange={e => setNewGuestIdNumber(e.target.value)} className="p-1.5 border rounded bg-white" />
+              <select value={newMemberIdType} onChange={e => setNewMemberIdType(e.target.value)} className="p-1.5 border rounded bg-white">
+                <option value="Passport">Passport</option>
+                <option value="Driving License">Driving License</option>
+                <option value="Voter ID">Voter ID</option>
+              </select>
+              <input placeholder="ID Number (Aadhaar disabled)" value={newMemberIdNumber} onChange={e => setNewMemberIdNumber(e.target.value)} className="p-1.5 border rounded bg-white" />
               <button
                 onClick={() => {
-                  if (!newGuestName.trim()) return;
-                  runAction(`/api/v1/group-bookings/${group.id}/guests`, {
-                    full_name: newGuestName,
-                    group_room_id: newGuestRoomId,
-                    id_type: "Aadhaar",
-                    idNumber: newGuestIdNumber || undefined
-                  }, "Guest added to rooming list.");
-                  setNewGuestName("");
-                  setNewGuestIdNumber("");
+                  if (!newMemberName.trim()) return;
+                  runAction(`/api/v1/group-bookings/${group.id}/members`, {
+                    full_name: newMemberName,
+                    group_room_id: newMemberRoomId,
+                    id_type: newMemberIdType,
+                    idNumber: newMemberIdNumber || undefined
+                  }, "Member added.");
+                  setNewMemberName("");
+                  setNewMemberIdNumber("");
                 }}
-                className="px-3 py-1.5 bg-emerald-700 text-white rounded font-bold"
+                className="px-3 py-1.5 bg-[#14307a] text-white rounded font-bold"
               >
-                + Add Guest
+                + Add Member
               </button>
             </div>
+
+            <input placeholder="Search member name or room..." value={memberSearch} onChange={e => setMemberSearch(e.target.value)} className="w-full p-2 border rounded-lg" />
+            {memberLinkUrl && (
+              <div className="p-2 bg-blue-50 border border-blue-200 rounded font-mono text-[11px] break-all">
+                Member Self-Service Link: {memberLinkUrl}
+              </div>
+            )}
+
             <div className="space-y-1.5">
-              {guests.map((g: any) => (
-                <div key={g.id} className="p-2 border rounded flex justify-between items-center">
+              {filteredMembers.map(m => (
+                <div key={m.id} className="p-2.5 border rounded-lg flex flex-wrap justify-between items-center gap-2">
                   <div>
-                    <span className="font-bold">{g.full_name}</span> ({g.guest_category}) · Room {g.room_number || "Unassigned"} · ID: {g.id_number_masked || "Pending"}
+                    <div className="font-bold">
+                      {m.full_name} · Room {m.room_number || "Unassigned"} · {m.id_type || "No ID"} {m.id_number_masked || ""}
+                    </div>
+                    <div className="text-[11px] text-[#6b7468]">
+                      Docs: {m.documents_count || 0} · Arrival: {m.arrival_status} · ID: {m.id_status}
+                      {m.duplicate_warning && <span className="ml-2 text-red-600 font-bold">{m.duplicate_warning}</span>}
+                    </div>
                   </div>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${g.id_verification_status === "verified" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
-                    {g.id_verification_status}
-                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <label className="px-2 py-1 border rounded bg-white cursor-pointer flex items-center gap-1 font-semibold">
+                      <Upload size={12} /> Upload
+                      <input
+                        type="file"
+                        className="hidden"
+                        accept=".jpg,.jpeg,.png,.pdf,.heic"
+                        onChange={async e => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const buf = await file.arrayBuffer();
+                          const b64 = btoa(String.fromCharCode(...new Uint8Array(buf)));
+                          await runAction(`/api/v1/group-bookings/${group.id}/members/${m.id}/documents`, {
+                            docType: "id_front",
+                            mimeType: file.type || "image/jpeg",
+                            originalFilename: file.name,
+                            contentBase64: b64
+                          }, `Uploaded document for ${m.full_name}`);
+                        }}
+                      />
+                    </label>
+                    <button
+                      onClick={async () => {
+                        const res = await fetch(`/api/v1/group-bookings/${group.id}/members/${m.id}/upload-link`, { method: "POST" });
+                        const d = await res.json();
+                        if (res.ok) setMemberLinkUrl(`${window.location.origin}${d.urlPath}`);
+                      }}
+                      className="px-2 py-1 border rounded font-semibold flex items-center gap-1"
+                    >
+                      <KeyRound size={12} /> Link
+                    </button>
+                    {m.id_status !== "verified" && (
+                      <button
+                        onClick={() => runAction(`/api/v1/group-bookings/${group.id}/members/${m.id}/verify`, { decision: "verified" }, `Verified ${m.full_name}`)}
+                        className="px-2 py-1 bg-emerald-700 text-white rounded font-bold"
+                      >
+                        Verify
+                      </button>
+                    )}
+                    {m.arrival_status !== "checked_in" && (
+                      <button
+                        onClick={() => runAction(`/api/v1/group-bookings/${group.id}/members/check-in`, { memberIds: [m.id], skipIdReason: "Desk verification" }, `Checked in ${m.full_name}`)}
+                        className="px-2 py-1 bg-[#14307a] text-white rounded font-bold"
+                      >
+                        Check In
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -265,17 +588,11 @@ export const GroupBookingDetailPage: React.FC = () => {
           <div className="space-y-3">
             <div className="flex flex-wrap gap-2 items-center">
               <span className="font-bold">Billing Mode:</span>
-              <button
-                onClick={() => runAction(`/api/v1/group-bookings/${group.id}/folio-rules`, { ruleMode: "master_all" }, "Updated to Master Folio.")}
-                className={`px-3 py-1.5 rounded border font-bold ${folioRule?.rule_mode === "master_all" ? "bg-[#14307a] text-white" : "bg-white"}`}
-              >
-                Master Folio (All Charges)
+              <button onClick={() => runAction(`/api/v1/group-bookings/${group.id}/folio-rules`, { ruleMode: "master_all" }, "Updated to Master Folio.")} className={`px-3 py-1.5 rounded border font-bold ${folioRule?.rule_mode === "master_all" ? "bg-[#14307a] text-white" : "bg-white"}`}>
+                Master Folio
               </button>
-              <button
-                onClick={() => runAction(`/api/v1/group-bookings/${group.id}/folio-rules`, { ruleMode: "split_rooms_master_extras_room" }, "Updated to Split Billing.")}
-                className={`px-3 py-1.5 rounded border font-bold ${folioRule?.rule_mode === "split_rooms_master_extras_room" ? "bg-[#14307a] text-white" : "bg-white"}`}
-              >
-                Split (Rooms to Master, Extras to Room)
+              <button onClick={() => runAction(`/api/v1/group-bookings/${group.id}/folio-rules`, { ruleMode: "split_rooms_master_extras_room" }, "Updated to Split Billing.")} className={`px-3 py-1.5 rounded border font-bold ${folioRule?.rule_mode === "split_rooms_master_extras_room" ? "bg-[#14307a] text-white" : "bg-white"}`}>
+                Split Billing
               </button>
             </div>
             <div className="space-y-1">
@@ -323,8 +640,25 @@ export const GroupBookingDetailPage: React.FC = () => {
         )}
 
         {tab === "documents" && (
-          <div className="space-y-3">
-            <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5"><FileText size={15} /> Printable Group Documents</h3>
+          <div className="space-y-4">
+            <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5"><FileText size={15} /> Printable Group Documents & Improved Invoice</h3>
+            <div className="flex flex-wrap gap-4 p-3 bg-[#f3ece0]/40 rounded-lg border">
+              <label className="flex items-center gap-1.5 font-semibold">
+                Mode:
+                <select value={invoiceMode} onChange={e => setInvoiceMode(e.target.value as any)} className="p-1 border rounded bg-white">
+                  <option value="detailed">Detailed</option>
+                  <option value="compact">Compact</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={includeRoomingAnnexure} onChange={e => setIncludeRoomingAnnexure(e.target.checked)} />
+                Include Rooming List Annexure (No IDs)
+              </label>
+              <label className="flex items-center gap-1.5 font-semibold">
+                <input type="checkbox" checked={includeStatementAnnexure} onChange={e => setIncludeStatementAnnexure(e.target.checked)} />
+                Include Day-by-Day Statement Annexure
+              </label>
+            </div>
             <div className="flex flex-wrap gap-2">
               <a href={`/api/v1/group-bookings/${group.id}/documents/quotation?format=a4`} target="_blank" rel="noreferrer" className="px-3 py-2 border rounded-lg font-bold hover:bg-[#f3ece0] flex items-center gap-1">
                 <Printer size={14} /> Proforma / Quotation
@@ -332,27 +666,39 @@ export const GroupBookingDetailPage: React.FC = () => {
               <a href={`/api/v1/group-bookings/${group.id}/documents/confirmation_voucher?format=a4`} target="_blank" rel="noreferrer" className="px-3 py-2 border rounded-lg font-bold hover:bg-[#f3ece0] flex items-center gap-1">
                 <CheckCircle2 size={14} /> Confirmation Voucher
               </a>
-              <a href={`/api/v1/group-bookings/${group.id}/documents/advance_receipt?format=a4`} target="_blank" rel="noreferrer" className="px-3 py-2 border rounded-lg font-bold hover:bg-[#f3ece0] flex items-center gap-1">
-                <Printer size={14} /> Advance Receipt (A4)
-              </a>
               <a href={`/api/v1/group-bookings/${group.id}/documents/grc_sheet?format=a4`} target="_blank" rel="noreferrer" className="px-3 py-2 border rounded-lg font-bold hover:bg-[#f3ece0] flex items-center gap-1">
                 <Printer size={14} /> Group GRC Sheet
               </a>
               {invoices.length > 0 && (
                 <>
-                  <a href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=a4`} target="_blank" rel="noreferrer" className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold flex items-center gap-1">
+                  <a
+                    href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=a4&mode=${invoiceMode}&roomingAnnexure=${includeRoomingAnnexure}&statementAnnexure=${includeStatementAnnexure}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold flex items-center gap-1"
+                  >
                     <Printer size={14} /> GST Invoice (A4)
                   </a>
-                  <a href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=a5`} target="_blank" rel="noreferrer" className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold">
+                  <a
+                    href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=a5&mode=${invoiceMode}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold"
+                  >
                     A5
                   </a>
-                  <a href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=80mm`} target="_blank" rel="noreferrer" className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold">
+                  <a
+                    href={`/api/v1/group-bookings/${group.id}/documents/gst_invoice?format=80mm&mode=${invoiceMode}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-2 bg-[#14307a] text-white rounded-lg font-bold"
+                  >
                     80mm
                   </a>
                 </>
               )}
               <a href={`/api/v1/group-bookings/${group.id}/documents/id_copy_sheet`} target="_blank" rel="noreferrer" className="px-3 py-2 border border-amber-400 text-amber-900 bg-amber-50 rounded-lg font-bold flex items-center gap-1">
-                <ShieldAlert size={14} /> Internal ID Copy Sheet (Masked)
+                <ShieldAlert size={14} /> Internal ID Copy Sheet (Never Emailed)
               </a>
             </div>
           </div>

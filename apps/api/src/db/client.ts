@@ -1158,6 +1158,17 @@ export interface DatabaseState {
   groupFolioRules?: any[];
   groupStatusHistory?: any[];
   groupDocuments?: any[];
+  setMenus?: any[];
+  setMenuItems?: any[];
+  serviceCatalogue?: any[];
+  groupMeals?: any[];
+  groupMealItems?: any[];
+  groupServices?: any[];
+  groupTasks?: any[];
+  groupMembers?: any[];
+  memberDocuments?: any[];
+  memberUploadLinks?: any[];
+  invoiceSections?: any[];
   stays: StayRecord[];
   stayOccupants: StayOccupantRecord[];
   complianceTasks: ComplianceTaskRecord[];
@@ -1371,6 +1382,17 @@ export class MemoryDbClient {
     groupFolioRules: [],
     groupStatusHistory: [],
     groupDocuments: [],
+    setMenus: [],
+    setMenuItems: [],
+    serviceCatalogue: [],
+    groupMeals: [],
+    groupMealItems: [],
+    groupServices: [],
+    groupTasks: [],
+    groupMembers: [],
+    memberDocuments: [],
+    memberUploadLinks: [],
+    invoiceSections: [],
     stays: [],
     stayOccupants: [],
     complianceTasks: [],
@@ -3683,6 +3705,17 @@ export class MemoryDbClient {
     groupFolioRules: [],
     groupStatusHistory: [],
     groupDocuments: [],
+    setMenus: [],
+    setMenuItems: [],
+    serviceCatalogue: [],
+    groupMeals: [],
+    groupMealItems: [],
+    groupServices: [],
+    groupTasks: [],
+    groupMembers: [],
+    memberDocuments: [],
+    memberUploadLinks: [],
+    invoiceSections: [],
       stays: [],
       stayOccupants: [],
       complianceTasks: [],
