@@ -6183,26 +6183,52 @@ export class MemoryDbClient {
     }
 
     const roomRows = rooms.map(room => {
-      const dayStatuses: Record<string, { status: "available" | "occupied" | "reserved" | "blocked"; guestName?: string; reservationId?: string; stayId?: string }> = {};
+      const dayStatuses: Record<string, {
+        status: "available" | "occupied" | "reserved" | "blocked";
+        kind?: "checkin" | "reservation" | "blocked";
+        guestName?: string;
+        guestMobile?: string;
+        bookingReference?: string;
+        checkInDate?: string;
+        checkOutDate?: string;
+        ratePerNightPaise?: number;
+        advancePaidPaise?: number;
+        reservationId?: string;
+        stayId?: string;
+        groupCode?: string;
+      }> = {};
 
       for (const d of dates) {
         if (room.status === "blocked" || room.status === "maintenance") {
-          dayStatuses[d] = { status: "blocked" };
+          dayStatuses[d] = { status: "blocked", kind: "blocked" };
           continue;
         }
 
-        // Check active stays
+        // Check active stays (Checked-In)
         const activeStay = stays.find(s => {
           if (s.room_id !== room.id || s.status !== "active") return false;
           return d >= s.check_in_date && d < s.check_out_date;
         });
 
         if (activeStay) {
-          const leadGuest = guests.find(g => g.id === activeStay.group_booking_id);
+          const gb = this.data.groupBookings.find(g => g.id === activeStay.group_booking_id) as any;
+          const occ = this.data.stayOccupants.find(o => o.stay_id === activeStay.id && o.role === "lead")
+            || this.data.stayOccupants.find(o => o.stay_id === activeStay.id);
+          const leadGuest =
+            (gb ? guests.find(g => g.id === gb.lead_guest_id) : undefined) ||
+            (occ ? guests.find(g => g.id === occ.guest_id) : undefined);
           dayStatuses[d] = {
             status: "occupied",
+            kind: "checkin",
             stayId: activeStay.id,
-            guestName: leadGuest?.full_name || "Occupied"
+            guestName: leadGuest?.full_name || "Checked-In Guest",
+            guestMobile: leadGuest?.mobile || "",
+            bookingReference: gb?.group_code || activeStay.id.slice(-8),
+            checkInDate: activeStay.check_in_date,
+            checkOutDate: activeStay.check_out_date,
+            ratePerNightPaise: Number((activeStay as any).rent_per_night_paise ?? activeStay.rate_paise ?? 0),
+            advancePaidPaise: Number(gb?.advance_paid_paise ?? (activeStay as any).advance_paid_paise ?? 0),
+            groupCode: gb?.group_code || undefined
           };
           continue;
         }
@@ -6220,8 +6246,16 @@ export class MemoryDbClient {
           const guest = resObj ? guests.find(g => g.id === resObj.guest_id) : undefined;
           dayStatuses[d] = {
             status: "reserved",
+            kind: "reservation",
             reservationId: activeResRoom.reservation_id,
-            guestName: guest?.full_name || "Reserved"
+            guestName: guest?.full_name || "Reserved",
+            guestMobile: guest?.mobile || "",
+            bookingReference: resObj?.booking_reference || resObj?.id.slice(-8),
+            checkInDate: activeResRoom.check_in_date,
+            checkOutDate: activeResRoom.check_out_date,
+            ratePerNightPaise: Number(activeResRoom.rate_per_night_paise || 0),
+            advancePaidPaise: Number((resObj as any)?.advancePaidPaise || 0),
+            groupCode: (resObj?.booking_reference || "").startsWith("GRP-") ? resObj?.booking_reference || undefined : undefined
           };
           continue;
         }
@@ -6923,9 +6957,21 @@ export class MemoryDbClient {
           barStatus = "pending";
         }
 
+        const stayMatch = this.data.stays.find(
+          s => s.room_id === room.id && s.status === "active" && s.check_in_date <= rr.check_out_date && s.check_out_date >= rr.check_in_date
+        );
+        const gb = ((res.booking_reference || "").startsWith("GRP-")
+          ? this.data.groupBookings.find(g => (g as any).group_code === res.booking_reference)
+          : stayMatch?.group_booking_id
+          ? this.data.groupBookings.find(g => g.id === stayMatch.group_booking_id)
+          : undefined) as any;
+
         bars.push({
           id: "bar_res_" + rr.id,
           reservationId: res.id,
+          stayId: stayMatch?.id || null,
+          groupBookingId: gb?.id || null,
+          groupCode: gb?.group_code || null,
           guestName: guest?.full_name || guest?.name || "Guest",
           guestMobile: guest?.mobile || "",
           source: (res.source as any) || "direct",
@@ -6937,8 +6983,10 @@ export class MemoryDbClient {
           isConflict: false,
           roomId: room.id,
           roomNumber: room.room_number,
-          totalPricePaise: rr.rate_paise
-        });
+          ratePerNightPaise: rr.rate_per_night_paise || rr.rate_paise || roomType?.base_rate_paise || 250000,
+          advancePaidPaise: Number((res as any).advancePaidPaise || gb?.advance_paid_paise || 0),
+          totalPricePaise: rr.rate_paise || rr.rate_per_night_paise || 0
+        } as any);
       }
 
       // 2. Room Blocks (Maintenance, Manager, Owner)
@@ -7035,6 +7083,49 @@ export class MemoryDbClient {
           roomId: room.id,
           roomNumber: room.room_number,
           totalPricePaise: hs.rate_paise || 0
+        } as any);
+      }
+
+      // 5. Overnight Active Check-In Stays (Walk-ins or stays not backed by reservation_rooms)
+      const overnightStays = (this.data.stays || []).filter(
+        s => s.room_id === room.id &&
+          s.stay_type !== "hourly" &&
+          s.status === "active" &&
+          s.check_out_date > startDate &&
+          s.check_in_date < endDate
+      );
+      for (const st of overnightStays) {
+        const alreadyCovered = bars.some(
+          b => b.stayId === st.id || (b.checkInDate === st.check_in_date && b.checkOutDate === st.check_out_date)
+        );
+        if (alreadyCovered) continue;
+        const gb = this.data.groupBookings.find(g => g.id === st.group_booking_id) as any;
+        const occ = this.data.stayOccupants.find(o => o.stay_id === st.id && o.role === "lead")
+          || this.data.stayOccupants.find(o => o.stay_id === st.id);
+        const lg = (gb ? this.findGuestById(gb.lead_guest_id) : undefined)
+          || (occ ? this.findGuestById(occ.guest_id) : undefined);
+        const nights = Math.max(1, Math.round((new Date(st.check_out_date).getTime() - new Date(st.check_in_date).getTime()) / 86400000));
+        const rateNight = Number((st as any).rent_per_night_paise ?? st.rate_paise ?? roomType?.base_rate_paise ?? 250000);
+        bars.push({
+          id: "bar_stay_" + st.id,
+          stayId: st.id,
+          stayType: "overnight",
+          groupBookingId: gb?.id || null,
+          groupCode: gb?.group_code || null,
+          guestName: lg?.full_name || "Checked-In Guest",
+          guestMobile: lg?.mobile || "",
+          source: gb ? "group" : "walk_in",
+          bookingReference: gb?.group_code || st.id.slice(-8),
+          checkInDate: st.check_in_date,
+          checkOutDate: st.check_out_date,
+          nights,
+          status: "checked_in",
+          isConflict: false,
+          roomId: room.id,
+          roomNumber: room.room_number,
+          ratePerNightPaise: rateNight,
+          advancePaidPaise: Number(gb?.advance_paid_paise || 0),
+          totalPricePaise: rateNight * nights
         } as any);
       }
 

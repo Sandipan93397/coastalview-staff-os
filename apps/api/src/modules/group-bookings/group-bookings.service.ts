@@ -1024,6 +1024,62 @@ export function confirmGroupBooking(groupId: string, staffUserId?: string, reaso
   return getGroupBookingDetail(groupId);
 }
 
+export function updateGroupBooking(
+  groupId: string,
+  payload: {
+    groupName?: string;
+    purpose?: GroupPurpose;
+    source?: GroupSource;
+    poNumber?: string;
+    creditTermsDays?: number;
+    notes?: string;
+    checkInAt?: string;
+    checkOutAt?: string;
+    leadGuest?: { fullName?: string; mobile?: string; email?: string; address?: string };
+    roomRates?: Array<{ roomLineId: string; appliedRatePaise: number }>;
+  },
+  staffUserId?: string
+) {
+  ensureGroupCollections();
+  const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
+  if (!gb) throw new Error("Group booking not found.");
+  if (gb.status === "checked_out" || gb.status === "cancelled") {
+    throw new Error(`Cannot edit group in '${gb.status}' status.`);
+  }
+
+  if (payload.groupName !== undefined) gb.group_name = payload.groupName;
+  if (payload.purpose !== undefined) gb.purpose = payload.purpose;
+  if (payload.source !== undefined) gb.source = payload.source;
+  if (payload.poNumber !== undefined) gb.po_number = payload.poNumber;
+  if (payload.creditTermsDays !== undefined) gb.credit_terms_days = Number(payload.creditTermsDays || 0);
+  if (payload.notes !== undefined) gb.notes = payload.notes;
+  if (payload.checkInAt !== undefined) gb.check_in_at = payload.checkInAt;
+  if (payload.checkOutAt !== undefined) gb.check_out_at = payload.checkOutAt;
+
+  if (payload.leadGuest && gb.lead_guest_id) {
+    const lg = db.findGuestById(gb.lead_guest_id);
+    if (lg) {
+      if (payload.leadGuest.fullName) lg.full_name = payload.leadGuest.fullName;
+      if (payload.leadGuest.mobile) lg.mobile = payload.leadGuest.mobile;
+      if (payload.leadGuest.email !== undefined) lg.email = payload.leadGuest.email || null;
+      if (payload.leadGuest.address !== undefined) (lg as any).address = payload.leadGuest.address || null;
+    }
+  }
+
+  for (const rUpdate of payload.roomRates || []) {
+    const rl = (db.data.groupRooms || []).find((r: any) => r.id === rUpdate.roomLineId && r.group_booking_id === groupId);
+    if (rl) {
+      rl.applied_rate_paise = Math.max(0, Math.round(rUpdate.appliedRatePaise));
+    }
+  }
+
+  gb.updated_at = new Date().toISOString();
+  appendStatusHistory(groupId, gb.status, gb.status, staffUserId, "Updated group booking information");
+  db.save();
+  logAudit({ userId: staffUserId, action: "group_booking:updated", entityType: "group_booking", entityId: groupId, reason: "Updated group booking details" });
+  return getGroupBookingDetail(groupId);
+}
+
 export function cancelGroupBooking(groupId: string, reason: string, staffUserId?: string) {
   ensureGroupCollections();
   if (!reason || !reason.trim()) throw new Error("Cancellation reason is required.");

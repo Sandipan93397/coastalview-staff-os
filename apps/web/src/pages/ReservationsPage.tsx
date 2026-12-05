@@ -53,9 +53,17 @@ interface CalendarRoomData {
   status: string;
   dayStatuses: Record<string, {
     status: "available" | "occupied" | "reserved" | "blocked";
+    kind?: "checkin" | "reservation" | "blocked";
     guestName?: string;
+    guestMobile?: string;
+    bookingReference?: string;
+    checkInDate?: string;
+    checkOutDate?: string;
+    ratePerNightPaise?: number;
+    advancePaidPaise?: number;
     reservationId?: string;
     stayId?: string;
+    groupCode?: string;
   }>;
 }
 
@@ -89,6 +97,8 @@ export const ReservationsPage: React.FC = () => {
   const [availableRoomsList, setAvailableRoomsList] = useState<any[]>([]);
   const [createBookingKind, setCreateBookingKind] = useState<"individual" | "group">("individual");
   const [selectedGroupRoomIds, setSelectedGroupRoomIds] = useState<string[]>([]);
+  const [groupRoomConfigs, setGroupRoomConfigs] = useState<Record<string, { ratePerNightPaise: number; isDriverRoom: boolean }>>({});
+  const [selectedCalCell, setSelectedCalCell] = useState<{ roomNumber: string; date: string; st: any } | null>(null);
   const [groupExtraForm, setGroupExtraForm] = useState({
     groupName: "",
     purpose: "family",
@@ -112,7 +122,22 @@ export const ReservationsPage: React.FC = () => {
     ratePerNightPaise: 0,
     specialRequests: ""
   });
-  const [editForm, setEditForm] = useState({ guestName: "", mobile: "", email: "", notes: "" });
+  const [editForm, setEditForm] = useState({
+    guestName: "",
+    mobile: "",
+    email: "",
+    roomId: "",
+    checkInDate: "",
+    checkOutDate: "",
+    ratePerNightPaise: 250000,
+    adultsCount: 2,
+    childrenCount: 0,
+    source: "reception",
+    advancePaidPaise: 0,
+    paymentMode: "Cash",
+    specialRequests: "",
+    notes: ""
+  });
   const [extendDate, setExtendDate] = useState("");
   const [targetRoomId, setTargetRoomId] = useState("");
   const [changeRoomReason, setChangeRoomReason] = useState("");
@@ -233,7 +258,15 @@ export const ReservationsPage: React.FC = () => {
             source: createForm.source === "reception" ? "walk_in" : createForm.source,
             checkInAt: `${createForm.checkInDate}T12:00:00+05:30`,
             checkOutAt: `${createForm.checkOutDate}T09:30:00+05:30`,
-            rooms: selectedGroupRoomIds.map(rid => ({ roomId: rid })),
+            rooms: selectedGroupRoomIds.map(rid => {
+              const cfg = groupRoomConfigs[rid];
+              const rm = availableRoomsList.find(x => x.id === rid);
+              return {
+                roomId: rid,
+                isDriverRoom: Boolean(cfg?.isDriverRoom),
+                appliedRatePaise: cfg?.ratePerNightPaise ?? rm?.baseRatePaise ?? 250000
+              };
+            }),
             advancePaidPaise: createForm.advancePaidPaise,
             paymentMode: createForm.paymentMode,
             notes: createForm.specialRequests || undefined
@@ -288,6 +321,7 @@ export const ReservationsPage: React.FC = () => {
         setActionSuccess("Reservation updated successfully!");
         setTimeout(() => setActionSuccess(null), 3000);
         fetchReservations();
+        fetchCalendar();
       } else {
         const data = await res.json();
         setActionError(data.error || "Failed to update reservation");
@@ -779,12 +813,25 @@ export const ReservationsPage: React.FC = () => {
                             size="sm"
                             variant="muted"
                             onClick={() => {
+                              const cIn = firstRoom?.checkInDate || new Date().toISOString().split("T")[0];
+                              const cOut = firstRoom?.checkOutDate || new Date(Date.now() + 86400000).toISOString().split("T")[0];
                               setEditForm({
                                 guestName: res.guestName,
                                 mobile: res.guestMobile,
                                 email: res.guestEmail || "",
+                                roomId: firstRoom?.roomId || "",
+                                checkInDate: cIn,
+                                checkOutDate: cOut,
+                                ratePerNightPaise: firstRoom?.ratePerNightPaise || 250000,
+                                adultsCount: (res as any).adultsCount || 2,
+                                childrenCount: (res as any).childrenCount || 0,
+                                source: res.source || "reception",
+                                advancePaidPaise: (res as any).advancePaidPaise || 0,
+                                paymentMode: (res as any).paymentMode || "Cash",
+                                specialRequests: (res as any).specialRequests || (res as any).special_requests || "",
                                 notes: (res as any).notes || ""
                               });
+                              fetchAvailableRooms(cIn, cOut);
                               setEditModalRes(res);
                             }}
                             className="text-xs flex items-center gap-1"
@@ -840,11 +887,27 @@ export const ReservationsPage: React.FC = () => {
               <thead>
                 <tr className="bg-gray-100">
                   <th className="p-2 border border-gray-200 text-left w-24 sticky left-0 bg-gray-100 z-10">Room</th>
-                  {calendarDates.slice(0, 14).map(d => (
-                    <th key={d} className="p-2 border border-gray-200 text-center text-[10px] font-mono">
-                      {d.slice(5)}
-                    </th>
-                  ))}
+                  {calendarDates.slice(0, 14).map(d => {
+                    const freeLeft = calendarRooms.filter(
+                      rm => (rm.dayStatuses?.[d]?.status || "available") === "available"
+                    ).length;
+                    return (
+                      <th key={d} className="p-2 border border-gray-200 text-center text-[10px] font-mono">
+                        <div>{d.slice(5)}</div>
+                        <div
+                          className={`mt-0.5 text-[9px] font-extrabold px-1 rounded-full inline-block ${
+                            freeLeft === 0
+                              ? "bg-rose-100 text-rose-800"
+                              : freeLeft <= 3
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-emerald-100 text-emerald-800"
+                          }`}
+                        >
+                          {freeLeft} left
+                        </div>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
@@ -858,17 +921,28 @@ export const ReservationsPage: React.FC = () => {
                       const st = rm.dayStatuses?.[d];
                       const status = st?.status || "available";
                       let bgClass = "bg-emerald-50 hover:bg-emerald-100 text-emerald-800";
-                      if (status === "reserved") bgClass = "bg-blue-100 text-blue-900 font-bold";
-                      else if (status === "occupied") bgClass = "bg-indigo-600 text-white font-bold";
-                      else if (status === "blocked") bgClass = "bg-gray-300 text-gray-700";
+                      if (status === "reserved") bgClass = "bg-blue-100 hover:bg-blue-200 text-blue-900 font-bold cursor-pointer";
+                      else if (status === "occupied") bgClass = "bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer";
+                      else if (status === "blocked") bgClass = "bg-gray-300 text-gray-700 cursor-pointer";
 
                       return (
                         <td
                           key={d}
-                          title={`${rm.roomNumber} on ${d}: ${status}${st?.guestName ? ` (${st.guestName})` : ""}`}
-                          className={`p-1.5 border border-gray-200 text-center text-[10px] transition-colors ${bgClass}`}
+                          onClick={() => status !== "available" && setSelectedCalCell({ roomNumber: rm.roomNumber, date: d, st })}
+                          title={`${rm.roomNumber} on ${d}: ${status}${st?.guestName ? ` (${st.guestName})` : ""}${st?.bookingReference ? ` · ${st.bookingReference}` : ""}`}
+                          className={`p-1 border border-gray-200 text-center text-[10px] transition-colors ${bgClass}`}
                         >
-                          {status === "reserved" ? "Res" : status === "occupied" ? "Occ" : "—"}
+                          {status === "reserved" ? (
+                            <div className="leading-tight truncate max-w-[70px] mx-auto">
+                              <div>Res</div>
+                              <div className="text-[8px] font-normal truncate">{st?.guestName}</div>
+                            </div>
+                          ) : status === "occupied" ? (
+                            <div className="leading-tight truncate max-w-[70px] mx-auto">
+                              <div>In</div>
+                              <div className="text-[8px] font-normal truncate">{st?.guestName}</div>
+                            </div>
+                          ) : "—"}
                         </td>
                       );
                     })}
@@ -1099,21 +1173,115 @@ export const ReservationsPage: React.FC = () => {
                       <button
                         type="button"
                         key={r.id}
-                        onClick={() =>
-                          setSelectedGroupRoomIds(prev =>
-                            checked ? prev.filter(x => x !== r.id) : [...prev, r.id]
-                          )
-                        }
+                        onClick={() => {
+                          if (checked) {
+                            setSelectedGroupRoomIds(prev => prev.filter(x => x !== r.id));
+                          } else {
+                            setSelectedGroupRoomIds(prev => [...prev, r.id]);
+                            setGroupRoomConfigs(prev => ({
+                              ...prev,
+                              [r.id]: prev[r.id] || { ratePerNightPaise: r.baseRatePaise || 250000, isDriverRoom: false }
+                            }));
+                          }
+                        }}
                         className={`p-1.5 rounded-lg border text-[11px] font-bold text-left ${
                           checked ? "bg-[#14307a] text-white border-[#14307a]" : "bg-white text-gray-800 border-gray-300"
                         }`}
                       >
                         Room {r.roomNumber || r.room_number}
+                        <span className="block text-[9px] font-normal opacity-80">
+                          {formatPaiseToINR(r.baseRatePaise || 250000)}/nt
+                        </span>
                       </button>
                     );
                   })}
                 </div>
               </div>
+
+              {/* Room Rents Section & Calculated Prices */}
+              {selectedGroupRoomIds.length > 0 && (() => {
+                const nights = Math.max(
+                  1,
+                  Math.round(
+                    (new Date(createForm.checkOutDate).getTime() - new Date(createForm.checkInDate).getTime()) / 86400000
+                  ) || 1
+                );
+                const subtotalPaise = selectedGroupRoomIds.reduce((sum, rid) => {
+                  const rm = availableRoomsList.find(x => x.id === rid);
+                  const rate = groupRoomConfigs[rid]?.ratePerNightPaise ?? rm?.baseRatePaise ?? 250000;
+                  return sum + rate * nights;
+                }, 0);
+                const estGstPaise = Math.round(subtotalPaise * 0.05);
+                const grandTotalPaise = subtotalPaise + estGstPaise;
+                const balancePaise = Math.max(0, grandTotalPaise - (createForm.advancePaidPaise || 0));
+
+                return (
+                  <div className="p-2.5 bg-white rounded-xl border border-indigo-200 space-y-2">
+                    <div className="text-xs font-bold text-[#14307a] flex justify-between">
+                      <span>Room Rents ({selectedGroupRoomIds.length} Rooms × {nights} Night{nights > 1 ? "s" : ""})</span>
+                      <span>Sub-total: {formatPaiseToINR(subtotalPaise)}</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                      {selectedGroupRoomIds.map(rid => {
+                        const rm = availableRoomsList.find(x => x.id === rid);
+                        const cfg = groupRoomConfigs[rid] || { ratePerNightPaise: rm?.baseRatePaise || 250000, isDriverRoom: false };
+                        const lineTotal = cfg.ratePerNightPaise * nights;
+                        return (
+                          <div key={rid} className="flex flex-wrap items-center justify-between gap-2 text-[11px] p-1.5 bg-slate-50 rounded border">
+                            <span className="font-bold">Room {rm?.roomNumber || rm?.room_number}</span>
+                            <label className="flex items-center gap-1">
+                              <input
+                                type="checkbox"
+                                checked={cfg.isDriverRoom}
+                                onChange={e => {
+                                  const isDrv = e.target.checked;
+                                  setGroupRoomConfigs(prev => ({
+                                    ...prev,
+                                    [rid]: {
+                                      isDriverRoom: isDrv,
+                                      ratePerNightPaise: isDrv ? 70000 : (rm?.baseRatePaise || 250000)
+                                    }
+                                  }));
+                                }}
+                              />
+                              Driver
+                            </label>
+                            <div className="flex items-center gap-1">
+                              <span>₹</span>
+                              <input
+                                type="number"
+                                min="0"
+                                value={Math.round(cfg.ratePerNightPaise / 100)}
+                                onChange={e =>
+                                  setGroupRoomConfigs(prev => ({
+                                    ...prev,
+                                    [rid]: { ...cfg, ratePerNightPaise: Math.max(0, Math.round(Number(e.target.value) * 100)) }
+                                  }))
+                                }
+                                className="w-20 p-1 border rounded bg-white font-bold text-right"
+                              />
+                              <span>/nt</span>
+                            </div>
+                            <span className="font-bold text-[#14307a]">= {formatPaiseToINR(lineTotal)}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="pt-1.5 border-t text-[11px] space-y-0.5 bg-indigo-50/70 p-2 rounded">
+                      <div className="flex justify-between"><span>Room Rent Sub-total:</span><span>{formatPaiseToINR(subtotalPaise)}</span></div>
+                      <div className="flex justify-between"><span>Est. GST (5% CGST + SGST):</span><span>{formatPaiseToINR(estGstPaise)}</span></div>
+                      <div className="flex justify-between font-extrabold text-[#14307a] text-xs">
+                        <span>Calculated Total:</span>
+                        <span>{formatPaiseToINR(grandTotalPaise)}</span>
+                      </div>
+                      <div className="flex justify-between font-bold text-amber-800">
+                        <span>Balance After Advance:</span>
+                        <span>{formatPaiseToINR(balancePaise)}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
               <div>
                 <label className="text-[11px] font-bold text-gray-700 mr-2">Registration Status:</label>
                 <select
@@ -1175,6 +1343,70 @@ export const ReservationsPage: React.FC = () => {
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      {/* CALENDAR CHECK-IN & RESERVATION DETAILS MODAL */}
+      <Dialog
+        isOpen={Boolean(selectedCalCell)}
+        onClose={() => setSelectedCalCell(null)}
+        title={`Room ${selectedCalCell?.roomNumber || ""} · ${selectedCalCell?.date || ""}`}
+      >
+        {selectedCalCell && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 bg-slate-50 rounded-xl border space-y-1.5">
+              <div className="flex justify-between">
+                <span className="font-bold text-gray-500 uppercase">Type</span>
+                <span className="font-extrabold text-[#14307a] uppercase">
+                  {selectedCalCell.st?.status === "occupied" ? "Checked-In Stay" : selectedCalCell.st?.status === "reserved" ? "Confirmed Reservation" : "Blocked"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="font-bold text-gray-500 uppercase">Guest</span>
+                <span className="font-bold">{selectedCalCell.st?.guestName || "N/A"}</span>
+              </div>
+              {selectedCalCell.st?.guestMobile && (
+                <div className="flex justify-between">
+                  <span className="font-bold text-gray-500 uppercase">Mobile</span>
+                  <span>{selectedCalCell.st.guestMobile}</span>
+                </div>
+              )}
+              {selectedCalCell.st?.bookingReference && (
+                <div className="flex justify-between">
+                  <span className="font-bold text-gray-500 uppercase">Ref / ID</span>
+                  <span className="font-mono font-bold">{selectedCalCell.st.bookingReference}</span>
+                </div>
+              )}
+              {selectedCalCell.st?.checkInDate && (
+                <div className="flex justify-between">
+                  <span className="font-bold text-gray-500 uppercase">Dates</span>
+                  <span>{selectedCalCell.st.checkInDate} → {selectedCalCell.st.checkOutDate}</span>
+                </div>
+              )}
+              {selectedCalCell.st?.ratePerNightPaise > 0 && (
+                <div className="flex justify-between">
+                  <span className="font-bold text-gray-500 uppercase">Rate / Night</span>
+                  <span className="font-bold">{formatPaiseToINR(selectedCalCell.st.ratePerNightPaise)}</span>
+                </div>
+              )}
+              {selectedCalCell.st?.advancePaidPaise > 0 && (
+                <div className="flex justify-between">
+                  <span className="font-bold text-gray-500 uppercase">Advance Paid</span>
+                  <span className="font-bold text-emerald-700">{formatPaiseToINR(selectedCalCell.st.advancePaidPaise)}</span>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              {selectedCalCell.st?.groupCode && (
+                <Button size="sm" variant="primary" onClick={() => navigate(`/group-bookings/${selectedCalCell.st.groupCode}`)}>
+                  Open Group ({selectedCalCell.st.groupCode})
+                </Button>
+              )}
+              <Button size="sm" variant="muted" onClick={() => setSelectedCalCell(null)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
       </Dialog>
 
       {/* EXTEND STAY MODAL */}
@@ -1296,58 +1528,209 @@ export const ReservationsPage: React.FC = () => {
         </form>
       </Dialog>
 
-      {/* EDIT MODAL */}
+      {/* EDIT MODAL — ALL RESERVATION INFORMATION EDITABLE */}
       <Dialog
         isOpen={Boolean(editModalRes)}
         onClose={() => setEditModalRes(null)}
-        title="✏️ Edit Reservation Details"
+        title={`✏️ Edit Reservation (${editModalRes?.bookingReference || editModalRes?.id.slice(-8) || ""})`}
       >
-        <form onSubmit={handleEditSubmit} className="space-y-4">
+        <form onSubmit={handleEditSubmit} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Guest Name *</label>
+              <input
+                type="text"
+                required
+                value={editForm.guestName}
+                onChange={e => setEditForm({ ...editForm, guestName: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Mobile *</label>
+              <input
+                type="tel"
+                required
+                value={editForm.mobile}
+                onChange={e => setEditForm({ ...editForm, mobile: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Email</label>
+              <input
+                type="email"
+                value={editForm.email}
+                onChange={e => setEditForm({ ...editForm, email: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Source</label>
+              <select
+                value={editForm.source}
+                onChange={e => setEditForm({ ...editForm, source: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+              >
+                <option value="reception">Reception</option>
+                <option value="phone">Phone</option>
+                <option value="walk_in">Walk-in</option>
+                <option value="website">Website</option>
+                <option value="agent">Agent</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Check-In Date *</label>
+              <input
+                type="date"
+                required
+                value={editForm.checkInDate}
+                onChange={e => {
+                  setEditForm({ ...editForm, checkInDate: e.target.value });
+                  if (e.target.value && editForm.checkOutDate) {
+                    fetchAvailableRooms(e.target.value, editForm.checkOutDate);
+                  }
+                }}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Check-Out Date *</label>
+              <input
+                type="date"
+                required
+                value={editForm.checkOutDate}
+                onChange={e => {
+                  setEditForm({ ...editForm, checkOutDate: e.target.value });
+                  if (editForm.checkInDate && e.target.value) {
+                    fetchAvailableRooms(editForm.checkInDate, e.target.value);
+                  }
+                }}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+          </div>
+
           <div>
-            <label className="text-xs font-bold text-gray-700 block mb-1">Guest Name *</label>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Assigned Room *</label>
+            <select
+              value={editForm.roomId}
+              onChange={e => {
+                const rm = availableRoomsList.find(x => x.id === e.target.value);
+                setEditForm({
+                  ...editForm,
+                  roomId: e.target.value,
+                  ratePerNightPaise: rm?.baseRatePaise || editForm.ratePerNightPaise
+                });
+              }}
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+            >
+              {editForm.roomId && !availableRoomsList.some(r => r.id === editForm.roomId) && (
+                <option value={editForm.roomId}>
+                  Room {editModalRes?.rooms?.[0]?.roomNumber || editModalRes?.assignedRoomNumber || editForm.roomId} (Current)
+                </option>
+              )}
+              {availableRoomsList.map(r => (
+                <option key={r.id} value={r.id}>
+                  Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")}) — {formatPaiseToINR(r.baseRatePaise || 250000)}/night
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Rate / Night (₹)</label>
+              <input
+                type="number"
+                min="0"
+                value={Math.round((editForm.ratePerNightPaise || 0) / 100)}
+                onChange={e => setEditForm({ ...editForm, ratePerNightPaise: Math.max(0, Math.round(Number(e.target.value) * 100)) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Adults</label>
+              <input
+                type="number"
+                min="1"
+                value={editForm.adultsCount}
+                onChange={e => setEditForm({ ...editForm, adultsCount: Math.max(1, Number(e.target.value)) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Children</label>
+              <input
+                type="number"
+                min="0"
+                value={editForm.childrenCount}
+                onChange={e => setEditForm({ ...editForm, childrenCount: Math.max(0, Number(e.target.value)) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Advance Paid (₹)</label>
+              <input
+                type="number"
+                min="0"
+                value={Math.round((editForm.advancePaidPaise || 0) / 100)}
+                onChange={e => setEditForm({ ...editForm, advancePaidPaise: Math.max(0, Math.round(Number(e.target.value) * 100)) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Payment Mode</label>
+              <select
+                value={editForm.paymentMode}
+                onChange={e => setEditForm({ ...editForm, paymentMode: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+              >
+                <option value="Cash">Cash</option>
+                <option value="UPI">UPI</option>
+                <option value="Card">Card</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Special Requests</label>
             <input
               type="text"
-              required
-              value={editForm.guestName}
-              onChange={e => setEditForm({ ...editForm, guestName: e.target.value })}
-              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+              value={editForm.specialRequests}
+              onChange={e => setEditForm({ ...editForm, specialRequests: e.target.value })}
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              placeholder="e.g. Early check-in, extra bed"
             />
           </div>
+
           <div>
-            <label className="text-xs font-bold text-gray-700 block mb-1">Mobile *</label>
-            <input
-              type="tel"
-              required
-              value={editForm.mobile}
-              onChange={e => setEditForm({ ...editForm, mobile: e.target.value })}
-              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-bold text-gray-700 block mb-1">Email</label>
-            <input
-              type="email"
-              value={editForm.email}
-              onChange={e => setEditForm({ ...editForm, email: e.target.value })}
-              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-bold text-gray-700 block mb-1">Notes</label>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Internal Notes</label>
             <input
               type="text"
               value={editForm.notes}
               onChange={e => setEditForm({ ...editForm, notes: e.target.value })}
-              className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
-              placeholder="Special requests, arrival notes"
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              placeholder="Arrival notes, preferences"
             />
           </div>
+
           <div className="flex justify-end gap-2.5 pt-2">
             <Button type="button" variant="muted" onClick={() => setEditModalRes(null)}>
               Cancel
             </Button>
             <Button type="submit" variant="primary">
-              Save Changes
+              Save All Changes
             </Button>
           </div>
         </form>

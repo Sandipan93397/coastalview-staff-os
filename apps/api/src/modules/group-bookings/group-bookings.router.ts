@@ -25,6 +25,7 @@ import {
   submitPublicRoomingListByToken,
   updateCompany,
   updateFolioRules,
+  updateGroupBooking,
   upsertGroupGuest
 } from "./group-bookings.service.js";
 import {
@@ -202,6 +203,15 @@ groupBookingsRouter.get("/:id", (req: Request, res: Response) => {
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(404).json({ error: err.message || "Group booking not found" });
+  }
+});
+
+groupBookingsRouter.patch("/:id", (req: Request, res: Response) => {
+  try {
+    const detail = updateGroupBooking(String(req.params.id), req.body || {}, (req as any).user?.id);
+    res.json({ success: true, ...detail });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || "Failed to update group booking" });
   }
 });
 

@@ -86,6 +86,22 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [includeRoomingAnnexure, setIncludeRoomingAnnexure] = useState(false);
   const [includeStatementAnnexure, setIncludeStatementAnnexure] = useState(false);
 
+  // Edit Group Info State
+  const [editingGroup, setEditingGroup] = useState(false);
+  const [editGroupForm, setEditGroupForm] = useState({
+    groupName: "",
+    purpose: "family",
+    source: "phone",
+    leadName: "",
+    leadMobile: "",
+    leadEmail: "",
+    leadAddress: "",
+    checkInDate: "",
+    checkOutDate: "",
+    poNumber: "",
+    notes: ""
+  });
+
   const loadDetail = async () => {
     if (!id) return;
     setLoading(true);
@@ -235,30 +251,119 @@ export const GroupBookingDetailPage: React.FC = () => {
 
       <div className="bg-white p-4 rounded-xl border border-[#e1d8c6] text-xs space-y-4">
         {tab === "overview" && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <h3 className="font-bold text-sm text-[#14307a]">Group Summary</h3>
-              <div><strong>Lead Guest:</strong> {leadGuest?.fullName} ({leadGuest?.mobile})</div>
-              <div><strong>Purpose / Source:</strong> {group.purpose} · {group.source}</div>
-              <div><strong>Grand Total:</strong> {fmtRs(pricing.grandTotalPaise)}</div>
-              <div><strong>Advance Paid:</strong> {fmtRs(pricing.advancePaidPaise)}</div>
-              <div><strong>Balance Due:</strong> {fmtRs(pricing.balanceDuePaise)}</div>
-            </div>
-            <div className="space-y-2">
-              <h3 className="font-bold text-sm text-[#14307a]">Tax Breakdown</h3>
-              {pricing.rateSummaries.map((rs: any) => (
-                <div key={rs.ratePercent} className="flex justify-between border-b pb-1">
-                  <span>GST @ {rs.ratePercent}% (Taxable {fmtRs(rs.taxablePaise)})</span>
-                  <span className="font-semibold">{fmtRs(rs.totalTaxPaise)}</span>
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-sm text-[#14307a]">Group Summary</h3>
+                  {!["checked_out", "cancelled"].includes(group.status) && (
+                    <button
+                      onClick={() => {
+                        setEditGroupForm({
+                          groupName: group.group_name || "",
+                          purpose: group.purpose || "family",
+                          source: group.source || "phone",
+                          leadName: leadGuest?.fullName || "",
+                          leadMobile: leadGuest?.mobile || "",
+                          leadEmail: leadGuest?.email || "",
+                          leadAddress: leadGuest?.address || "",
+                          checkInDate: (group.check_in_at || "").slice(0, 10),
+                          checkOutDate: (group.check_out_at || "").slice(0, 10),
+                          poNumber: group.po_number || "",
+                          notes: group.notes || ""
+                        });
+                        setEditingGroup(!editingGroup);
+                      }}
+                      className="px-2.5 py-1 border border-[#14307a] text-[#14307a] rounded font-bold text-[11px]"
+                    >
+                      {editingGroup ? "Close Editor" : "✏️ Edit All Info"}
+                    </button>
+                  )}
                 </div>
-              ))}
-              {["owner", "manager"].includes(user?.role || "") && (
-                <label className="flex items-center gap-2 pt-2 font-semibold text-amber-800">
-                  <input type="checkbox" checked={isCreditSale} onChange={e => setIsCreditSale(e.target.checked)} />
-                  Check-out as Unpaid Company Credit Sale
-                </label>
-              )}
+                <div><strong>Lead Guest:</strong> {leadGuest?.fullName} ({leadGuest?.mobile})</div>
+                <div><strong>Purpose / Source:</strong> {group.purpose} · {group.source}</div>
+                <div><strong>Grand Total:</strong> {fmtRs(pricing.grandTotalPaise)}</div>
+                <div><strong>Advance Paid:</strong> {fmtRs(pricing.advancePaidPaise)}</div>
+                <div><strong>Balance Due:</strong> {fmtRs(pricing.balanceDuePaise)}</div>
+                {group.notes && <div className="text-[#6b7468]"><strong>Notes:</strong> {group.notes}</div>}
+              </div>
+              <div className="space-y-2">
+                <h3 className="font-bold text-sm text-[#14307a]">Tax Breakdown</h3>
+                {pricing.rateSummaries.map((rs: any) => (
+                  <div key={rs.ratePercent} className="flex justify-between border-b pb-1">
+                    <span>GST @ {rs.ratePercent}% (Taxable {fmtRs(rs.taxablePaise)})</span>
+                    <span className="font-semibold">{fmtRs(rs.totalTaxPaise)}</span>
+                  </div>
+                ))}
+                {["owner", "manager"].includes(user?.role || "") && (
+                  <label className="flex items-center gap-2 pt-2 font-semibold text-amber-800">
+                    <input type="checkbox" checked={isCreditSale} onChange={e => setIsCreditSale(e.target.checked)} />
+                    Check-out as Unpaid Company Credit Sale
+                  </label>
+                )}
+              </div>
             </div>
+
+            {editingGroup && (
+              <div className="p-3 bg-[#f3ece0]/50 border border-[#e1d8c6] rounded-xl space-y-3">
+                <div className="font-bold text-[#14307a]">Edit Group & Lead Guest Information</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input placeholder="Group Name" value={editGroupForm.groupName} onChange={e => setEditGroupForm({ ...editGroupForm, groupName: e.target.value })} className="p-2 border rounded bg-white" />
+                  <select value={editGroupForm.purpose} onChange={e => setEditGroupForm({ ...editGroupForm, purpose: e.target.value })} className="p-2 border rounded bg-white">
+                    <option value="family">Family</option>
+                    <option value="tour">Tour</option>
+                    <option value="wedding">Wedding</option>
+                    <option value="corporate">Corporate</option>
+                    <option value="other">Other</option>
+                  </select>
+                  <select value={editGroupForm.source} onChange={e => setEditGroupForm({ ...editGroupForm, source: e.target.value })} className="p-2 border rounded bg-white">
+                    <option value="phone">Phone</option>
+                    <option value="walk_in">Walk-in</option>
+                    <option value="website">Website</option>
+                    <option value="agent">Agent</option>
+                  </select>
+                  <input placeholder="Lead Name" value={editGroupForm.leadName} onChange={e => setEditGroupForm({ ...editGroupForm, leadName: e.target.value })} className="p-2 border rounded bg-white" />
+                  <input placeholder="Lead Mobile" value={editGroupForm.leadMobile} onChange={e => setEditGroupForm({ ...editGroupForm, leadMobile: e.target.value })} className="p-2 border rounded bg-white" />
+                  <input placeholder="Lead Email" value={editGroupForm.leadEmail} onChange={e => setEditGroupForm({ ...editGroupForm, leadEmail: e.target.value })} className="p-2 border rounded bg-white" />
+                  <input type="date" value={editGroupForm.checkInDate} onChange={e => setEditGroupForm({ ...editGroupForm, checkInDate: e.target.value })} className="p-2 border rounded bg-white" />
+                  <input type="date" value={editGroupForm.checkOutDate} onChange={e => setEditGroupForm({ ...editGroupForm, checkOutDate: e.target.value })} className="p-2 border rounded bg-white" />
+                  <input placeholder="PO Number" value={editGroupForm.poNumber} onChange={e => setEditGroupForm({ ...editGroupForm, poNumber: e.target.value })} className="p-2 border rounded bg-white" />
+                </div>
+                <input placeholder="Address" value={editGroupForm.leadAddress} onChange={e => setEditGroupForm({ ...editGroupForm, leadAddress: e.target.value })} className="w-full p-2 border rounded bg-white" />
+                <input placeholder="Notes" value={editGroupForm.notes} onChange={e => setEditGroupForm({ ...editGroupForm, notes: e.target.value })} className="w-full p-2 border rounded bg-white" />
+                <div className="flex justify-end gap-2">
+                  <button onClick={() => setEditingGroup(false)} className="px-3 py-1.5 border rounded bg-white font-bold">Cancel</button>
+                  <button
+                    onClick={async () => {
+                      const ok = await runAction(
+                        `/api/v1/group-bookings/${group.id}`,
+                        {
+                          groupName: editGroupForm.groupName,
+                          purpose: editGroupForm.purpose,
+                          source: editGroupForm.source,
+                          poNumber: editGroupForm.poNumber,
+                          notes: editGroupForm.notes,
+                          checkInAt: `${editGroupForm.checkInDate}T12:00:00+05:30`,
+                          checkOutAt: `${editGroupForm.checkOutDate}T09:30:00+05:30`,
+                          leadGuest: {
+                            fullName: editGroupForm.leadName,
+                            mobile: editGroupForm.leadMobile,
+                            email: editGroupForm.leadEmail,
+                            address: editGroupForm.leadAddress
+                          }
+                        },
+                        "All group booking details updated.",
+                        "PATCH"
+                      );
+                      if (ok) setEditingGroup(false);
+                    }}
+                    className="px-4 py-1.5 bg-[#14307a] text-white rounded font-bold"
+                  >
+                    Save Group Changes
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

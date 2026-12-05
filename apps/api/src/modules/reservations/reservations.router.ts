@@ -45,6 +45,12 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
       source: r.source || "reception",
       bookingReference: r.booking_reference || null,
       externalReference: r.external_reference || null,
+      advancePaidPaise: Number((r as any).advancePaidPaise || 0),
+      paymentMode: (r as any).paymentMode || "Cash",
+      adultsCount: Number((r as any).adults_count || 2),
+      childrenCount: Number((r as any).children_count || 0),
+      notes: (r as any).notes || "",
+      specialRequests: (r as any).special_requests || "",
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       cancelReason: (r as any).cancel_reason || null,
@@ -288,10 +294,28 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
   }
 });
 
-// 6. Edit reservation details
+// 6. Edit ALL reservation details (guest, room, dates, rate, pax, advance, source, requests, notes)
 reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
   const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
-  const { guestName, email, guestEmail, mobile, guestMobile, notes } = req.body;
+  const {
+    guestName,
+    email,
+    guestEmail,
+    mobile,
+    guestMobile,
+    address,
+    notes,
+    specialRequests,
+    roomId,
+    checkInDate,
+    checkOutDate,
+    ratePerNightPaise,
+    adultsCount,
+    childrenCount,
+    advancePaidPaise,
+    paymentMode,
+    source
+  } = req.body;
   const actualMobile = guestMobile || mobile;
   const actualEmail = guestEmail !== undefined ? guestEmail : email;
 
@@ -303,24 +327,89 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
   if (resObj.guest_id) {
     const guest = db.findGuestById(resObj.guest_id);
     if (guest) {
-      if (guestName) guest.full_name = guestName;
-      if (actualEmail !== undefined) guest.email = actualEmail;
-      if (actualMobile) guest.mobile = actualMobile;
+      if (guestName && String(guestName).trim()) guest.full_name = String(guestName).trim();
+      if (actualEmail !== undefined) guest.email = actualEmail || null;
+      if (actualMobile && String(actualMobile).trim()) guest.mobile = String(actualMobile).trim();
+      if (address !== undefined) (guest as any).address = address || null;
     }
   }
 
-  if (notes !== undefined) {
-    (resObj as any).notes = notes;
+  const assignedRooms = db.getReservationRooms().filter(rr => rr.reservation_id === reservationId);
+  const firstRr = db.data.reservationRooms.find(rr => rr.reservation_id === reservationId);
+
+  if (firstRr) {
+    const nextRoomId = roomId || firstRr.room_id;
+    const nextCheckIn = checkInDate || firstRr.check_in_date;
+    const nextCheckOut = checkOutDate || firstRr.check_out_date;
+
+    if (nextCheckOut <= nextCheckIn) {
+      return res.status(400).json({ error: "Check-out date must be after check-in date." });
+    }
+
+    const roomOrDatesChanged =
+      nextRoomId !== firstRr.room_id ||
+      nextCheckIn !== firstRr.check_in_date ||
+      nextCheckOut !== firstRr.check_out_date;
+
+    if (roomOrDatesChanged) {
+      const targetRoom = db.findRoomById(nextRoomId);
+      if (!targetRoom) {
+        return res.status(404).json({ error: "Selected room not found." });
+      }
+      // Check overlap against other reservations/stays (ignoring this reservation's own room row)
+      const prevStatus = firstRr.status;
+      firstRr.status = "cancelled";
+      const free = db.isRoomAvailableForStay(nextRoomId, nextCheckIn, nextCheckOut);
+      firstRr.status = prevStatus;
+      if (!free) {
+        return res.status(409).json({
+          error: `Room ${targetRoom.room_number} is already booked or blocked for ${nextCheckIn} to ${nextCheckOut}.`
+        });
+      }
+      firstRr.room_id = nextRoomId;
+      firstRr.check_in_date = nextCheckIn;
+      firstRr.check_out_date = nextCheckOut;
+    }
+
+    if (ratePerNightPaise !== undefined && Number(ratePerNightPaise) >= 0) {
+      firstRr.rate_per_night_paise = Math.round(Number(ratePerNightPaise));
+      firstRr.gst_rate_percent = db.getEffectiveTaxRate("room_accommodation", firstRr.rate_per_night_paise);
+    }
+  } else if (assignedRooms.length === 0 && roomId && checkInDate && checkOutDate) {
+    const targetRoom = db.findRoomById(roomId);
+    if (targetRoom) {
+      const rate = ratePerNightPaise !== undefined ? Math.round(Number(ratePerNightPaise)) : 250000;
+      db.data.reservationRooms.push({
+        id: "rr_" + crypto.randomUUID(),
+        reservation_id: reservationId,
+        room_id: roomId,
+        check_in_date: checkInDate,
+        check_out_date: checkOutDate,
+        rate_per_night_paise: rate,
+        gst_rate_percent: db.getEffectiveTaxRate("room_accommodation", rate),
+        status: "confirmed",
+        created_at: new Date().toISOString()
+      } as any);
+    }
   }
 
+  if (notes !== undefined) (resObj as any).notes = notes;
+  if (specialRequests !== undefined) (resObj as any).special_requests = specialRequests;
+  if (advancePaidPaise !== undefined) (resObj as any).advancePaidPaise = Math.max(0, Math.round(Number(advancePaidPaise)));
+  if (paymentMode !== undefined) (resObj as any).paymentMode = paymentMode;
+  if (adultsCount !== undefined) (resObj as any).adults_count = Math.max(1, Number(adultsCount));
+  if (childrenCount !== undefined) (resObj as any).children_count = Math.max(0, Number(childrenCount));
+  if (source !== undefined) (resObj as any).source = source;
+
   db.updateReservation(reservationId, {});
+  db.save();
 
   logAudit({
     userId: req.user?.id,
     action: "reservation:updated",
     entityType: "reservation",
     entityId: reservationId,
-    reason: `Updated reservation details for ${reservationId}`
+    reason: `Updated all reservation details for ${reservationId}`
   });
 
   const updated = db.findReservationById(reservationId);

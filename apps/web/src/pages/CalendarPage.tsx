@@ -633,6 +633,10 @@ export const CalendarPage: React.FC = () => {
                     const isToday = d === todayStr;
                     const wknd = isWeekend(d);
                     const dt = new Date(d);
+                    const daySummary = calendarData?.monthSummary?.[d];
+                    const freeCount = daySummary?.availableRooms ?? filteredRooms.filter(
+                      rm => !rm.bars.some(b => (b.checkInDate <= d && b.checkOutDate > d) || ((b as any).stayType === "hourly" && b.checkInDate === d))
+                    ).length;
                     return (
                       <th
                         key={d}
@@ -646,6 +650,18 @@ export const CalendarPage: React.FC = () => {
                       >
                         <div className="text-[10px] uppercase">{dt.toLocaleDateString("en-IN", { weekday: "short" })}</div>
                         <div className="text-[11px]">{dt.getDate()} {dt.toLocaleDateString("en-IN", { month: "short" })}</div>
+                        <div
+                          className={`mt-0.5 text-[9px] font-extrabold px-1 py-0.2 rounded-full inline-block ${
+                            freeCount === 0
+                              ? "bg-rose-100 text-rose-800"
+                              : freeCount <= 3
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-emerald-100 text-emerald-800"
+                          }`}
+                          title={`${freeCount} rooms free on ${d}`}
+                        >
+                          {freeCount} left
+                        </div>
                       </th>
                     );
                   })}
@@ -1037,20 +1053,47 @@ export const CalendarPage: React.FC = () => {
       >
         {selectedBar && (
           <div className="space-y-4 text-xs">
-            <div className="bg-[#f3ece0]/60 border border-[#e1d8c6] rounded-lg p-3 grid grid-cols-2 gap-2">
+            <div className="bg-[#f3ece0]/60 border border-[#e1d8c6] rounded-lg p-3 grid grid-cols-2 gap-3">
               <div>
                 <div className="text-[10px] font-bold text-[#6b7468] uppercase">Guest / Reason</div>
                 <div className="font-bold text-sm text-[#14307a]">{selectedBar.bar.guestName}</div>
-                {selectedBar.bar.guestMobile && <div className="text-[#6b7468]">{selectedBar.bar.guestMobile}</div>}
+                {selectedBar.bar.guestMobile && <div className="text-[#6b7468]">📞 {selectedBar.bar.guestMobile}</div>}
+                {(selectedBar.bar as any).groupCode && (
+                  <div className="mt-1 inline-block px-2 py-0.5 rounded bg-indigo-100 text-indigo-900 font-mono text-[10px] font-bold">
+                    GROUP: {(selectedBar.bar as any).groupCode}
+                  </div>
+                )}
               </div>
               <div>
-                <div className="text-[10px] font-bold text-[#6b7468] uppercase">Dates & Status</div>
-                <div className="font-bold">{selectedBar.bar.checkInDate} → {selectedBar.bar.checkOutDate}</div>
-                <div className="uppercase font-bold text-[10px] text-[#14307a]">{selectedBar.bar.status}</div>
+                <div className="text-[10px] font-bold text-[#6b7468] uppercase">Check-In / Reservation Details</div>
+                <div className="font-bold">{selectedBar.bar.checkInDate} → {selectedBar.bar.checkOutDate} ({selectedBar.bar.nights || 1} Night{(selectedBar.bar.nights || 1) === 1 ? "" : "s"})</div>
+                <div className="uppercase font-bold text-[10px] text-[#14307a]">
+                  {selectedBar.bar.stayId ? "CHECKED IN (ACTIVE STAY)" : selectedBar.bar.status}
+                  {selectedBar.bar.source ? ` · ${selectedBar.bar.source}` : ""}
+                </div>
+                {((selectedBar.bar as any).ratePerNightPaise > 0 || (selectedBar.bar as any).totalPricePaise > 0) && (
+                  <div className="text-[11px] text-[#1b2a22] mt-1 font-semibold">
+                    Rate: ₹{(((selectedBar.bar as any).ratePerNightPaise || (selectedBar.bar as any).totalPricePaise || 0) / 100).toLocaleString("en-IN")}/night
+                    {(selectedBar.bar as any).advancePaidPaise > 0 && (
+                      <span className="text-emerald-700 ml-2">
+                        · Adv: ₹{(((selectedBar.bar as any).advancePaidPaise) / 100).toLocaleString("en-IN")}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {(selectedBar.bar as any).groupBookingId && (
+                <Button
+                  size="sm"
+                  onClick={() => navigate(`/group-bookings/${(selectedBar.bar as any).groupBookingId}`)}
+                  className="bg-indigo-700 hover:bg-indigo-800 text-white text-xs"
+                >
+                  Open Group Booking ({(selectedBar.bar as any).groupCode || "Group"})
+                </Button>
+              )}
               {selectedBar.bar.status === "pending" && selectedBar.bar.onlineBookingId && (
                 <>
                   <Button
