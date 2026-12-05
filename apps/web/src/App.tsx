@@ -39,6 +39,9 @@ import { AlarmLogPage } from "./pages/AlarmLogPage";
 import { RequestExtensionPage } from "./pages/RequestExtensionPage";
 import { TeamBoardPage } from "./pages/TeamBoardPage";
 import { InventoryPage } from "./pages/InventoryPage";
+import { GroupBookingsPage } from "./pages/GroupBookingsPage";
+import { GroupBookingDetailPage } from "./pages/GroupBookingDetailPage";
+import { PublicRoomingListPage } from "./pages/PublicRoomingListPage";
 import { SettingsProvider } from "./context/SettingsContext";
 import { RoleName } from "@coastal-view/shared";
 import { OnboardingGate } from "./components/auth/OnboardingGate";
@@ -237,6 +240,27 @@ export const App: React.FC = () => {
                   </ProtectedLayout>
                 }
               />
+              <Route
+                path="/group-bookings"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <GroupBookingsPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/group-bookings/:id"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <GroupBookingDetailPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route path="/group-rooming/:token" element={<PublicRoomingListPage />} />
               <Route
                 path="/reports"
                 element={

@@ -165,6 +165,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </Link>
 
               <Link
+                to="/group-bookings"
+                data-testid="nav-group-bookings"
+                className="bg-white border border-[#14307a] text-[#14307a] hover:bg-[#14307a]/5 px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1.5 min-h-[36px] relative"
+              >
+                <span>👥</span>
+                <span>Group Bookings</span>
+              </Link>
+
+              <Link
                 to="/online-bookings"
                 className="bg-white border border-[#14307a] text-[#14307a] hover:bg-[#14307a]/5 px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1.5 min-h-[36px] relative"
               >

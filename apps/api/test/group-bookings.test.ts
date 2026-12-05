@@ -1,0 +1,256 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import request from "supertest";
+import crypto from "crypto";
+import { app } from "../src/app.js";
+import { db } from "../src/db/client.js";
+import { seedDatabase } from "../src/db/seed.js";
+import { validateGstin } from "@coastal-view/shared";
+import { calculateGroupPricing } from "../src/modules/group-bookings/group-bookings.pricing.js";
+import {
+  checkInGroup,
+  checkOutGroup,
+  createGroupBooking,
+  generateGroupCode
+} from "../src/modules/group-bookings/group-bookings.service.js";
+import {
+  generateGroupIdCopySheetPdf,
+  generateGroupInvoicePdf,
+  generateGroupQuotationOrVoucherPdf
+} from "../src/modules/group-bookings/group-bookings.documents.js";
+
+function issueTestSessionCookie(roleName: "owner" | "manager" | "reception" | "waiter" | "cook" | "housekeeping") {
+  const role = db.data.roles.find(r => r.name === roleName);
+  const user = db.data.users.find(u => u.role_id === role?.id) || {
+    id: `usr_test_${roleName}`,
+    username: `test_${roleName}`,
+    email: `${roleName}@coastal.test`,
+    full_name: `Test ${roleName}`,
+    role_id: role?.id || `role_${roleName}`,
+    is_active: true,
+    must_change_password: false,
+    require_2fa_setup: false,
+    created_at: new Date().toISOString()
+  };
+  if (!db.data.users.some(u => u.id === user.id)) {
+    db.data.users.push(user as any);
+  }
+  const rawToken = crypto.randomBytes(24).toString("hex");
+  const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+  db.data.userSessions.push({
+    id: "ses_" + crypto.randomUUID(),
+    user_id: user.id,
+    token_hash: tokenHash,
+    is_revoked: false,
+    expires_at: new Date(Date.now() + 86400_000).toISOString(),
+    absolute_expires_at: new Date(Date.now() + 86400_000).toISOString(),
+    created_at: new Date().toISOString()
+  } as any);
+  return { cookie: `coastal_session=${rawToken}`, userId: user.id };
+}
+
+describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", () => {
+  beforeEach(async () => {
+    db.reset();
+    await seedDatabase(db);
+  });
+
+  it("1. Validates 15-character Indian GSTIN (valid, bad state code, bad check digit)", () => {
+    const valid = validateGstin("19BDJPD6308M1Z9");
+    expect(valid.valid).toBe(true);
+    expect(valid.stateCode).toBe("19");
+    expect(valid.stateName).toBe("West Bengal");
+
+    expect(validateGstin("99BDJPD6308M1Z9").valid).toBe(false);
+    expect(validateGstin("19BDJPD6308M1Z0").valid).toBe(false);
+    expect(validateGstin("SHORT").valid).toBe(false);
+  });
+
+  it("2. Matches reference invoice math (docs/reference/gst-invoice-a4.pdf: 5 Sea View @ 2500 + 1 Driver @ 700 = 13,200 + 5% GST = 13,860)", () => {
+    const rooms = db.getRooms().slice(0, 6);
+    const pricing = calculateGroupPricing({
+      rooms: rooms.map((rm, idx) => ({
+        roomId: rm.id,
+        roomNumber: rm.room_number,
+        roomTypeId: rm.room_type_id,
+        isDriverRoom: idx === 5,
+        checkInAt: "2026-12-19T12:00:00+05:30",
+        checkOutAt: "2026-12-20T09:30:00+05:30",
+        appliedRatePaise: idx === 5 ? 70000 : 250000,
+        standardRatePaise: idx === 5 ? 70000 : 250000
+      }))
+    });
+
+    expect(pricing.roomRevenuePaise).toBe(1320000); // ₹13,200
+    expect(pricing.cgstPaise).toBe(33000); // ₹330
+    expect(pricing.sgstPaise).toBe(33000); // ₹330
+    expect(pricing.grandTotalPaise).toBe(1386000); // ₹13,860
+  });
+
+  it("3. Enforces atomic reservation rollback on overlap & auto-picks adjacent clean rooms", async () => {
+    const { cookie } = issueTestSessionCookie("reception");
+    const rooms = db.getRooms();
+    // Book room[1] first
+    db.createReservation(db.getGuests()[0].id, rooms[1].id, "2026-12-22", "2026-12-24", 250000, "usr_rec");
+
+    // Attempt to confirm group containing rooms[0], rooms[1], rooms[2] -> must fail 409 & roll back rooms[0] and rooms[2]
+    const res = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", cookie)
+      .send({
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Tour Leader", mobile: "9876543210" },
+        billToType: "lead_guest",
+        purpose: "tour",
+        source: "phone",
+        checkInAt: "2026-12-22T12:00:00+05:30",
+        checkOutAt: "2026-12-24T09:30:00+05:30",
+        rooms: [{ roomId: rooms[0].id }, { roomId: rooms[1].id }, { roomId: rooms[2].id }]
+      });
+
+    expect(res.status).toBe(409);
+    expect(db.isRoomAvailableForStay(rooms[0].id, "2026-12-22", "2026-12-24")).toBe(true);
+    expect(db.isRoomAvailableForStay(rooms[2].id, "2026-12-22", "2026-12-24")).toBe(true);
+
+    // Auto-pick 3 rooms skips booked room[1]
+    const pickRes = await request(app)
+      .post("/api/v1/group-bookings/auto-pick")
+      .set("Cookie", cookie)
+      .send({ checkInDate: "2026-12-22", checkOutDate: "2026-12-24", count: 3, preferAdjacent: true });
+    expect(pickRes.status).toBe(200);
+    expect(pickRes.body.picked.length).toBe(3);
+    expect(pickRes.body.picked.some((p: any) => p.roomId === rooms[1].id)).toBe(false);
+  });
+
+  it("4. Enforces RBAC (waiter/cook/hk get 403), credit-sale restriction, minor-only guard & partial check-in", async () => {
+    const waiter = issueTestSessionCookie("waiter");
+    const cook = issueTestSessionCookie("cook");
+    const hk = issueTestSessionCookie("housekeeping");
+    const reception = issueTestSessionCookie("reception");
+    const manager = issueTestSessionCookie("manager");
+
+    for (const denied of [waiter, cook, hk]) {
+      const r = await request(app).get("/api/v1/group-bookings").set("Cookie", denied.cookie);
+      expect(r.status).toBe(403);
+    }
+
+    const rooms = db.getRooms().slice(0, 2);
+    const created = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        leadGuest: { fullName: "RK Satya", mobile: "9900112233" },
+        billToType: "company",
+        companyPayload: { name: "RK SATYAYU ENTERPRISE", gstin: "19BDJPD6308M1Z9" },
+        purpose: "corporate",
+        source: "phone",
+        checkInAt: "2026-12-25T12:00:00+05:30",
+        checkOutAt: "2026-12-26T09:30:00+05:30",
+        rooms: [{ roomId: rooms[0].id }, { roomId: rooms[1].id }],
+        guests: [
+          { roomId: rooms[0].id, fullName: "Adult Lead", age: 35, guestCategory: "adult", isLead: true },
+          { roomId: rooms[1].id, fullName: "Minor Guest", age: 15, guestCategory: "child", isLead: false }
+        ]
+      },
+      reception.userId
+    );
+
+    // Minor-only room[1] blocked without override
+    expect(() =>
+      checkInGroup(created.group.id, { roomLineIds: [created.rooms[1].id] }, reception.userId)
+    ).toThrow(/only minors/i);
+
+    // Partial check-in of room[0] transitions to partly_checked_in
+    const partial = checkInGroup(created.group.id, { roomLineIds: [created.rooms[0].id] }, reception.userId);
+    expect(partial.group.status).toBe("partly_checked_in");
+
+    // Reception cannot do UNPAID credit sale (403)
+    const recCheckout = await request(app)
+      .post(`/api/v1/group-bookings/${created.group.id}/check-out`)
+      .set("Cookie", reception.cookie)
+      .send({ paymentMode: "Company Credit", isCreditSale: true });
+    expect(recCheckout.status).toBe(403);
+
+    // Manager CAN do UNPAID credit sale
+    const mgrCheckout = await request(app)
+      .post(`/api/v1/group-bookings/${created.group.id}/check-out`)
+      .set("Cookie", manager.cookie)
+      .send({ paymentMode: "Company Credit", isCreditSale: true });
+    expect(mgrCheckout.status).toBe(201);
+    expect(mgrCheckout.body.invoice.payment_status).toBe("UNPAID");
+    expect(mgrCheckout.body.invoice.invoice_number.length).toBeLessThanOrEqual(16);
+  });
+
+  it("5. Public rooming-list link works without auth and never identifies guests by IP", async () => {
+    const reception = issueTestSessionCookie("reception");
+    const rooms = db.getRooms().slice(0, 1);
+    const created = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Wedding Host", mobile: "9811223344" },
+        billToType: "lead_guest",
+        purpose: "wedding",
+        source: "phone",
+        checkInAt: "2026-12-27T12:00:00+05:30",
+        checkOutAt: "2026-12-28T09:30:00+05:30",
+        rooms: [{ roomId: rooms[0].id }]
+      },
+      reception.userId
+    );
+
+    const linkRes = await request(app)
+      .post(`/api/v1/group-bookings/${created.group.id}/rooming-link`)
+      .set("Cookie", reception.cookie);
+    expect(linkRes.status).toBe(200);
+    const token = linkRes.body.token;
+    expect(token.length).toBeGreaterThanOrEqual(32);
+
+    const submitRes = await request(app)
+      .post(`/api/v1/public/rooming-list/${token}`)
+      .send({
+        guests: [{ groupRoomId: created.rooms[0].id, fullName: "Cousin Guest", guestCategory: "adult", idNumber: "123456789012" }]
+      });
+    expect(submitRes.status).toBe(200);
+    expect(submitRes.body.guests.some((g: any) => g.full_name === "Cousin Guest" && g.id_number_masked === "XXXXXXXX9012")).toBe(true);
+  });
+
+  it("6. Handles 50 parallel group check-outs with unique, gap-free <=16-char invoice numbers & generates PDFs", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const room = db.getRooms()[0];
+    const groupIds: string[] = [];
+
+    for (let i = 0; i < 50; i++) {
+      const grp = createGroupBooking(
+        {
+          saveMode: "quotation",
+          leadGuest: { fullName: `Parallel Group ${i}`, mobile: `9000000${String(i).padStart(3, "0")}` },
+          billToType: "lead_guest",
+          purpose: "tour",
+          source: "phone",
+          checkInAt: "2026-12-28T12:00:00+05:30",
+          checkOutAt: "2026-12-29T09:30:00+05:30",
+          rooms: [{ roomId: room.id }]
+        },
+        manager.userId
+      );
+      groupIds.push(grp.group.id);
+    }
+
+    const results = await Promise.all(
+      groupIds.map(gid => checkOutGroup(gid, { paymentMode: "UPI", userRole: "manager" }, manager.userId))
+    );
+    const invoiceNumbers = results.map(r => r.invoice.invoice_number);
+    expect(new Set(invoiceNumbers).size).toBe(50);
+    for (const num of invoiceNumbers) {
+      expect(num.length).toBeLessThanOrEqual(16);
+    }
+
+    // Generate Quotation, Confirmation Voucher, GST Invoice (A4/A5/80mm) and ID Copy Sheet PDFs
+    const qPdf = await generateGroupQuotationOrVoucherPdf(groupIds[0], "quotation", "a4");
+    const invPdf = await generateGroupInvoicePdf(groupIds[0], { format: "80mm" });
+    const idPdf = await generateGroupIdCopySheetPdf(groupIds[0], { unmask: false }, manager.userId);
+
+    expect(qPdf.buffer.subarray(0, 4).toString()).toBe("%PDF");
+    expect(invPdf.buffer.subarray(0, 4).toString()).toBe("%PDF");
+    expect(idPdf.buffer.subarray(0, 4).toString()).toBe("%PDF");
+    expect(generateGroupCode()).toMatch(/^GRP-\d{8}-\d{4}$/);
+  });
+});

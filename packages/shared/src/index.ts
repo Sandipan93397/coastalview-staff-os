@@ -2017,6 +2017,8 @@ export interface TeamBoardResponseDTO {
   serverTime: string;
 }
 
+export * from "./group-bookings.js";
+
 
 
 

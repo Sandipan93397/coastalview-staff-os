@@ -1151,6 +1151,13 @@ export interface DatabaseState {
   reservations: ReservationRecord[];
   reservationRooms: ReservationRoomRecord[];
   groupBookings: GroupBookingRecord[];
+  companies?: any[];
+  groupRooms?: any[];
+  groupGuests?: any[];
+  groupPaymentSchedule?: any[];
+  groupFolioRules?: any[];
+  groupStatusHistory?: any[];
+  groupDocuments?: any[];
   stays: StayRecord[];
   stayOccupants: StayOccupantRecord[];
   complianceTasks: ComplianceTaskRecord[];
@@ -1357,6 +1364,13 @@ export class MemoryDbClient {
     reservations: [],
     reservationRooms: [],
     groupBookings: [],
+    companies: [],
+    groupRooms: [],
+    groupGuests: [],
+    groupPaymentSchedule: [],
+    groupFolioRules: [],
+    groupStatusHistory: [],
+    groupDocuments: [],
     stays: [],
     stayOccupants: [],
     complianceTasks: [],
@@ -3662,6 +3676,13 @@ export class MemoryDbClient {
       reservations: [],
       reservationRooms: [],
       groupBookings: [],
+    companies: [],
+    groupRooms: [],
+    groupGuests: [],
+    groupPaymentSchedule: [],
+    groupFolioRules: [],
+    groupStatusHistory: [],
+    groupDocuments: [],
       stays: [],
       stayOccupants: [],
       complianceTasks: [],
