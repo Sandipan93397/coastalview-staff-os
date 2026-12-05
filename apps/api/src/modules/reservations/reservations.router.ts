@@ -162,11 +162,22 @@ reservationsRouter.post("/search-availability", requireAuth, (req: Request, res:
   }
 
   const allRooms = db.getRooms();
-  const availableRooms = allRooms.filter(r =>
-    r.status !== "blocked" &&
-    r.status !== "maintenance" &&
-    db.isRoomAvailableForStay(r.id, checkInDate, checkOutDate)
-  );
+  const roomTypes = db.getRoomTypes();
+  const availableRooms = allRooms
+    .filter(r =>
+      r.status !== "blocked" &&
+      r.status !== "maintenance" &&
+      db.isRoomAvailableForStay(r.id, checkInDate, checkOutDate)
+    )
+    .map(r => {
+      const rt = roomTypes.find(t => t.id === r.room_type_id);
+      return {
+        ...r,
+        roomNumber: r.room_number,
+        roomTypeName: rt?.name || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe"),
+        baseRatePaise: rt?.base_rate_paise || 250000
+      };
+    });
 
   res.json({ availableRooms });
 });
@@ -186,7 +197,11 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
     advancePaise = 0,
     paymentMode = "Cash",
     advancePaymentMode,
-    specialRequests
+    specialRequests,
+    source = "reception",
+    adultsCount = 2,
+    childrenCount = 0,
+    ratePerNightPaise: customRatePaise
   } = req.body;
 
   const actualMobile = guestMobile || mobile;
@@ -204,7 +219,9 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
   }
 
   const roomType = db.findRoomTypeById(room.room_type_id);
-  const ratePerNight = roomType?.base_rate_paise || 250000;
+  const ratePerNight = customRatePaise !== undefined && Number(customRatePaise) >= 0
+    ? Number(customRatePaise)
+    : (roomType?.base_rate_paise || 250000);
 
   let guest = db.getGuests().find(g => g.mobile === actualMobile);
   if (!guest) {
@@ -241,6 +258,9 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
     if (specialRequests) {
       (reservation as any).special_requests = specialRequests;
     }
+    (reservation as any).source = source || "reception";
+    (reservation as any).adults_count = Number(adultsCount || 2);
+    (reservation as any).children_count = Number(childrenCount || 0);
     db.save();
 
     logAudit({

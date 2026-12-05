@@ -93,7 +93,12 @@ export const ReservationsPage: React.FC = () => {
     checkInDate: new Date().toISOString().split("T")[0],
     checkOutDate: new Date(Date.now() + 86400000).toISOString().split("T")[0],
     advancePaidPaise: 0,
-    paymentMode: "Cash"
+    paymentMode: "Cash",
+    source: "reception",
+    adultsCount: 2,
+    childrenCount: 0,
+    ratePerNightPaise: 0,
+    specialRequests: ""
   });
   const [editForm, setEditForm] = useState({ guestName: "", mobile: "", email: "", notes: "" });
   const [extendDate, setExtendDate] = useState("");
@@ -149,7 +154,12 @@ export const ReservationsPage: React.FC = () => {
         const data = await res.json();
         setAvailableRoomsList(data.availableRooms || []);
         if (data.availableRooms && data.availableRooms.length > 0 && !createForm.roomId) {
-          setCreateForm(prev => ({ ...prev, roomId: data.availableRooms[0].id }));
+          const first = data.availableRooms[0];
+          setCreateForm(prev => ({
+            ...prev,
+            roomId: first.id,
+            ratePerNightPaise: prev.ratePerNightPaise || first.baseRatePaise || 250000
+          }));
         }
       }
     } catch {}
@@ -324,7 +334,39 @@ export const ReservationsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 w-full sm:w-auto">
+        <div className="flex items-center gap-2.5 w-full sm:w-auto flex-wrap">
+          <button
+            onClick={() => {
+              const headers = ["Ref", "Guest", "Mobile", "Room", "Check-In", "Check-Out", "Rate", "Status"];
+              const rows = reservations.map(r => [
+                r.bookingReference || r.id,
+                r.guestName,
+                r.guestMobile,
+                r.rooms?.[0]?.roomNumber || "Unassigned",
+                r.rooms?.[0]?.checkInDate || "",
+                r.rooms?.[0]?.checkOutDate || "",
+                ((r.rooms?.[0]?.ratePerNightPaise || 0) / 100).toFixed(2),
+                r.status
+              ]);
+              const csv = [headers, ...rows].map(row => row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
+              const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `reservations-${new Date().toISOString().slice(0, 10)}.csv`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+            className="px-3 py-1.5 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-xs font-bold text-gray-700"
+          >
+            Export CSV
+          </button>
+          <button
+            onClick={() => navigate("/group-bookings")}
+            className="px-3 py-1.5 rounded-xl border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-xs font-bold text-indigo-800"
+          >
+            👥 Group Bookings
+          </button>
           {/* View mode toggle */}
           <div className="flex bg-gray-100 p-1 rounded-xl border border-gray-200 text-xs font-bold">
             <button
@@ -357,7 +399,12 @@ export const ReservationsPage: React.FC = () => {
                 checkInDate: new Date().toISOString().split("T")[0],
                 checkOutDate: new Date(Date.now() + 86400000).toISOString().split("T")[0],
                 advancePaidPaise: 0,
-                paymentMode: "Cash"
+                paymentMode: "Cash",
+                source: "reception",
+                adultsCount: 2,
+                childrenCount: 0,
+                ratePerNightPaise: 250000,
+                specialRequests: ""
               });
               setCreateModalOpen(true);
             }}
@@ -496,6 +543,11 @@ export const ReservationsPage: React.FC = () => {
                             {res.bookingReference}
                           </span>
                         )}
+                        {res.source && (
+                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                            {res.source}
+                          </span>
+                        )}
                         <span className="text-xs text-gray-400 font-mono">ID: {res.id.slice(-8)}</span>
                       </div>
 
@@ -523,6 +575,11 @@ export const ReservationsPage: React.FC = () => {
                         )}
                       </div>
 
+                      {(res as any).special_requests && (
+                        <div className="text-xs text-amber-800 bg-amber-50 px-2 py-1 rounded border border-amber-200 inline-block">
+                          Note: {(res as any).special_requests}
+                        </div>
+                      )}
                       {res.cancelReason && (
                         <div className="text-xs text-rose-600 italic">
                           Cancellation note: {res.cancelReason} · Fee: {formatPaiseToINR(res.cancellationFeePaise || 0)}
@@ -697,6 +754,63 @@ export const ReservationsPage: React.FC = () => {
         title="📅 New Direct Reservation"
       >
         <form onSubmit={handleCreateSubmit} className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Rate / Night (₹)</label>
+              <input
+                type="number"
+                min="0"
+                value={Math.round((createForm.ratePerNightPaise || 0) / 100)}
+                onChange={e => setCreateForm({ ...createForm, ratePerNightPaise: Math.round(Number(e.target.value) * 100) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Adults</label>
+              <input
+                type="number"
+                min="1"
+                value={createForm.adultsCount}
+                onChange={e => setCreateForm({ ...createForm, adultsCount: Number(e.target.value) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Children</label>
+              <input
+                type="number"
+                min="0"
+                value={createForm.childrenCount}
+                onChange={e => setCreateForm({ ...createForm, childrenCount: Number(e.target.value) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Source</label>
+              <select
+                value={createForm.source}
+                onChange={e => setCreateForm({ ...createForm, source: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+              >
+                <option value="reception">Reception</option>
+                <option value="phone">Phone</option>
+                <option value="walk_in">Walk-in</option>
+                <option value="agent">Agent</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Special Requests / Notes</label>
+            <input
+              type="text"
+              value={createForm.specialRequests}
+              onChange={e => setCreateForm({ ...createForm, specialRequests: e.target.value })}
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              placeholder="e.g. Early check-in, extra pillow, sea-facing"
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-bold text-gray-700 block mb-1">Guest Full Name *</label>
@@ -720,6 +834,63 @@ export const ReservationsPage: React.FC = () => {
                 placeholder="10-digit mobile"
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Rate / Night (₹)</label>
+              <input
+                type="number"
+                min="0"
+                value={Math.round((createForm.ratePerNightPaise || 0) / 100)}
+                onChange={e => setCreateForm({ ...createForm, ratePerNightPaise: Math.round(Number(e.target.value) * 100) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Adults</label>
+              <input
+                type="number"
+                min="1"
+                value={createForm.adultsCount}
+                onChange={e => setCreateForm({ ...createForm, adultsCount: Number(e.target.value) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Children</label>
+              <input
+                type="number"
+                min="0"
+                value={createForm.childrenCount}
+                onChange={e => setCreateForm({ ...createForm, childrenCount: Number(e.target.value) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Source</label>
+              <select
+                value={createForm.source}
+                onChange={e => setCreateForm({ ...createForm, source: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+              >
+                <option value="reception">Reception</option>
+                <option value="phone">Phone</option>
+                <option value="walk_in">Walk-in</option>
+                <option value="agent">Agent</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Special Requests / Notes</label>
+            <input
+              type="text"
+              value={createForm.specialRequests}
+              onChange={e => setCreateForm({ ...createForm, specialRequests: e.target.value })}
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              placeholder="e.g. Early check-in, extra pillow, sea-facing"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -750,7 +921,14 @@ export const ReservationsPage: React.FC = () => {
             <select
               required
               value={createForm.roomId}
-              onChange={e => setCreateForm({ ...createForm, roomId: e.target.value })}
+              onChange={e => {
+                const rm = availableRoomsList.find(x => x.id === e.target.value);
+                setCreateForm({
+                  ...createForm,
+                  roomId: e.target.value,
+                  ratePerNightPaise: rm?.baseRatePaise || createForm.ratePerNightPaise
+                });
+              }}
               className="w-full p-2.5 text-xs border border-gray-300 rounded-xl bg-white"
             >
               {availableRoomsList.length === 0 ? (
@@ -758,11 +936,68 @@ export const ReservationsPage: React.FC = () => {
               ) : (
                 availableRoomsList.map(r => (
                   <option key={r.id} value={r.id}>
-                    Room {r.roomNumber} ({r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe"})
+                    Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")}) — {formatPaiseToINR(r.baseRatePaise || 250000)}/night
                   </option>
                 ))
               )}
             </select>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Rate / Night (₹)</label>
+              <input
+                type="number"
+                min="0"
+                value={Math.round((createForm.ratePerNightPaise || 0) / 100)}
+                onChange={e => setCreateForm({ ...createForm, ratePerNightPaise: Math.round(Number(e.target.value) * 100) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Adults</label>
+              <input
+                type="number"
+                min="1"
+                value={createForm.adultsCount}
+                onChange={e => setCreateForm({ ...createForm, adultsCount: Number(e.target.value) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Children</label>
+              <input
+                type="number"
+                min="0"
+                value={createForm.childrenCount}
+                onChange={e => setCreateForm({ ...createForm, childrenCount: Number(e.target.value) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Source</label>
+              <select
+                value={createForm.source}
+                onChange={e => setCreateForm({ ...createForm, source: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+              >
+                <option value="reception">Reception</option>
+                <option value="phone">Phone</option>
+                <option value="walk_in">Walk-in</option>
+                <option value="agent">Agent</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Special Requests / Notes</label>
+            <input
+              type="text"
+              value={createForm.specialRequests}
+              onChange={e => setCreateForm({ ...createForm, specialRequests: e.target.value })}
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              placeholder="e.g. Early check-in, extra pillow, sea-facing"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -858,7 +1093,7 @@ export const ReservationsPage: React.FC = () => {
               <option value="">-- Choose available room --</option>
               {availableRoomsList.filter(r => r.id !== changeRoomModalRes?.rooms?.[0]?.roomId).map(r => (
                 <option key={r.id} value={r.id}>
-                  Room {r.roomNumber} ({r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe"})
+                  Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")})
                 </option>
               ))}
             </select>
