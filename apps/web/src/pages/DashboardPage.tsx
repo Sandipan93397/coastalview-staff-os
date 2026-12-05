@@ -63,6 +63,13 @@ export const DashboardPage: React.FC = () => {
   const [approvalActionError, setApprovalActionError] = useState<string | null>(null);
   const [guestOrderCounts, setGuestOrderCounts] = useState<{ new: number; on_hold: number }>({ new: 0, on_hold: 0 });
 
+  // Housekeeping Calling (One-Time Alarm) State
+  const [hkCallRoom, setHkCallRoom] = useState<string>("101");
+  const [hkCallReason, setHkCallReason] = useState<string>("Room Cleaning");
+  const [hkCallNote, setHkCallNote] = useState<string>("");
+  const [hkCallSending, setHkCallSending] = useState<boolean>(false);
+  const [hkCallFeedback, setHkCallFeedback] = useState<string | null>(null);
+
   const [summary, setSummary] = useState({
     totalRooms: 16,
     occupiedCount: 0,
@@ -841,6 +848,17 @@ export const DashboardPage: React.FC = () => {
               badgeCount={rooms.filter((r) => r.status === "dirty").length}
               onClick={() => navigate("/housekeeping")}
             />
+            {["owner", "manager", "reception"].includes(user?.role || "") && (
+              <ColourTile
+                title="Call Housekeeping"
+                icon="🔔"
+                colorHex="#0ea5e9"
+                onClick={() => {
+                  const el = document.getElementById("hk-calling-section");
+                  if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+                }}
+              />
+            )}
             <ColourTile
               title="Restaurant"
               icon="🍽️"
@@ -1235,6 +1253,105 @@ export const DashboardPage: React.FC = () => {
             </div>
           )}
         </Card>
+      )}
+
+      {/* Housekeeping Calling Section (One-Time Alarm) — Placed prominently above Floor View */}
+      {["owner", "manager", "reception"].includes(user?.role || "") && (
+        <div id="hk-calling-section">
+          <Card>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <b className="text-sm text-[#14307a] block">🧹 Housekeeping Calling (One-Time Alarm)</b>
+                <p className="text-[11px] text-[#6b7468]">
+                  Ring all on-duty housekeeping staff once for a room or general request (no repeat/escalation loop).
+                </p>
+              </div>
+              {hkCallFeedback && (
+                <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800">
+                  {hkCallFeedback}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center">
+              <select
+                value={hkCallRoom}
+                onChange={e => setHkCallRoom(e.target.value)}
+                className="bg-white border border-[#e1d8c6] rounded-md px-3 py-2 text-xs font-semibold"
+              >
+                <option value="General">General / Lobby</option>
+                {rooms.map(r => (
+                  <option key={r.id} value={r.roomNumber}>
+                    Room {r.roomNumber} ({r.status})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={hkCallReason}
+                onChange={e => setHkCallReason(e.target.value)}
+                className="bg-white border border-[#e1d8c6] rounded-md px-3 py-2 text-xs font-semibold"
+              >
+                <option value="Room Cleaning">Room Cleaning</option>
+                <option value="Fresh Towels / Linen">Fresh Towels / Linen</option>
+                <option value="Water / Amenities">Water / Amenities</option>
+                <option value="Urgent Spill / Cleanup">Urgent Spill / Cleanup</option>
+                <option value="Guest Request">Guest Request</option>
+              </select>
+
+              <input
+                type="text"
+                placeholder="Optional note (e.g. 2 extra towels)"
+                value={hkCallNote}
+                onChange={e => setHkCallNote(e.target.value)}
+                className="bg-white border border-[#e1d8c6] rounded-md px-3 py-2 text-xs"
+              />
+
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={hkCallSending}
+                onClick={async () => {
+                  setHkCallSending(true);
+                  setHkCallFeedback(null);
+                  try {
+                    const roomLabel = hkCallRoom === "General" ? "General / Lobby" : `Room ${hkCallRoom}`;
+                    const summaryText = hkCallNote.trim() ? `${hkCallReason} — ${hkCallNote.trim()}` : hkCallReason;
+                    const res = await fetch("/api/v1/alarms", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        title: `Housekeeping Call: ${roomLabel} (${hkCallReason})`,
+                        description: summaryText,
+                        category: "housekeeping",
+                        alarmType: "housekeeping_call",
+                        urgency: "normal",
+                        targetRoles: ["housekeeping"],
+                        roomNumber: hkCallRoom === "General" ? undefined : hkCallRoom,
+                        itemsSummary: summaryText,
+                        oneTime: true,
+                        decisionReason: "manager_housekeeping_one_time_call"
+                      })
+                    });
+                    if (res.ok) {
+                      setHkCallFeedback(`✓ 1-Time Alarm sent to Housekeeping (${roomLabel})`);
+                      setHkCallNote("");
+                      setTimeout(() => setHkCallFeedback(null), 5000);
+                    } else {
+                      const err = await res.json().catch(() => ({}));
+                      setHkCallFeedback(err.error || "Failed to send call alarm");
+                    }
+                  } finally {
+                    setHkCallSending(false);
+                  }
+                }}
+                className="font-bold py-2"
+              >
+                {hkCallSending ? "Calling..." : "🔔 Call Housekeeping (1-Time)"}
+              </Button>
+            </div>
+          </Card>
+        </div>
       )}
 
       {/* 16 Rooms Across 2 Floors Interactive Floor Plan */}

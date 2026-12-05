@@ -9,6 +9,7 @@ import { getRoutingSettings } from "../routing/routing.settings.js";
 import {
   addSseClient,
   removeSseClient,
+  replayEventsSince,
   broadcastAlarmEvent as sseBroadcastAlarmEvent,
   SSEClient
 } from "./alarm-broadcaster.js";
@@ -91,12 +92,6 @@ function resolveSessionUser(req: Request): { userId?: string; role?: string } {
 
 // 1. Real-time Server-Sent Events (SSE) Stream
 alarmsRouter.get("/stream", (req: Request, res: Response) => {
-  res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-  res.setHeader("Connection", "keep-alive");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.flushHeaders();
-
   const resolved = resolveSessionUser(req);
   const clientId = "sse_" + Math.random().toString(36).substring(2, 9);
   const client: SSEClient = {
@@ -106,7 +101,16 @@ alarmsRouter.get("/stream", (req: Request, res: Response) => {
     role: resolved.role
   };
 
-  addSseClient(client);
+  if (!addSseClient(client)) {
+    res.setHeader("Retry-After", "5");
+    return res.status(503).json({ error: "Too many active live streams; please retry shortly." });
+  }
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
 
   // Send initial handshake
   res.write(
@@ -117,6 +121,14 @@ alarmsRouter.get("/stream", (req: Request, res: Response) => {
       timestamp: new Date().toISOString()
     })}\n\n`
   );
+
+  // Replay missed events if client reconnected with Last-Event-ID
+  const lastEventId = typeof req.headers["last-event-id"] === "string"
+    ? req.headers["last-event-id"]
+    : typeof req.query.lastEventId === "string"
+    ? req.query.lastEventId
+    : undefined;
+  replayEventsSince(lastEventId, client);
 
   // Keepalive ping every 20s so reverse proxies & mobile networks keep SSE healthy
   const keepalive = setInterval(() => {
@@ -129,12 +141,16 @@ alarmsRouter.get("/stream", (req: Request, res: Response) => {
   }, 20_000);
   if (keepalive.unref) keepalive.unref();
 
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     clearInterval(keepalive);
     removeSseClient(client);
   };
 
   req.on("close", cleanup);
+  res.on("close", cleanup);
   req.on("error", cleanup);
   res.on("error", cleanup);
 });

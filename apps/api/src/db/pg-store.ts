@@ -35,13 +35,17 @@ export function setPostgresStorePoolForTest(customPool: pg.Pool | null): void {
 function getPool(): pg.Pool {
   if (testPoolOverride) return testPoolOverride;
   if (!pool) {
+    const maxConns = Math.max(2, Number(process.env.PG_POOL_MAX || 10));
     pool = new pg.Pool({
       connectionString: config.DATABASE_URL,
-      max: 15,
+      max: maxConns,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 8_000,
       query_timeout: 8_000,
       statement_timeout: 8_000
+    });
+    pool.on("error", (err) => {
+      console.error("[PG-Store] Unexpected idle pool client error (recovered):", err.message);
     });
   }
   return pool;
@@ -989,12 +993,27 @@ export async function refreshAuthFromPostgres(targetDb: MemoryDbClient): Promise
   }
 }
 
+async function connectWithRetry(maxAttempts = 8): Promise<pg.PoolClient> {
+  let lastErr: any;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await getPool().connect();
+    } catch (err) {
+      lastErr = err;
+      const delayMs = Math.min(30_000, 1000 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 500);
+      console.warn(`[PG-Store] Connect attempt ${attempt}/${maxAttempts} failed (${(err as Error).message}). Retrying in ${delayMs}ms...`);
+      await new Promise(r => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 export async function initPostgresRuntimeStore(targetDb: MemoryDbClient): Promise<void> {
   if (!isPostgresStoreEnabled()) return;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    const client = await getPool().connect();
+    const client = await connectWithRetry();
     try {
       await ensureSnapshotTable(client);
       await hydrateFromPostgres(targetDb, client);

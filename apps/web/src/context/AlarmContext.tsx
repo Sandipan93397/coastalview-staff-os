@@ -178,73 +178,92 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setSseStatus(navigator.onLine ? "reconnecting" : "offline");
     fetchActiveAlarms();
 
-    const eventSource = new EventSource("/api/v1/alarms/stream");
+    let closed = false;
+    let eventSource: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
+    let lastEventId = "";
 
-    eventSource.onopen = () => {
-      setSseStatus("live");
-      // Full resync on connect / reconnect so no missed or stale state lingers
-      resyncAll();
-    };
+    const connectSse = () => {
+      if (closed) return;
+      const url = lastEventId ? `/api/v1/alarms/stream?lastEventId=${encodeURIComponent(lastEventId)}` : "/api/v1/alarms/stream";
+      eventSource = new EventSource(url);
 
-    eventSource.onmessage = event => {
-      try {
-        const payload: AlarmEventPayload = JSON.parse(event.data);
+      eventSource.onopen = () => {
+        reconnectAttempt = 0;
         setSseStatus("live");
+        resyncAll();
+      };
 
-        if ((payload as any).type === "connected") {
-          setLastSyncAt(new Date().toISOString());
-          return;
-        }
+      eventSource.onmessage = event => {
+        if (event.lastEventId) lastEventId = event.lastEventId;
+        try {
+          const payload: AlarmEventPayload = JSON.parse(event.data);
+          setSseStatus("live");
 
-        if (payload.type === "kitchen_updated") {
-          notifyKitchenSubscribers();
-          return;
-        }
-
-        // Strict target check: ignore events targeted to other users
-        if (payload.targetUserIds && payload.targetUserIds.length > 0 && !payload.targetUserIds.includes(user.id)) {
-          return;
-        }
-
-        if (payload.type === "alarm_created" || payload.type === "alarm_escalated") {
-          // Verify against server-enforced /alarms/active rather than blindly ringing
-          fetchActiveAlarms();
-          notifyKitchenSubscribers();
-          if (payload.type === "alarm_escalated") {
-            setExplicitlyMutedAlarmIds(prev => {
-              if (prev.has(payload.alarm.id)) {
-                const next = new Set(prev);
-                next.delete(payload.alarm.id);
-                savePersistedMutedIds(next);
-                return next;
-              }
-              return prev;
-            });
+          if ((payload as any).type === "connected") {
+            setLastSyncAt(new Date().toISOString());
+            return;
           }
-        } else if (payload.type === "alarm_taken") {
-          setActiveAlarms(prev => prev.filter(a => a.id !== payload.alarm.id));
-          notifyKitchenSubscribers();
-          setClaimedNotification(payload.message || payload.alarm.title || `Taken by ${payload.alarm.claimedByName || "colleague"}`);
-        } else if (
-          payload.type === "alarm_silenced" ||
-          payload.type === "alarm_claimed" ||
-          payload.type === "alarm_resolved" ||
-          payload.type === "alarm_seen"
-        ) {
-          setActiveAlarms(prev => prev.filter(a => a.id !== payload.alarm.id));
-          notifyKitchenSubscribers();
-          if (payload.type === "alarm_claimed" && payload.alarm.claimedByName) {
-            setClaimedNotification(`Silenced! ${payload.alarm.title} claimed by ${payload.alarm.claimedByName}`);
+
+          if (payload.type === "kitchen_updated") {
+            notifyKitchenSubscribers();
+            return;
           }
+
+          // Strict target check: ignore events targeted to other users
+          if (payload.targetUserIds && payload.targetUserIds.length > 0 && !payload.targetUserIds.includes(user.id)) {
+            return;
+          }
+
+          if (payload.type === "alarm_created" || payload.type === "alarm_escalated") {
+            fetchActiveAlarms();
+            notifyKitchenSubscribers();
+            if (payload.type === "alarm_escalated") {
+              setExplicitlyMutedAlarmIds(prev => {
+                if (prev.has(payload.alarm.id)) {
+                  const next = new Set(prev);
+                  next.delete(payload.alarm.id);
+                  savePersistedMutedIds(next);
+                  return next;
+                }
+                return prev;
+              });
+            }
+          } else if (payload.type === "alarm_taken") {
+            setActiveAlarms(prev => prev.filter(a => a.id !== payload.alarm.id));
+            notifyKitchenSubscribers();
+            setClaimedNotification(payload.message || payload.alarm.title || `Taken by ${payload.alarm.claimedByName || "colleague"}`);
+          } else if (
+            payload.type === "alarm_silenced" ||
+            payload.type === "alarm_claimed" ||
+            payload.type === "alarm_resolved" ||
+            payload.type === "alarm_seen"
+          ) {
+            setActiveAlarms(prev => prev.filter(a => a.id !== payload.alarm.id));
+            notifyKitchenSubscribers();
+            if (payload.type === "alarm_claimed" && payload.alarm.claimedByName) {
+              setClaimedNotification(`Silenced! ${payload.alarm.title} claimed by ${payload.alarm.claimedByName}`);
+            }
+          }
+        } catch {
+          // Safe json parse catch
         }
-      } catch {
-        // Safe json parse catch
-      }
+      };
+
+      eventSource.onerror = () => {
+        eventSource?.close();
+        eventSource = null;
+        if (closed) return;
+        setSseStatus(navigator.onLine ? "reconnecting" : "offline");
+        reconnectAttempt += 1;
+        const baseDelay = Math.min(30_000, 1000 * Math.pow(2, reconnectAttempt - 1));
+        const jitter = Math.floor(Math.random() * 1500);
+        reconnectTimer = setTimeout(connectSse, baseDelay + jitter);
+      };
     };
 
-    eventSource.onerror = () => {
-      setSseStatus(navigator.onLine ? "reconnecting" : "offline");
-    };
+    connectSse();
 
     const handleResume = () => {
       if (document.visibilityState === "hidden") return;
@@ -264,13 +283,16 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     window.addEventListener("offline", handleOffline);
     window.addEventListener("coastal:app-resume", handleResume as EventListener);
 
-    // 30-second safety-net resync
+    // 30-second safety-net resync (skipped when tab is hidden)
     const safetyTimer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       resyncAll();
     }, 30_000);
 
     return () => {
-      eventSource.close();
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      eventSource?.close();
       clearInterval(safetyTimer);
       window.removeEventListener("focus", handleResume);
       document.removeEventListener("visibilitychange", handleResume);

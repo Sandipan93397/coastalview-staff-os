@@ -6,6 +6,19 @@ import { chromium, Browser } from "playwright";
 import { PrintFormat, PrintInvoiceData } from "@coastal-view/shared";
 
 let browserInstance: Browser | null = null;
+let browserIdleTimer: NodeJS.Timeout | null = null;
+
+function scheduleBrowserIdleClose() {
+  if (browserIdleTimer) clearTimeout(browserIdleTimer);
+  browserIdleTimer = setTimeout(async () => {
+    if (browserInstance) {
+      const b = browserInstance;
+      browserInstance = null;
+      await b.close().catch(() => {});
+    }
+  }, 5 * 60 * 1000);
+  if (browserIdleTimer.unref) browserIdleTimer.unref();
+}
 
 function findChromiumExecutable(): string | undefined {
   const envPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.PUPPETEER_EXECUTABLE_PATH;
@@ -50,6 +63,7 @@ async function getBrowser(): Promise<Browser> {
       args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
     });
   }
+  scheduleBrowserIdleClose();
   return browserInstance;
 }
 

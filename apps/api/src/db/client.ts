@@ -1741,13 +1741,60 @@ export class MemoryDbClient {
     };
   }
 
+  private saveTimer: NodeJS.Timeout | null = null;
+  private isWriting = false;
+  private pendingWrite = false;
+
+  public flushSync() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (!this.filePath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+      const tmpPath = `${this.filePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(this.data), "utf-8");
+      fs.renameSync(tmpPath, this.filePath);
+    } catch (err) {
+      console.error("Could not persist DB state", err);
+    }
+  }
+
+  private async flushAsync() {
+    if (!this.filePath) return;
+    if (this.isWriting) {
+      this.pendingWrite = true;
+      return;
+    }
+    this.isWriting = true;
+    try {
+      await fs.promises.mkdir(path.dirname(this.filePath), { recursive: true });
+      const tmpPath = `${this.filePath}.tmp`;
+      await fs.promises.writeFile(tmpPath, JSON.stringify(this.data), "utf-8");
+      await fs.promises.rename(tmpPath, this.filePath);
+    } catch (err) {
+      console.error("Could not persist DB state", err);
+    } finally {
+      this.isWriting = false;
+      if (this.pendingWrite) {
+        this.pendingWrite = false;
+        void this.flushAsync();
+      }
+    }
+  }
+
   public save() {
     if (this.filePath) {
-      try {
-        fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-        fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2), "utf-8");
-      } catch (err) {
-        console.error("Could not persist DB state", err);
+      // Tests expect synchronous persistence; runtime coalesces writes atomically off the hot path
+      if (process.env.NODE_ENV === "test") {
+        this.flushSync();
+      } else if (!this.saveTimer) {
+        this.saveTimer = setTimeout(() => {
+          this.saveTimer = null;
+          void this.flushAsync();
+        }, 150);
+        if (this.saveTimer.unref) this.saveTimer.unref();
       }
     }
     if (this.saveHook) {
@@ -3445,6 +3492,7 @@ export class MemoryDbClient {
       also_alerted_names: Array.isArray((payload as any).alsoAlertedNames) ? (payload as any).alsoAlertedNames : undefined,
       is_own_order: Boolean((payload as any).isOwnOrder),
       is_test: Boolean((payload as any).isTest),
+      one_time: Boolean((payload as any).oneTime),
       created_at: now,
       updated_at: now
     };
@@ -3523,6 +3571,8 @@ export class MemoryDbClient {
 
     for (const alarm of this.data.alarms) {
       if (alarm.status !== "active" || alarm.is_test) continue;
+      // One-time call alarms ring once and never escalate/repeat
+      if ((alarm as any).one_time) continue;
       // Do not escalate targeted routing-offer alarms directly (smart routing handles offer fallback & escalation)
       if (alarm.offer_id) continue;
       // Do not escalate alarms whose linked order or KOT is closed/cancelled/on hold

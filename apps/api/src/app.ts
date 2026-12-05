@@ -52,6 +52,13 @@ import {
 import { db } from "./db/client.js";
 import { checkPostgresHealth } from "./db/pg-health.js";
 import { requireAuth } from "./middleware/auth.js";
+import { monitoringRouter, publicStatusRouter } from "./modules/monitoring/monitoring.router.js";
+import {
+  getRuntimeMetrics,
+  isSafeModeActive,
+  recordHttpSample,
+  recordIncident
+} from "./modules/monitoring/runtime-health.service.js";
 
 export const app = express();
 
@@ -205,21 +212,27 @@ const guestSafetyNetIpLimiter = rateLimit({
 });
 app.use("/api/v1/guest", guestSafetyNetIpLimiter);
 
-// Health check (liveness) with UTC and IST timestamps + build version stamp
+// Health check (liveness) with UTC and IST timestamps + build version stamp + runtime health
 app.get("/health", (req, res) => {
   const now = new Date();
   const istString = now.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+  const metrics = getRuntimeMetrics();
   res.json({
     status: "healthy",
     version: config.APP_BUILD_VERSION || APP_BUNDLE_VERSION,
     uptime: process.uptime(),
     timestampUTC: now.toISOString(),
     timestampIST: istString,
+    safeMode: metrics.safeMode,
+    lastRestartReason: metrics.lastRestartReason,
+    heapUsedMb: metrics.memory.heapUsedMb,
+    eventLoopLagP99Ms: metrics.eventLoopLagP99Ms,
+    sseClients: metrics.sseClients,
     hotel: "Coastal View Luxury Stay & Dining"
   });
 });
 
-// Readiness check (database, queue, storage)
+// Readiness check (database, queue, storage, worker heartbeat)
 app.get("/ready", async (req, res) => {
   const dbCheck = config.DATABASE_DIALECT === "postgres"
     ? await checkPostgresHealth()
@@ -234,13 +247,16 @@ app.get("/ready", async (req, res) => {
     storageOk = false;
   }
 
-  const ready = dbCheck.ok && storageOk;
+  const metrics = getRuntimeMetrics();
+  const ready = dbCheck.ok && storageOk && metrics.worker.healthy;
   res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not_ready",
     version: config.APP_BUILD_VERSION || APP_BUNDLE_VERSION,
+    safeMode: metrics.safeMode,
     checks: {
       database: dbCheck,
       queue: { mode: config.ENABLE_PGBOSS ? "pg-boss" : "in-process" },
+      worker: metrics.worker,
       storage: { ok: storageOk }
     }
   });
@@ -323,12 +339,26 @@ app.get("/api/v1/settings/public", (req, res) => {
   res.json({ settings: settingsObj });
 });
 
-// Never serve stale cached data for API endpoints and expose bundle version for WebView cache checks
-app.use("/api", (_req, res, next) => {
+// Never serve stale cached data for API endpoints and expose bundle version + safe-mode headers
+app.use("/api", (req, res, next) => {
+  res.on("finish", () => recordHttpSample(res.statusCode));
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.setHeader("Pragma", "no-cache");
   res.setHeader("X-App-Bundle-Version", APP_BUNDLE_VERSION);
   res.setHeader("X-Data-Epoch", String(Number(db.getSettingValue<number>("data_epoch", 1)) || 1));
+  if (isSafeModeActive()) {
+    res.setHeader("X-Safe-Mode", "true");
+  }
+  next();
+});
+
+// Safe Mode load-shedding for heavy analytics/reports while keeping core PMS, orders, payments & alarms alive
+app.use("/api/v1/reports", (_req, res, next) => {
+  if (isSafeModeActive()) {
+    return res.status(503).json({
+      error: "Safe Mode is active due to high load. Heavy reports are temporarily paused while check-in, orders, payments, and alarms remain active."
+    });
+  }
   next();
 });
 
@@ -375,6 +405,8 @@ app.use("/api/v1/companies", companiesRouter);
 app.use("/api/v1/public/rooming-list", publicRoomingListRouter);
 app.use("/api/v1/public/verify-invoice", publicVerifyInvoiceRouter);
 app.use("/api/v1/public/member-upload", publicMemberUploadRouter);
+app.use("/api/v1/public/status", publicStatusRouter);
+app.use("/api/v1/monitoring", monitoringRouter);
 app.use("/api/v1/kitchen/group-meals", kitchenGroupMealsRouter);
 
 // Single-server static frontend serving (used on Hostinger Node.js & Windows Cloudflare Tunnel).
@@ -410,7 +442,14 @@ if (config.NODE_ENV !== "test" && process.env.SERVE_WEB_DIST !== "false") {
   }
 }
 
-app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error("Unhandled error:", err);
-  res.status(500).json({ error: "Internal server error" });
+  recordIncident({
+    startedAt: new Date().toISOString(),
+    severity: "critical",
+    component: "express_route",
+    cause: `${req.method} ${req.path}: ${err?.message || "Internal server error"}`
+  });
+  if (res.headersSent) return;
+  res.status(err?.status || 500).json({ error: "Internal server error" });
 });
