@@ -167,6 +167,7 @@ export interface CreateGroupMealPayload {
   discountReason?: string;
   depositPaise?: number;
   waiterNote?: string;
+  serveImmediately?: boolean;
 }
 
 export function createGroupMeal(
@@ -376,6 +377,9 @@ export function createGroupMeal(
     entityId: groupId,
     reason: `Scheduled group meal on ${payload.mealDate} ${payload.mealTime} (${totalHeadcount} Pax)`
   });
+  if (payload.serveImmediately && !requiresApproval) {
+    return markGroupMealServed(groupId, mealId, staffUserId);
+  }
   return listGroupMeals(groupId).find(m => m.id === mealId)!;
 }
 
@@ -508,21 +512,47 @@ export function markGroupMealServed(groupId: string, mealId: string, staffUserId
   meal.status = "served";
   meal.updated_at = now;
 
-  // Post to group folio ONLY when SERVED
+  // Post to group folio ONLY when SERVED (itemized menu dishes for Final Invoice)
   if (!meal.folio_posted_at) {
     meal.folio_posted_at = now;
     const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
     if (gb) {
-      gb.extras_json = [
-        ...(gb.extras_json || []),
-        {
-          description: `Group Meal (${meal.meal_date} ${meal.meal_time}, ${meal.adults_count + meal.children_count} Pax)`,
+      const mealItems = (db.data.groupMealItems || []).filter((i: any) => i.group_meal_id === mealId);
+      const extrasToAdd: any[] = [];
+      if (meal.selection_mode === "a_la_carte" && mealItems.length > 0) {
+        for (const mi of mealItems) {
+          const unitP = mi.override_price_paise !== null && mi.override_price_paise !== undefined ? mi.override_price_paise : mi.unit_price_paise;
+          const variantLabel = mi.variant_name ? ` (${mi.variant_name})` : "";
+          extrasToAdd.push({
+            description: `Group Food — ${mi.menu_item_name}${variantLabel} × ${mi.quantity} (${meal.meal_date} ${meal.meal_time})`,
+            categoryId: "restaurant_food",
+            unitPricePaise: unitP,
+            quantity: mi.quantity,
+            sourceMealId: mealId
+          });
+        }
+        if ((meal.discount_paise || 0) > 0) {
+          extrasToAdd.push({
+            description: `Group Food Discount (${meal.meal_date} ${meal.meal_time})`,
+            categoryId: "restaurant_food",
+            unitPricePaise: -Math.abs(meal.discount_paise),
+            quantity: 1,
+            sourceMealId: mealId
+          });
+        }
+      } else {
+        const smName = meal.set_menu_id
+          ? (db.data.setMenus || []).find((s: any) => s.id === meal.set_menu_id)?.name || "Set Menu"
+          : "Group Meal";
+        extrasToAdd.push({
+          description: `Group Food — ${smName} (${meal.meal_date} ${meal.meal_time}, ${meal.adults_count + meal.children_count} Pax)`,
           categoryId: "restaurant_food",
           unitPricePaise: Math.max(0, meal.total_paise - meal.tax_paise),
           quantity: 1,
           sourceMealId: mealId
-        }
-      ];
+        });
+      }
+      gb.extras_json = [...(gb.extras_json || []), ...extrasToAdd];
     }
   }
 

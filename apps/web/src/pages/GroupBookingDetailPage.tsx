@@ -58,6 +58,7 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [selectedSetMenuId, setSelectedSetMenuId] = useState("");
   const [selectedMenuItemId, setSelectedMenuItemId] = useState("");
   const [selectedMenuItemQty, setSelectedMenuItemQty] = useState(11);
+  const [mealCartItems, setMealCartItems] = useState<Array<{ menuItemId: string; menuItemName: string; unitPricePaise: number; quantity: number }>>([]);
   const [dietVeg, setDietVeg] = useState(4);
   const [dietNonVeg, setDietNonVeg] = useState(7);
   const [dietJain, setDietJain] = useState(0);
@@ -302,45 +303,127 @@ export const GroupBookingDetailPage: React.FC = () => {
                   ))}
                 </select>
               ) : (
-                <>
-                  <select value={selectedMenuItemId} onChange={e => setSelectedMenuItemId(e.target.value)} className="p-1.5 border rounded bg-white">
+                <div className="sm:col-span-2 flex gap-1.5">
+                  <select value={selectedMenuItemId} onChange={e => setSelectedMenuItemId(e.target.value)} className="flex-1 p-1.5 border rounded bg-white">
                     {menuItems.map(mi => (
-                      <option key={mi.id} value={mi.id}>{mi.name} ({fmtRs(mi.price_paise)})</option>
+                      <option key={mi.id} value={mi.id}>{mi.name} ({fmtRs(mi.pricePaise ?? mi.price_paise ?? 0)})</option>
                     ))}
                   </select>
-                  <input type="number" min={1} value={selectedMenuItemQty} onChange={e => setSelectedMenuItemQty(Number(e.target.value))} className="p-1.5 border rounded bg-white" placeholder="Qty" />
-                </>
+                  <input type="number" min={1} value={selectedMenuItemQty} onChange={e => setSelectedMenuItemQty(Number(e.target.value))} className="w-16 p-1.5 border rounded bg-white" placeholder="Qty" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const mi = menuItems.find(x => x.id === selectedMenuItemId);
+                      if (!mi) return;
+                      const price = mi.pricePaise ?? mi.price_paise ?? 0;
+                      setMealCartItems(prev => {
+                        const existing = prev.find(p => p.menuItemId === mi.id);
+                        if (existing) {
+                          return prev.map(p => (p.menuItemId === mi.id ? { ...p, quantity: p.quantity + Math.max(1, selectedMenuItemQty) } : p));
+                        }
+                        return [...prev, { menuItemId: mi.id, menuItemName: mi.name, unitPricePaise: price, quantity: Math.max(1, selectedMenuItemQty) }];
+                      });
+                    }}
+                    className="px-2.5 py-1.5 bg-emerald-700 text-white rounded font-bold whitespace-nowrap"
+                  >
+                    + Add Dish
+                  </button>
+                </div>
+              )}
+              {mealMode === "a_la_carte" && mealCartItems.length > 0 && (
+                <div className="sm:col-span-4 p-2 bg-white border rounded space-y-1">
+                  <div className="font-bold text-[#14307a]">Selected Menu Items ({mealCartItems.length})</div>
+                  {mealCartItems.map(ci => (
+                    <div key={ci.menuItemId} className="flex justify-between items-center text-[11px]">
+                      <span>{ci.menuItemName} × {ci.quantity} ({fmtRs(ci.unitPricePaise * ci.quantity)})</span>
+                      <button
+                        type="button"
+                        onClick={() => setMealCartItems(prev => prev.filter(x => x.menuItemId !== ci.menuItemId))}
+                        className="text-red-600 font-bold"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
               )}
               <input type="number" placeholder="Veg Count" value={dietVeg} onChange={e => setDietVeg(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
               <input type="number" placeholder="Non-Veg Count" value={dietNonVeg} onChange={e => setDietNonVeg(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
               <input type="number" placeholder="Jain Count" value={dietJain} onChange={e => setDietJain(Number(e.target.value))} className="p-1.5 border rounded bg-white" />
               <input placeholder="Allergy Note (shown large on KOT)" value={allergyNote} onChange={e => setAllergyNote(e.target.value)} className="p-1.5 border rounded bg-white" />
-              <button
-                onClick={() =>
-                  runAction(
-                    `/api/v1/group-bookings/${group.id}/meals`,
-                    {
-                      mealDate,
-                      mealTime,
-                      place: mealPlace,
-                      adultsCount: mealAdults,
-                      childrenCount: mealChildren,
-                      selectionMode: mealMode,
-                      setMenuId: mealMode === "set_menu" ? selectedSetMenuId : undefined,
-                      items: mealMode === "a_la_carte" && selectedMenuItemId ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }] : [],
-                      dietVeg,
-                      dietNonVeg,
-                      dietJain,
-                      allergyNote,
-                      shortageAction: "will_purchase"
-                    },
-                    "Group meal scheduled (no kitchen alarm until prep time)."
-                  )
-                }
-                className="sm:col-span-4 py-2 bg-[#14307a] text-white font-bold rounded-lg"
-              >
-                + Schedule Group Meal
-              </button>
+              <div className="sm:col-span-4 flex flex-wrap gap-2">
+                <button
+                  onClick={async () => {
+                    const itemsPayload =
+                      mealMode === "a_la_carte"
+                        ? mealCartItems.length > 0
+                          ? mealCartItems.map(c => ({ menuItemId: c.menuItemId, quantity: c.quantity }))
+                          : selectedMenuItemId
+                          ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }]
+                          : []
+                        : [];
+                    const ok = await runAction(
+                      `/api/v1/group-bookings/${group.id}/meals`,
+                      {
+                        mealDate,
+                        mealTime,
+                        place: mealPlace,
+                        adultsCount: mealAdults,
+                        childrenCount: mealChildren,
+                        selectionMode: mealMode,
+                        setMenuId: mealMode === "set_menu" ? selectedSetMenuId : undefined,
+                        items: itemsPayload,
+                        dietVeg,
+                        dietNonVeg,
+                        dietJain,
+                        allergyNote,
+                        shortageAction: "will_purchase"
+                      },
+                      "Group meal scheduled (posts to final invoice when served)."
+                    );
+                    if (ok) setMealCartItems([]);
+                  }}
+                  className="flex-1 py-2 px-3 bg-[#14307a] text-white font-bold rounded-lg"
+                >
+                  + Schedule Group Meal
+                </button>
+                <button
+                  onClick={async () => {
+                    const itemsPayload =
+                      mealMode === "a_la_carte"
+                        ? mealCartItems.length > 0
+                          ? mealCartItems.map(c => ({ menuItemId: c.menuItemId, quantity: c.quantity }))
+                          : selectedMenuItemId
+                          ? [{ menuItemId: selectedMenuItemId, quantity: selectedMenuItemQty }]
+                          : []
+                        : [];
+                    const ok = await runAction(
+                      `/api/v1/group-bookings/${group.id}/meals`,
+                      {
+                        mealDate,
+                        mealTime,
+                        place: mealPlace,
+                        adultsCount: mealAdults,
+                        childrenCount: mealChildren,
+                        selectionMode: mealMode,
+                        setMenuId: mealMode === "set_menu" ? selectedSetMenuId : undefined,
+                        items: itemsPayload,
+                        dietVeg,
+                        dietNonVeg,
+                        dietJain,
+                        allergyNote,
+                        shortageAction: "will_purchase",
+                        serveImmediately: true
+                      },
+                      "Menu order added & posted to final invoice!"
+                    );
+                    if (ok) setMealCartItems([]);
+                  }}
+                  className="flex-1 py-2 px-3 bg-emerald-700 text-white font-bold rounded-lg"
+                >
+                  + Add Menu Order & Post to Final Invoice
+                </button>
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -352,7 +435,13 @@ export const GroupBookingDetailPage: React.FC = () => {
                     </div>
                     <div className="text-[11px] text-[#6b7468]">
                       Diet: Veg {m.diet_veg}, Non-Veg {m.diet_non_veg}, Jain {m.diet_jain} {m.allergy_note ? `| Allergy: ${m.allergy_note}` : ""} · Total {fmtRs(m.total_paise)}
+                      {m.folio_posted_at && <span className="ml-2 text-emerald-700 font-bold">✓ In Final Invoice</span>}
                     </div>
+                    {(m.items || []).length > 0 && (
+                      <div className="text-[11px] text-[#14307a] mt-0.5">
+                        Menu: {m.items.map((it: any) => `${it.menu_item_name} × ${it.quantity}`).join(", ")}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-bold uppercase text-[10px]">{m.status}</span>

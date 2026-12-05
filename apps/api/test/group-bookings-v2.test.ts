@@ -333,4 +333,58 @@ describe("Group Bookings v2 — Food, Services, Members, Vault & Improved Invoic
     const cRes = await request(app).get("/api/v1/kitchen/group-meals/upcoming").set("Cookie", cook.cookie);
     expect(cRes.status).toBe(200);
   });
+
+  it("5. Group Food multi-item menu order (Chilli Chicken + Veg Thali) adds itemized dishes to Final Invoice", async () => {
+    const manager = issueSession("manager");
+    const room = db.getRooms()[0];
+    const grp = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Foodie Group", mobile: "9800055667" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "phone",
+        checkInAt: "2026-12-19T12:00:00+05:30",
+        checkOutAt: "2026-12-20T09:30:00+05:30",
+        rooms: [{ roomId: room.id, appliedRatePaise: 250000 }]
+      },
+      manager.userId
+    );
+
+    db.data.menuItems.push(
+      { id: "m_cc", name: "Chilli Chicken", price_paise: 25000 } as any,
+      { id: "m_vt", name: "Veg Thali", price_paise: 20000 } as any
+    );
+
+    const meal = createGroupMeal(
+      grp.group.id,
+      {
+        mealDate: "2026-12-19",
+        mealTime: "13:30",
+        place: "restaurant",
+        adultsCount: 10,
+        selectionMode: "a_la_carte",
+        items: [
+          { menuItemId: "m_cc", quantity: 6 },
+          { menuItemId: "m_vt", quantity: 4 }
+        ],
+        serveImmediately: true
+      },
+      manager.userId,
+      "manager"
+    );
+
+    expect(meal.status).toBe("served");
+    expect(meal.folio_posted_at).toBeTruthy();
+
+    const co = checkOutGroup(grp.group.id, { paymentMode: "UPI", userRole: "manager" }, manager.userId);
+    const descriptions = (co.invoice.items || []).map((i: any) => i.description);
+    expect(descriptions.some((d: string) => d.includes("Chilli Chicken"))).toBe(true);
+    expect(descriptions.some((d: string) => d.includes("Veg Thali"))).toBe(true);
+    // Room 2500 + Chilli Chicken 1500 + Veg Thali 800 = 4800 (480000 paise) taxable
+    expect(co.invoice.subtotal_paise).toBe(480000);
+
+    const pdf = await generateImprovedGroupInvoicePdf(grp.group.id, { format: "a4", mode: "detailed" });
+    expect(pdf.buffer.subarray(0, 4).toString()).toBe("%PDF");
+  });
 });

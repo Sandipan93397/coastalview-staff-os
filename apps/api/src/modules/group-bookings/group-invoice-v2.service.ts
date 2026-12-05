@@ -97,10 +97,18 @@ export async function generateImprovedGroupInvoicePdf(
 
     // Group items by section
     const items = invoice.items || [];
+    const isFoodDesc = (d: string) => {
+      const s = d.toLowerCase();
+      return s.includes("group food") || s.includes("meal") || s.includes("order") || s.includes("restaurant");
+    };
+    const isServiceDesc = (d: string) => {
+      const s = d.toLowerCase();
+      return s.includes("bonfire") || s.includes("service") || s.includes("pickup") || s.includes("decoration") || s.includes("laundry") || s.includes("cake");
+    };
     const sections = [
-      { key: "accommodation", title: "1. ACCOMMODATION CHARGES", match: (i: any) => !String(i.description).toLowerCase().includes("meal") && !String(i.description).toLowerCase().includes("order") && !String(i.description).toLowerCase().includes("bonfire") },
-      { key: "food", title: "2. RESTAURANT & GROUP FOOD", match: (i: any) => String(i.description).toLowerCase().includes("meal") || String(i.description).toLowerCase().includes("order") },
-      { key: "services", title: "3. SERVICES & EXTRAS", match: (i: any) => String(i.description).toLowerCase().includes("bonfire") || String(i.description).toLowerCase().includes("service") }
+      { key: "accommodation", title: "1. ACCOMMODATION CHARGES", match: (i: any) => !isFoodDesc(String(i.description || "")) && !isServiceDesc(String(i.description || "")) },
+      { key: "food", title: "2. RESTAURANT & GROUP FOOD", match: (i: any) => isFoodDesc(String(i.description || "")) },
+      { key: "services", title: "3. SERVICES & EXTRAS", match: (i: any) => isServiceDesc(String(i.description || "")) }
     ];
 
     for (const sec of sections) {
