@@ -9,6 +9,22 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 
+const CSV_BOM = "\uFEFF";
+
+function csvCell(val: unknown): string {
+  const s = String(val ?? "");
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+function escapeHtml(val: unknown): string {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function decryptIdNumber(stored: string | null | undefined): string | null {
   if (!stored) return null;
   if (stored.startsWith("enc_")) return stored.slice(4);
@@ -136,7 +152,7 @@ reportsRouter.get("/gst-compliance/export-csv", (req: Request, res: Response) =>
     '""'
   ].join(",");
 
-  const csvContent = [headers.join(","), ...rows, sumRow].join("\r\n");
+  const csvContent = CSV_BOM + [headers.join(","), ...rows, sumRow].join("\r\n");
 
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="CoastalView_GST_Report_${startDate}_${endDate}.csv"`);
@@ -163,8 +179,8 @@ reportsRouter.get("/gst-compliance/export-pdf", async (req: Request, res: Respon
     .tot { font-weight: bold; background: #f1f5f9; }
     h2 { font-size: 13px; color: #14307a; margin: 18px 0 6px; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; }
   </style></head><body>
-    <h1>${report.legalEntityName} — GST Summary Report (Accountant Copy)</h1>
-    <div class="sub">GSTIN: <b>${report.hotelGstin}</b> | Period: <b>${report.startDate}</b> to <b>${report.endDate}</b> | Invoices: <b>${report.invoicesCount}</b></div>
+    <h1>${escapeHtml(report.legalEntityName)} — GST Summary Report (Accountant Copy)</h1>
+    <div class="sub">GSTIN: <b>${escapeHtml(report.hotelGstin)}</b> | Period: <b>${escapeHtml(report.startDate)}</b> to <b>${escapeHtml(report.endDate)}</b> | Invoices: <b>${report.invoicesCount}</b></div>
     <h2>1. GST Summary by Tax Rate</h2>
     <table>
       <thead><tr><th>Category / Slab</th><th class="num">Taxable Value</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">Total GST</th></tr></thead>
@@ -179,7 +195,7 @@ reportsRouter.get("/gst-compliance/export-pdf", async (req: Request, res: Respon
       <thead><tr><th>Invoice #</th><th>Date</th><th>Guest / Company</th><th>Customer GSTIN</th><th class="num">Taxable</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">Total</th></tr></thead>
       <tbody>
         ${report.invoices.map(i => `<tr>
-          <td>${i.invoiceNumber}</td><td>${i.invoiceDate}</td><td>${i.guestName}</td><td>${i.customerGstin || "—"}</td>
+          <td>${escapeHtml(i.invoiceNumber)}</td><td>${escapeHtml(i.invoiceDate)}</td><td>${escapeHtml(i.guestName)}</td><td>${escapeHtml(i.customerGstin || "—")}</td>
           <td class="num">${fmtRs(i.totalTaxablePaise)}</td><td class="num">${fmtRs(i.cgstPaise)}</td><td class="num">${fmtRs(i.sgstPaise)}</td><td class="num">${fmtRs(i.totalInvoicePaise)}</td>
         </tr>`).join("")}
       </tbody>
@@ -202,12 +218,80 @@ reportsRouter.get("/outstanding-folios", (_req: Request, res: Response) => {
   res.json({ success: true, report });
 });
 
+reportsRouter.get("/outstanding-folios/export-csv", (_req: Request, res: Response) => {
+  const report = db.getOutstandingFoliosReport();
+  const headers = [
+    "Room",
+    "Guest Name",
+    "Mobile",
+    "Check-In Date",
+    "Check-Out Date",
+    "Nights Elapsed",
+    "Room Charges (INR)",
+    "Restaurant Charges (INR)",
+    "Extra Charges (INR)",
+    "Advance Paid (INR)",
+    "Net Outstanding (INR)",
+    "Status"
+  ];
+  const rows = report.folios.map(f => [
+    csvCell(f.roomNumber),
+    csvCell(f.guestName),
+    csvCell(f.mobile || "N/A"),
+    csvCell(f.checkInDate),
+    csvCell(f.checkOutDate),
+    f.nightsElapsed,
+    (f.roomChargesPaise / 100).toFixed(2),
+    (f.restaurantChargesPaise / 100).toFixed(2),
+    (f.extraChargesPaise / 100).toFixed(2),
+    (f.advancePaidPaise / 100).toFixed(2),
+    (f.netOutstandingPaise / 100).toFixed(2),
+    csvCell(f.status)
+  ].join(","));
+
+  const csvContent = CSV_BOM + [headers.join(","), ...rows].join("\r\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="CoastalView_Outstanding_Folios_${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.status(200).send(csvContent);
+});
+
 // 3d. Voids & Discounts Report
 reportsRouter.get("/voids-discounts", (req: Request, res: Response) => {
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
   const report = db.getVoidsAndDiscountsReport(startDate, endDate);
   res.json({ success: true, report });
+});
+
+reportsRouter.get("/voids-discounts/export-csv", (req: Request, res: Response) => {
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
+  const report = db.getVoidsAndDiscountsReport(startDate, endDate);
+  const headers = ["Type", "Reference", "Target / Guest", "Reason", "Authorized By", "Amount (INR)", "Date"];
+  const rows = [
+    ...report.voids.map(v => [
+      csvCell("VOID"),
+      csvCell(v.orderNumber),
+      csvCell(v.target),
+      csvCell(v.reason),
+      csvCell(v.authorizedBy),
+      (v.amountPaise / 100).toFixed(2),
+      csvCell((v.createdAt || "").slice(0, 10))
+    ].join(",")),
+    ...report.discounts.map(d => [
+      csvCell("DISCOUNT"),
+      csvCell(d.invoiceNumber),
+      csvCell(d.guestName),
+      csvCell(d.reason),
+      csvCell(d.authorizedBy),
+      (d.discountPaise / 100).toFixed(2),
+      csvCell((d.createdAt || "").slice(0, 10))
+    ].join(","))
+  ];
+  const csvContent = CSV_BOM + [headers.join(","), ...rows].join("\r\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="CoastalView_Voids_Discounts_${report.startDate}_${report.endDate}.csv"`);
+  res.status(200).send(csvContent);
 });
 
 // 3e. Daily Closing Report (JSON)
@@ -237,8 +321,8 @@ reportsRouter.get("/daily-closing/export-pdf", async (req: Request, res: Respons
     .num { text-align: right; font-family: monospace; }
     h2 { font-size: 12px; color: #14307a; margin: 12px 0 4px; border-bottom: 1px solid #cbd5e1; padding-bottom: 2px; }
   </style></head><body>
-    <h1>${r.legalEntityName} — Daily Closing Report</h1>
-    <div class="sub">Date: <b>${r.date}</b> | GSTIN: <b>${r.hotelGstin}</b></div>
+    <h1>${escapeHtml(r.legalEntityName)} — Daily Closing Report</h1>
+    <div class="sub">Date: <b>${escapeHtml(r.date)}</b> | GSTIN: <b>${escapeHtml(r.hotelGstin)}</b></div>
     <div class="grid">
       <div class="card"><div class="lbl">Occupancy</div><div class="val">${r.flash.occupancyPercent}% (${r.flash.occupiedRooms}/${r.flash.totalRooms})</div></div>
       <div class="card"><div class="lbl">ADR</div><div class="val">${fmtRs(r.flash.adrPaise)}</div></div>
@@ -288,6 +372,23 @@ reportsRouter.get("/pos-analytics", (req: Request, res: Response) => {
   const endDate = req.query.endDate as string | undefined;
   const analytics = db.getPosAnalytics(startDate, endDate);
   res.json({ success: true, analytics });
+});
+
+reportsRouter.get("/pos-analytics/export-csv", (req: Request, res: Response) => {
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
+  const analytics = db.getPosAnalytics(startDate, endDate);
+  const headers = ["Item Name", "Category", "Quantity Sold", "Revenue (INR)"];
+  const rows = analytics.topSellingItems.map(item => [
+    csvCell(item.name),
+    csvCell(item.categoryName),
+    item.quantitySold,
+    (item.revenuePaise / 100).toFixed(2)
+  ].join(","));
+  const csvContent = CSV_BOM + [headers.join(","), ...rows].join("\r\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="CoastalView_POS_Analytics_${analytics.startDate}_${analytics.endDate}.csv"`);
+  res.status(200).send(csvContent);
 });
 
 // 5. Automated Database Backup Endpoints (Owner & Manager Only)
@@ -527,6 +628,7 @@ reportsRouter.get("/guest-register", (req: Request, res: Response) => {
 reportsRouter.get("/guest-register/export-csv", (req: Request, res: Response) => {
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
+  const search = (req.query.search as string || "").trim().toLowerCase();
 
   const stays = db.getStays();
   const includeFullId = ["owner", "manager"].includes(String(req.user?.role || "").toLowerCase());
@@ -537,18 +639,34 @@ reportsRouter.get("/guest-register/export-csv", (req: Request, res: Response) =>
       dob: occ.dob || "N/A",
       age: occ.age !== null && occ.age !== undefined ? String(occ.age) : "N/A"
     }));
+    const lead = guestDetails.find(g => g.role === "Lead") || guestDetails[0];
     return {
       stayId: stay.id,
       roomNumber: stay.room_number,
       checkInDate: stay.check_in_date,
       checkOutDate: stay.check_out_date,
       status: stay.status,
+      leadGuestName: lead?.name || "Guest",
+      leadGuestMobile: lead?.mobile || "N/A",
       occupants: guestDetails
     };
   });
 
   if (startDate) register = register.filter(r => r.checkInDate >= startDate);
   if (endDate) register = register.filter(r => r.checkInDate <= endDate);
+  if (search) {
+    register = register.filter(r =>
+      r.roomNumber.toLowerCase().includes(search) ||
+      r.leadGuestName.toLowerCase().includes(search) ||
+      r.leadGuestMobile.includes(search) ||
+      r.occupants.some(o =>
+        o.name.toLowerCase().includes(search) ||
+        o.mobile.includes(search) ||
+        (o.idNumberMasked && o.idNumberMasked.toLowerCase().includes(search)) ||
+        (o.idNumberFull && o.idNumberFull.toLowerCase().includes(search))
+      )
+    );
+  }
 
   const headers = [
     "Stay ID",
@@ -563,31 +681,31 @@ reportsRouter.get("/guest-register/export-csv", (req: Request, res: Response) =>
     "Nationality",
     "Mobile",
     "ID Document Type",
-    "Masked ID Number"
+    "ID Number"
   ];
 
   const rows: string[] = [];
   register.forEach(r => {
     r.occupants.forEach(occ => {
       rows.push([
-        `"${r.stayId}"`,
-        `"${r.roomNumber}"`,
-        `"${r.checkInDate}"`,
-        `"${r.checkOutDate}"`,
-        `"${r.status}"`,
-        `"${occ.name.replace(/"/g, '""')}"`,
-        `"${occ.role}"`,
-        `"${occ.dob || occ.age}"`,
-        `"${occ.gender}"`,
-        `"${occ.nationality}"`,
-        `"${occ.mobile}"`,
-        `"${occ.idType}"`,
-        `"${occ.idNumberFull || occ.idNumberMasked}"`
+        csvCell(r.stayId),
+        csvCell(r.roomNumber),
+        csvCell(r.checkInDate),
+        csvCell(r.checkOutDate),
+        csvCell(r.status),
+        csvCell(occ.name),
+        csvCell(occ.role),
+        csvCell(occ.dob || occ.age),
+        csvCell(occ.gender),
+        csvCell(occ.nationality),
+        csvCell(occ.mobile),
+        csvCell(occ.idType),
+        csvCell(occ.idNumberFull || occ.idNumberMasked)
       ].join(","));
     });
   });
 
-  const csvContent = [headers.join(","), ...rows].join("\r\n");
+  const csvContent = CSV_BOM + [headers.join(","), ...rows].join("\r\n");
 
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="CoastalView_Police_Guest_Register_${startDate || "all"}_${endDate || "all"}.csv"`);
@@ -669,12 +787,13 @@ reportsRouter.get("/hourly-stays/export-csv", (req: Request, res: Response) => {
     ...report.byRoom.map(r => `ByRoom,${r.roomNumber},${r.stays},${r.hoursSold},${(r.revenuePaise / 100).toFixed(2)}`)
   ];
 
+  const csvContent = CSV_BOM + lines.join("\r\n");
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="hourly-stays-${fromDate}-to-${toDate}.csv"`);
-  res.send(lines.join("\n"));
+  res.send(csvContent);
 });
 
-reportsRouter.get("/hourly-stays/export-pdf", (req: Request, res: Response) => {
+reportsRouter.get("/hourly-stays/export-pdf", async (req: Request, res: Response) => {
   const role = String((req as any).user?.role || "").toLowerCase();
   if (!["owner", "manager", "reception"].includes(role)) {
     return res.status(403).json({ error: "Access denied" });
@@ -685,16 +804,35 @@ reportsRouter.get("/hourly-stays/export-pdf", (req: Request, res: Response) => {
   const report = db.getHourlyStayReport(fromDate, toDate);
 
   const html = `<!doctype html>
-<html><head><meta charset="utf-8"><title>Hourly Stay Report (${fromDate} to ${toDate})</title>
-<style>body{font-family:Arial,sans-serif;padding:24px;color:#0f172a}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}</style>
+<html><head><meta charset="utf-8"><title>Hourly Stay Report (${escapeHtml(fromDate)} to ${escapeHtml(toDate)})</title>
+<style>
+  body{font-family:Arial,sans-serif;padding:28px;color:#1e293b;font-size:11px}
+  h1{color:#14307a;font-size:18px;margin:0 0 4px}
+  .sub{color:#475569;margin-bottom:14px}
+  table{width:100%;border-collapse:collapse;margin-top:10px;margin-bottom:14px}
+  th{background:#14307a;color:#fff;text-align:left;padding:6px 8px;font-size:10px}
+  td{border-bottom:1px solid #e2e8f0;padding:6px 8px}
+  .num{text-align:right;font-family:monospace}
+  h2{font-size:12px;color:#14307a;margin:14px 0 4px;border-bottom:1px solid #cbd5e1;padding-bottom:2px}
+</style>
 </head><body>
-<h1>Hourly Stay Report (${fromDate} to ${toDate})</h1>
-<p>Total Hourly Stays: <strong>${report.totalHourlyStays}</strong> | Hours Sold: <strong>${report.totalHoursSold}</strong> | Total Revenue: <strong>₹${(report.totalRevenuePaise / 100).toFixed(2)}</strong> | Avg/Hour: <strong>₹${(report.averagePricePerHourPaise / 100).toFixed(2)}</strong></p>
+<h1>Hourly Stay (Day-Use) Report</h1>
+<div class="sub">Period: <b>${escapeHtml(fromDate)}</b> to <b>${escapeHtml(toDate)}</b></div>
+<p>Total Hourly Stays: <strong>${report.totalHourlyStays}</strong> | Hours Sold: <strong>${report.totalHoursSold}</strong> | Total Revenue: <strong>${fmtRs(report.totalRevenuePaise)}</strong> | Avg/Hour: <strong>${fmtRs(report.averagePricePerHourPaise)}</strong></p>
 <p>Extensions: ${report.extensionsCount} | Overdue: ${report.overdueCount} | Conversions to Overnight: ${report.conversionsToOvernightCount}</p>
-<p>Reconciled Invoices: ₹${(report.reconciledInvoiceTotalPaise / 100).toFixed(2)} | Reconciled Payments: ₹${(report.reconciledPaymentTotalPaise / 100).toFixed(2)}</p>
-<h2>By Day</h2><table><tr><th>Date</th><th>Stays</th><th>Hours Sold</th><th>Revenue (₹)</th></tr>${report.byDay.map(d => `<tr><td>${d.date}</td><td>${d.stays}</td><td>${d.hoursSold}</td><td>${(d.revenuePaise / 100).toFixed(2)}</td></tr>`).join("")}</table>
-<h2>By Room</h2><table><tr><th>Room</th><th>Stays</th><th>Hours Sold</th><th>Revenue (₹)</th></tr>${report.byRoom.map(r => `<tr><td>${r.roomNumber}</td><td>${r.stays}</td><td>${r.hoursSold}</td><td>${(r.revenuePaise / 100).toFixed(2)}</td></tr>`).join("")}</table>
+<p>Reconciled Invoices: ${fmtRs(report.reconciledInvoiceTotalPaise)} | Reconciled Payments: ${fmtRs(report.reconciledPaymentTotalPaise)}</p>
+<h2>By Day</h2>
+<table><thead><tr><th>Date</th><th class="num">Stays</th><th class="num">Hours Sold</th><th class="num">Revenue</th></tr></thead><tbody>${report.byDay.map(d => `<tr><td>${escapeHtml(d.date)}</td><td class="num">${d.stays}</td><td class="num">${d.hoursSold}</td><td class="num">${fmtRs(d.revenuePaise)}</td></tr>`).join("")}</tbody></table>
+<h2>By Room</h2>
+<table><thead><tr><th>Room</th><th class="num">Stays</th><th class="num">Hours Sold</th><th class="num">Revenue</th></tr></thead><tbody>${report.byRoom.map(r => `<tr><td>${escapeHtml(r.roomNumber)}</td><td class="num">${r.stays}</td><td class="num">${r.hoursSold}</td><td class="num">${fmtRs(r.revenuePaise)}</td></tr>`).join("")}</tbody></table>
 </body></html>`;
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(html);
+
+  try {
+    const pdfBuffer = await generatePdfFromHtml(html, { format: "A4" });
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="Hourly_Stays_${fromDate}_to_${toDate}.pdf"`);
+    res.status(200).send(pdfBuffer);
+  } catch (err: any) {
+    res.status(500).json({ error: `Failed to generate Hourly Stays PDF: ${err.message}` });
+  }
 });

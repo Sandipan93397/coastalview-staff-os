@@ -4702,7 +4702,10 @@ export class MemoryDbClient {
     const todaysOrders = orders.filter(o => o.created_at.startsWith(dateStr) && o.status !== "cancelled");
     const restaurantFoodPaise = todaysOrders.reduce((sum, o) => sum + o.total_paise, 0);
 
-    const extraChargesPaise = 0;
+    // Extra charges from folioCharges posted on targetDate (excluding negative/discount entries)
+    const extraChargesPaise = (this.data.folioCharges || [])
+      .filter(fc => (fc.created_at || "").startsWith(dateStr) && (fc.amount_paise || 0) > 0)
+      .reduce((sum, fc) => sum + (fc.amount_paise || 0), 0);
     const totalRevenuePaise = roomAccommodationPaise + restaurantFoodPaise + extraChargesPaise;
 
     // Collections from invoices or payments today
@@ -4887,7 +4890,12 @@ export class MemoryDbClient {
 
     const folios = activeStays.map(stay => {
       const room = this.findRoomById(stay.room_id);
-      const guest = this.data.guests.find(g => g.id === stay.lead_guest_id);
+      const primaryOcc = !stay.lead_guest_id && !stay.guest_id
+        ? (this.data.stayOccupants || []).find(o => o.stay_id === stay.id)
+        : undefined;
+      const guest = this.data.guests.find(
+        g => g.id === (stay.lead_guest_id || stay.guest_id || primaryOcc?.guest_id)
+      );
       const startMs = new Date(stay.check_in_date || stay.check_in_at || today).getTime();
       const nowMs = new Date(today).getTime();
       const nightsElapsed = Math.max(1, Math.round((nowMs - startMs) / 86400000) || 1);

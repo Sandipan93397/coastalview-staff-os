@@ -97,5 +97,31 @@ describe("Tile 9: Reports Enhancements (GST PDF, Outstanding Folios, Voids & Dis
       expect(res.status).toBe(200);
       expect(res.headers["content-type"]).toContain("application/pdf");
     }, 30000);
+
+    it("exports Hourly Stays Report PDF (application/pdf)", async () => {
+      const res = await request(app)
+        .get("/api/v1/reports/hourly-stays/export-pdf?fromDate=2026-01-01&toDate=2026-12-31")
+        .set("Cookie", managerCookie);
+
+      expect(res.status).toBe(200);
+      expect(res.headers["content-type"]).toContain("application/pdf");
+    }, 30000);
+
+    it("exports CSVs for Outstanding Folios, Voids & Discounts, and POS Analytics with UTF-8 BOM", async () => {
+      const [outRes, voidRes, posRes] = await Promise.all([
+        request(app).get("/api/v1/reports/outstanding-folios/export-csv").set("Cookie", managerCookie),
+        request(app).get("/api/v1/reports/voids-discounts/export-csv").set("Cookie", managerCookie),
+        request(app).get("/api/v1/reports/pos-analytics/export-csv").set("Cookie", managerCookie)
+      ]);
+
+      for (const res of [outRes, voidRes, posRes]) {
+        expect(res.status).toBe(200);
+        expect(res.headers["content-type"]).toContain("text/csv");
+        expect(res.text.startsWith("\uFEFF")).toBe(true);
+      }
+      expect(outRes.text).toContain("Room,Guest Name,Mobile");
+      expect(voidRes.text).toContain("Type,Reference,Target / Guest");
+      expect(posRes.text).toContain("Item Name,Category,Quantity Sold");
+    });
   });
 });

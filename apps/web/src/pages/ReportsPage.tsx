@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useState, useEffect, useMemo } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { StatTile } from "../components/ui/Tiles";
@@ -10,26 +10,226 @@ import {
   formatPaiseToINR
 } from "@coastal-view/shared";
 
+type ReportTab =
+  | "daily"
+  | "closing"
+  | "gst"
+  | "pos"
+  | "hourly"
+  | "outstanding"
+  | "voids"
+  | "register";
+
+const VALID_TABS: ReportTab[] = [
+  "daily",
+  "closing",
+  "gst",
+  "pos",
+  "hourly",
+  "outstanding",
+  "voids",
+  "register"
+];
+
+const TAB_CONFIG: { id: ReportTab; label: string; icon: string }[] = [
+  { id: "daily", label: "Daily Flash", icon: "☀️" },
+  { id: "closing", label: "Daily Closing", icon: "📑" },
+  { id: "gst", label: "GST Return (CA Slabs)", icon: "🏛️" },
+  { id: "pos", label: "Restaurant & POS", icon: "🍽️" },
+  { id: "hourly", label: "Hourly Stays", icon: "⏱️" },
+  { id: "outstanding", label: "Outstanding Folios", icon: "💳" },
+  { id: "voids", label: "Voids & Discounts", icon: "🚫" },
+  { id: "register", label: "Guest Register & ID Vault", icon: "📋" }
+];
+
+function getTodayIso(): string {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function getMonthStartIso(): string {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  return `${yyyy}-${mm}-01`;
+}
+
+function shiftDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function getLastMonthRange(): { start: string; end: string } {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const end = new Date(now.getFullYear(), now.getMonth(), 0);
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return { start: fmt(start), end: fmt(end) };
+}
+
+interface ShareBarProps {
+  label: string;
+  amountPaise: number;
+  totalPaise: number;
+  colorClass?: string;
+}
+
+const ShareBar: React.FC<ShareBarProps> = ({
+  label,
+  amountPaise,
+  totalPaise,
+  colorClass = "bg-[#14307a]"
+}) => {
+  const pct = totalPaise > 0 ? Math.min(100, Math.round((amountPaise / totalPaise) * 100)) : 0;
+  return (
+    <div className="space-y-1">
+      <div className="flex justify-between text-xs">
+        <span className="text-[#1b2a22]">{label}</span>
+        <span className="font-mono font-bold">
+          {formatPaiseToINR(amountPaise)}{" "}
+          <span className="text-[10px] font-normal text-[#6b7468]">({pct}%)</span>
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-white/80 overflow-hidden border border-[#e1d8c6]/60">
+        <div className={`h-full rounded-full transition-all ${colorClass}`} style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+};
+
+interface DateRangeBarProps {
+  label?: string;
+  startDate: string;
+  endDate: string;
+  onStartChange: (val: string) => void;
+  onEndChange: (val: string) => void;
+  onRefresh: () => void;
+  includeAllTime?: boolean;
+}
+
+const DateRangeBar: React.FC<DateRangeBarProps> = ({
+  label = "Period:",
+  startDate,
+  endDate,
+  onStartChange,
+  onEndChange,
+  onRefresh,
+  includeAllTime = false
+}) => {
+  const today = getTodayIso();
+  const applyPreset = (s: string, e: string) => {
+    onStartChange(s);
+    onEndChange(e);
+  };
+
+  return (
+    <div className="flex items-center gap-2 flex-wrap print:hidden">
+      <span className="text-xs font-bold text-[#14307a]">{label}</span>
+      <input
+        type="date"
+        value={startDate}
+        onChange={(e) => onStartChange(e.target.value)}
+        className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold"
+      />
+      <span className="text-xs text-[#6b7468]">to</span>
+      <input
+        type="date"
+        value={endDate}
+        onChange={(e) => onEndChange(e.target.value)}
+        className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold"
+      />
+      <Button size="sm" variant="muted" onClick={onRefresh}>
+        Filter
+      </Button>
+      <div className="flex items-center gap-1 flex-wrap">
+        <button
+          type="button"
+          onClick={() => applyPreset(today, today)}
+          className="px-2 py-1 rounded text-[11px] font-semibold bg-[#f3ece0] hover:bg-[#e7decb] text-[#14307a] cursor-pointer"
+        >
+          Today
+        </button>
+        <button
+          type="button"
+          onClick={() => applyPreset(shiftDaysIso(-6), today)}
+          className="px-2 py-1 rounded text-[11px] font-semibold bg-[#f3ece0] hover:bg-[#e7decb] text-[#14307a] cursor-pointer"
+        >
+          7D
+        </button>
+        <button
+          type="button"
+          onClick={() => applyPreset(getMonthStartIso(), today)}
+          className="px-2 py-1 rounded text-[11px] font-semibold bg-[#f3ece0] hover:bg-[#e7decb] text-[#14307a] cursor-pointer"
+        >
+          This Month
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const lm = getLastMonthRange();
+            applyPreset(lm.start, lm.end);
+          }}
+          className="px-2 py-1 rounded text-[11px] font-semibold bg-[#f3ece0] hover:bg-[#e7decb] text-[#14307a] cursor-pointer"
+        >
+          Last Month
+        </button>
+        {includeAllTime && (
+          <button
+            type="button"
+            onClick={() => applyPreset("2020-01-01", today)}
+            className="px-2 py-1 rounded text-[11px] font-semibold bg-[#f3ece0] hover:bg-[#e7decb] text-[#14307a] cursor-pointer"
+          >
+            All Time
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const ReportsPage: React.FC = () => {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"daily" | "gst" | "pos" | "register" | "outstanding" | "voids" | "closing" | "hourly">("daily");
-  const [hourlyReport, setHourlyReport] = useState<any>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const paramTab = searchParams.get("tab") as ReportTab | null;
+  const activeTab: ReportTab = paramTab && VALID_TABS.includes(paramTab) ? paramTab : "daily";
 
-  // Date filters
-  const todayStr = new Date().toISOString().split("T")[0];
+  const setActiveTab = (tab: ReportTab) => {
+    setSearchParams({ tab }, { replace: true });
+  };
+
+  // Date filters (dynamic defaults for current month)
+  const todayStr = getTodayIso();
   const [flashDate, setFlashDate] = useState<string>(todayStr);
-  const [startDate, setStartDate] = useState<string>("2026-11-01");
-  const [endDate, setEndDate] = useState<string>("2026-11-30");
+  const [startDate, setStartDate] = useState<string>(getMonthStartIso());
+  const [endDate, setEndDate] = useState<string>(todayStr);
 
   // Data states
-  const [flashReport, setFlashReport] = useState<DailyFlashReportDTO | null>(null);
+  const [flashReport, setFlashReport] = useState<(DailyFlashReportDTO & {
+    hourlyStaysNow?: number;
+    hourlyRevenueTodayPaise?: number;
+    hourlyRoomHoursToday?: number;
+  }) | null>(null);
   const [gstReport, setGstReport] = useState<GstComplianceReportDTO | null>(null);
   const [posReport, setPosReport] = useState<PosAnalyticsDTO | null>(null);
   const [guestRegister, setGuestRegister] = useState<any[]>([]);
   const [outstandingReport, setOutstandingReport] = useState<any | null>(null);
   const [voidsReport, setVoidsReport] = useState<any | null>(null);
   const [closingReport, setClosingReport] = useState<any | null>(null);
+  const [hourlyReport, setHourlyReport] = useState<any>(null);
+
+  // Local search filters
   const [registerSearch, setRegisterSearch] = useState<string>("");
+  const [gstSearch, setGstSearch] = useState<string>("");
+  const [outstandingSearch, setOutstandingSearch] = useState<string>("");
+
   const [selectedVaultModal, setSelectedVaultModal] = useState<{
     guestName: string;
     roomNumber: string;
@@ -38,160 +238,144 @@ export const ReportsPage: React.FC = () => {
     rawPath?: string | null;
     croppedPath?: string | null;
   } | null>(null);
-  const [loading, setLoading] = useState(false);
 
-  const fetchFlashReport = async () => {
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const fetchJson = async (url: string, label: string) => {
     setLoading(true);
+    setErrorMsg(null);
     try {
-      const res = await fetch(`/api/v1/reports/daily-flash?date=${flashDate}`);
-      if (res.ok) {
-        const data = await res.json();
-        setFlashReport(data.report);
+      const res = await fetch(url);
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || `Failed to load ${label} (HTTP ${res.status})`);
       }
-    } catch (err) {
-      console.error("Error fetching daily flash report:", err);
+      return await res.json();
+    } catch (err: any) {
+      setErrorMsg(err?.message || `Failed to load ${label}`);
+      return null;
     } finally {
       setLoading(false);
     }
+  };
+
+  const fetchFlashReport = async () => {
+    const data = await fetchJson(`/api/v1/reports/daily-flash?date=${flashDate}`, "Daily Flash Report");
+    if (data) setFlashReport(data.report);
   };
 
   const fetchGstReport = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/v1/reports/gst-compliance?startDate=${startDate}&endDate=${endDate}`);
-      if (res.ok) {
-        const data = await res.json();
-        setGstReport(data.report);
-      }
-    } catch (err) {
-      console.error("Error fetching GST report:", err);
-    } finally {
-      setLoading(false);
-    }
+    const data = await fetchJson(
+      `/api/v1/reports/gst-compliance?startDate=${startDate}&endDate=${endDate}`,
+      "GST Compliance Report"
+    );
+    if (data) setGstReport(data.report);
   };
 
   const fetchPosReport = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/v1/reports/pos-analytics?startDate=${startDate}&endDate=${endDate}`);
-      if (res.ok) {
-        const data = await res.json();
-        setPosReport(data.report || data.analytics);
-      }
-    } catch (err) {
-      console.error("Error fetching POS analytics:", err);
-    } finally {
-      setLoading(false);
-    }
+    const data = await fetchJson(
+      `/api/v1/reports/pos-analytics?startDate=${startDate}&endDate=${endDate}`,
+      "POS Analytics"
+    );
+    if (data) setPosReport(data.report || data.analytics);
   };
 
   const fetchGuestRegister = async () => {
-    setLoading(true);
-    try {
-      let url = `/api/v1/reports/guest-register?startDate=${startDate}&endDate=${endDate}`;
-      if (registerSearch.trim()) {
-        url += `&search=${encodeURIComponent(registerSearch.trim())}`;
-      }
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        setGuestRegister(data.register || []);
-      }
-    } catch (err) {
-      console.error("Error fetching guest register:", err);
-    } finally {
-      setLoading(false);
+    let url = `/api/v1/reports/guest-register?startDate=${startDate}&endDate=${endDate}`;
+    if (registerSearch.trim()) {
+      url += `&search=${encodeURIComponent(registerSearch.trim())}`;
     }
+    const data = await fetchJson(url, "Guest Register");
+    if (data) setGuestRegister(data.register || []);
   };
 
   const fetchOutstandingFolios = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/v1/reports/outstanding-folios");
-      if (res.ok) {
-        const data = await res.json();
-        setOutstandingReport(data.report);
-      }
-    } catch (err) {
-      console.error("Error fetching outstanding folios:", err);
-    } finally {
-      setLoading(false);
-    }
+    const data = await fetchJson("/api/v1/reports/outstanding-folios", "Outstanding Folios");
+    if (data) setOutstandingReport(data.report);
   };
 
   const fetchVoidsDiscounts = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/v1/reports/voids-discounts?startDate=${startDate}&endDate=${endDate}`);
-      if (res.ok) {
-        const data = await res.json();
-        setVoidsReport(data.report);
-      }
-    } catch (err) {
-      console.error("Error fetching voids & discounts:", err);
-    } finally {
-      setLoading(false);
-    }
+    const data = await fetchJson(
+      `/api/v1/reports/voids-discounts?startDate=${startDate}&endDate=${endDate}`,
+      "Voids & Discounts"
+    );
+    if (data) setVoidsReport(data.report);
   };
 
   const fetchDailyClosing = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/v1/reports/daily-closing?date=${flashDate}`);
-      if (res.ok) {
-        const data = await res.json();
-        setClosingReport(data.report);
-      }
-    } catch (err) {
-      console.error("Error fetching daily closing:", err);
-    } finally {
-      setLoading(false);
-    }
+    const data = await fetchJson(`/api/v1/reports/daily-closing?date=${flashDate}`, "Daily Closing Report");
+    if (data) setClosingReport(data.report);
+  };
+
+  const fetchHourlyReport = async () => {
+    const data = await fetchJson(
+      `/api/v1/reports/hourly-stays?fromDate=${startDate}&toDate=${endDate}`,
+      "Hourly Stay Report"
+    );
+    if (data) setHourlyReport(data);
+  };
+
+  const refreshActiveTab = () => {
+    if (activeTab === "daily") fetchFlashReport();
+    else if (activeTab === "gst") fetchGstReport();
+    else if (activeTab === "pos") fetchPosReport();
+    else if (activeTab === "register") fetchGuestRegister();
+    else if (activeTab === "outstanding") fetchOutstandingFolios();
+    else if (activeTab === "voids") fetchVoidsDiscounts();
+    else if (activeTab === "closing") fetchDailyClosing();
+    else if (activeTab === "hourly") fetchHourlyReport();
   };
 
   useEffect(() => {
-    if (activeTab === "daily") {
-      fetchFlashReport();
-    } else if (activeTab === "gst") {
-      fetchGstReport();
-    } else if (activeTab === "pos") {
-      fetchPosReport();
-    } else if (activeTab === "register") {
-      fetchGuestRegister();
-    } else if (activeTab === "outstanding") {
-      fetchOutstandingFolios();
-    } else if (activeTab === "voids") {
-      fetchVoidsDiscounts();
-    } else if (activeTab === "closing") {
-      fetchDailyClosing();
-    } else if (activeTab === "hourly") {
-      fetch(`/api/v1/reports/hourly-stays?fromDate=${startDate}&toDate=${endDate}`)
-        .then(r => (r.ok ? r.json() : null))
-        .then(d => setHourlyReport(d))
-        .catch(() => {});
-    }
+    refreshActiveTab();
   }, [activeTab, flashDate, startDate, endDate, registerSearch]);
 
-  const handleDownloadCsv = () => {
-    window.open(`/api/v1/reports/gst-compliance/export-csv?startDate=${startDate}&endDate=${endDate}`, "_blank");
-  };
+  const filteredGstInvoices = useMemo(() => {
+    if (!gstReport?.invoices) return [];
+    const q = gstSearch.trim().toLowerCase();
+    if (!q) return gstReport.invoices;
+    return gstReport.invoices.filter(
+      (inv) =>
+        inv.invoiceNumber.toLowerCase().includes(q) ||
+        inv.guestName.toLowerCase().includes(q) ||
+        (inv.customerGstin || "").toLowerCase().includes(q) ||
+        String(inv.roomNumber || "").toLowerCase().includes(q)
+    );
+  }, [gstReport, gstSearch]);
 
-  const handleDownloadGstPdf = () => {
-    window.open(`/api/v1/reports/gst-compliance/export-pdf?startDate=${startDate}&endDate=${endDate}`, "_blank");
-  };
+  const filteredOutstandingFolios = useMemo(() => {
+    if (!outstandingReport?.folios) return [];
+    const q = outstandingSearch.trim().toLowerCase();
+    if (!q) return outstandingReport.folios;
+    return outstandingReport.folios.filter(
+      (f: any) =>
+        String(f.roomNumber || "").toLowerCase().includes(q) ||
+        String(f.guestName || "").toLowerCase().includes(q) ||
+        String(f.mobile || "").includes(q)
+    );
+  }, [outstandingReport, outstandingSearch]);
 
-  const handleDownloadClosingPdf = () => {
-    window.open(`/api/v1/reports/daily-closing/export-pdf?date=${flashDate}`, "_blank");
-  };
-
-  const handleDownloadRegisterCsv = () => {
-    window.open(`/api/v1/reports/guest-register/export-csv?startDate=${startDate}&endDate=${endDate}`, "_blank");
-  };
+  const maxPosItemRevenue = useMemo(() => {
+    if (!posReport?.topSellingItems?.length) return 0;
+    return Math.max(...posReport.topSellingItems.map((i) => i.revenuePaise));
+  }, [posReport]);
 
   return (
     <div className="space-y-6">
+      {/* Print-only Executive Header */}
+      <div className="hidden print:block border-b-2 border-[#14307a] pb-3 mb-4">
+        <h1 className="text-xl font-black text-[#14307a]">
+          Hotel Coastal View Manage by Ani's — Executive Report
+        </h1>
+        <p className="text-xs text-[#6b7468]">
+          GSTIN: 19BDJPD6308M1Z9 · Mandarmani, WB · Section:{" "}
+          {TAB_CONFIG.find((t) => t.id === activeTab)?.label} · Generated: {todayStr}
+        </p>
+      </div>
+
       {/* Top Header & Navigation */}
-      <div className="flex justify-between items-center flex-wrap gap-3">
+      <div className="flex justify-between items-start flex-wrap gap-3 print:hidden">
         <div>
           <div className="flex items-center gap-2">
             <button
@@ -201,108 +385,57 @@ export const ReportsPage: React.FC = () => {
               ← Back to Dashboard
             </button>
             <span className="text-neutral-400">/</span>
-            <span className="text-xs font-semibold text-[#6b7468]">Financial & Operational Reports</span>
+            <span className="text-xs font-semibold text-[#6b7468]">Financial &amp; Operational Reports</span>
           </div>
           <h1 className="text-2xl font-black text-[#14307a] mt-1">
-            📊 Executive Reports & Tax Analytics
+            📊 Executive Reports &amp; Tax Analytics
           </h1>
           <p className="text-xs text-[#6b7468]">
             Hotel Coastal View Manage by Ani's · GSTIN: 19BDJPD6308M1Z9 · Mandarmani, WB
           </p>
         </div>
 
-        {/* Tab Buttons */}
-        <div className="flex items-center gap-2 bg-[#f3ece0] p-1.5 rounded-xl border border-[#e1d8c6]">
-          {loading && <span className="text-[11px] text-[#14307a] font-semibold px-2 animate-pulse">Refreshing...</span>}
-          <button
-            onClick={() => setActiveTab("hourly")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === "hourly"
-                ? "bg-[#14307a] text-white shadow-xs"
-                : "text-[#6b7468] hover:text-[#14307a]"
-            }`}
-          >
-            ⏱️ Hourly Stays
-          </button>
-          <button
-            onClick={() => setActiveTab("daily")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === "daily"
-                ? "bg-[#14307a] text-white shadow-xs"
-                : "text-[#14307a] hover:bg-white/60"
-            }`}
-          >
-            ☀️ Daily Flash
-          </button>
-          <button
-            onClick={() => setActiveTab("gst")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === "gst"
-                ? "bg-[#14307a] text-white shadow-xs"
-                : "text-[#14307a] hover:bg-white/60"
-            }`}
-          >
-            🏛️ GST Return (CA Slabs)
-          </button>
-          <button
-            onClick={() => setActiveTab("pos")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === "pos"
-                ? "bg-[#14307a] text-white shadow-xs"
-                : "text-[#14307a] hover:bg-white/60"
-            }`}
-          >
-            🍽️ Restaurant & POS
-          </button>
-          <button
-            onClick={() => setActiveTab("register")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === "register"
-                ? "bg-[#14307a] text-white shadow-xs"
-                : "text-[#14307a] hover:bg-white/60"
-            }`}
-          >
-            📋 Guest Register & ID Vault
-          </button>
-          <button
-            onClick={() => setActiveTab("outstanding")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === "outstanding"
-                ? "bg-[#14307a] text-white shadow-xs"
-                : "text-[#14307a] hover:bg-white/60"
-            }`}
-          >
-            💳 Outstanding Folios
-          </button>
-          <button
-            onClick={() => setActiveTab("voids")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === "voids"
-                ? "bg-[#14307a] text-white shadow-xs"
-                : "text-[#14307a] hover:bg-white/60"
-            }`}
-          >
-            🚫 Voids &amp; Discounts
-          </button>
-          <button
-            onClick={() => setActiveTab("closing")}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-              activeTab === "closing"
-                ? "bg-[#14307a] text-white shadow-xs"
-                : "text-[#14307a] hover:bg-white/60"
-            }`}
-          >
-            📑 Daily Closing
-          </button>
+        {/* Responsive Tab Bar */}
+        <div className="flex items-center flex-wrap gap-1.5 bg-[#f3ece0] p-1.5 rounded-xl border border-[#e1d8c6] max-w-full">
+          {loading && (
+            <span className="text-[11px] text-[#14307a] font-semibold px-2 animate-pulse">
+              Refreshing...
+            </span>
+          )}
+          {TAB_CONFIG.map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                activeTab === tab.id
+                  ? "bg-[#14307a] text-white shadow-xs"
+                  : "text-[#14307a] hover:bg-white/70"
+              }`}
+            >
+              {tab.icon} {tab.label}
+            </button>
+          ))}
         </div>
       </div>
+
+      {/* Error Alert Banner */}
+      {errorMsg && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-xl flex items-center justify-between gap-3 text-xs print:hidden">
+          <span>
+            <b>Unable to load report:</b> {errorMsg}
+          </span>
+          <Button size="sm" variant="secondary" onClick={refreshActiveTab}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* TAB 1: DAILY MANAGER FLASH REPORT */}
       {activeTab === "daily" && (
         <div className="space-y-4">
           <Card>
-            <div className="flex justify-between items-center flex-wrap gap-3 mb-4">
-              <div className="flex items-center gap-3">
+            <div className="flex justify-between items-center flex-wrap gap-3 mb-4 print:hidden">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-bold text-[#14307a]">Select Report Date:</span>
                 <input
                   type="date"
@@ -310,6 +443,20 @@ export const ReportsPage: React.FC = () => {
                   onChange={(e) => setFlashDate(e.target.value)}
                   className="bg-white border border-[#e1d8c6] rounded-md px-3 py-1 text-xs font-semibold"
                 />
+                <button
+                  type="button"
+                  onClick={() => setFlashDate(todayStr)}
+                  className="px-2 py-1 rounded text-[11px] font-semibold bg-[#f3ece0] hover:bg-[#e7decb] text-[#14307a] cursor-pointer"
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlashDate(shiftDaysIso(-1))}
+                  className="px-2 py-1 rounded text-[11px] font-semibold bg-[#f3ece0] hover:bg-[#e7decb] text-[#14307a] cursor-pointer"
+                >
+                  Yesterday
+                </button>
                 <Button size="sm" variant="muted" onClick={fetchFlashReport}>
                   🔄 Refresh
                 </Button>
@@ -319,9 +466,8 @@ export const ReportsPage: React.FC = () => {
               </Button>
             </div>
 
-            {flashReport && (
+            {flashReport ? (
               <div className="space-y-4">
-                {/* 4 Stat Tiles */}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   <StatTile
                     label="Occupancy Rate"
@@ -345,63 +491,123 @@ export const ReportsPage: React.FC = () => {
                   />
                 </div>
 
+                {/* Room Status Strip */}
+                <div className="bg-white p-3 rounded-xl border border-[#e1d8c6] space-y-2">
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="font-bold text-[#14307a]">Room Inventory Snapshot</span>
+                    <span className="text-[#6b7468]">
+                      Available: <b>{flashReport.availableRooms}</b> · Occupied:{" "}
+                      <b>{flashReport.occupiedRooms}</b> · Dirty: <b>{flashReport.dirtyRooms}</b> ·
+                      Maint/Blocked: <b>{flashReport.maintenanceRooms}</b>
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full bg-neutral-100 overflow-hidden flex">
+                    {flashReport.totalRooms > 0 && (
+                      <>
+                        <div
+                          className="bg-[#14307a]"
+                          style={{ width: `${(flashReport.occupiedRooms / flashReport.totalRooms) * 100}%` }}
+                          title={`Occupied: ${flashReport.occupiedRooms}`}
+                        />
+                        <div
+                          className="bg-emerald-500"
+                          style={{ width: `${(flashReport.availableRooms / flashReport.totalRooms) * 100}%` }}
+                          title={`Available: ${flashReport.availableRooms}`}
+                        />
+                        <div
+                          className="bg-amber-400"
+                          style={{ width: `${(flashReport.dirtyRooms / flashReport.totalRooms) * 100}%` }}
+                          title={`Dirty: ${flashReport.dirtyRooms}`}
+                        />
+                        <div
+                          className="bg-rose-400"
+                          style={{ width: `${(flashReport.maintenanceRooms / flashReport.totalRooms) * 100}%` }}
+                          title={`Maintenance/Blocked: ${flashReport.maintenanceRooms}`}
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+
                 {/* 2-column detail grid */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Revenue Breakdown */}
-                  <div className="bg-[#f3ece0] p-4 rounded-xl border border-[#e1d8c6] space-y-2.5">
+                  <div className="bg-[#f3ece0] p-4 rounded-xl border border-[#e1d8c6] space-y-3">
                     <b className="text-sm font-bold text-[#14307a] block border-b border-[#e1d8c6] pb-1.5">
                       💵 Revenue Stream Breakdown (Paise Accurate)
                     </b>
-                    <div className="flex justify-between text-xs">
-                      <span>Room Accommodation (16 Rooms):</span>
-                      <b className="font-mono">{formatPaiseToINR(flashReport.revenue.roomAccommodationPaise)}</b>
-                    </div>
-                    <div className="flex justify-between text-xs">
-                      <span>Restaurant & Food Service:</span>
-                      <b className="font-mono">{formatPaiseToINR(flashReport.revenue.restaurantFoodPaise)}</b>
-                    </div>
-                    <div className="flex justify-between text-xs">
-                      <span>Extra Services (Bed, Driver Room):</span>
-                      <b className="font-mono">{formatPaiseToINR(flashReport.revenue.extraChargesPaise)}</b>
-                    </div>
+                    <ShareBar
+                      label={`Room Accommodation (${flashReport.totalRooms} Rooms)`}
+                      amountPaise={flashReport.revenue.roomAccommodationPaise}
+                      totalPaise={flashReport.revenue.totalRevenuePaise}
+                      colorClass="bg-[#14307a]"
+                    />
+                    <ShareBar
+                      label="Restaurant & Food Service"
+                      amountPaise={flashReport.revenue.restaurantFoodPaise}
+                      totalPaise={flashReport.revenue.totalRevenuePaise}
+                      colorClass="bg-emerald-600"
+                    />
+                    <ShareBar
+                      label="Extra Services (Bed, Driver Room, Misc)"
+                      amountPaise={flashReport.revenue.extraChargesPaise}
+                      totalPaise={flashReport.revenue.totalRevenuePaise}
+                      colorClass="bg-amber-500"
+                    />
                     <div className="flex justify-between text-xs font-bold text-[#14307a] pt-2 border-t border-[#e1d8c6]">
                       <span>Total Generated Revenue:</span>
-                      <span className="font-mono text-sm">{formatPaiseToINR(flashReport.revenue.totalRevenuePaise)}</span>
+                      <span className="font-mono text-sm">
+                        {formatPaiseToINR(flashReport.revenue.totalRevenuePaise)}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Collections Breakdown */}
-                  <div className="bg-[#f3ece0] p-4 rounded-xl border border-[#e1d8c6] space-y-2.5">
+                  <div className="bg-[#f3ece0] p-4 rounded-xl border border-[#e1d8c6] space-y-3">
                     <b className="text-sm font-bold text-[#14307a] block border-b border-[#e1d8c6] pb-1.5">
                       🏦 Realized Collections by Mode
                     </b>
-                    <div className="flex justify-between text-xs">
-                      <span>Cash In Hand:</span>
-                      <b className="font-mono">{formatPaiseToINR(flashReport.collections.cashPaise)}</b>
-                    </div>
-                    <div className="flex justify-between text-xs">
-                      <span>UPI / QR Digital:</span>
-                      <b className="font-mono">{formatPaiseToINR(flashReport.collections.upiPaise)}</b>
-                    </div>
-                    <div className="flex justify-between text-xs">
-                      <span>Card POS Terminal:</span>
-                      <b className="font-mono">{formatPaiseToINR(flashReport.collections.cardPaise)}</b>
-                    </div>
+                    <ShareBar
+                      label="Cash In Hand"
+                      amountPaise={flashReport.collections.cashPaise}
+                      totalPaise={flashReport.collections.totalCollectionsPaise}
+                      colorClass="bg-emerald-600"
+                    />
+                    <ShareBar
+                      label="UPI / QR Digital"
+                      amountPaise={flashReport.collections.upiPaise}
+                      totalPaise={flashReport.collections.totalCollectionsPaise}
+                      colorClass="bg-[#14307a]"
+                    />
+                    <ShareBar
+                      label="Card POS Terminal"
+                      amountPaise={flashReport.collections.cardPaise}
+                      totalPaise={flashReport.collections.totalCollectionsPaise}
+                      colorClass="bg-indigo-500"
+                    />
                     <div className="flex justify-between text-xs font-bold text-[#14307a] pt-2 border-t border-[#e1d8c6]">
                       <span>Total Settled Collections:</span>
-                      <span className="font-mono text-sm">{formatPaiseToINR(flashReport.collections.totalCollectionsPaise)}</span>
+                      <span className="font-mono text-sm">
+                        {formatPaiseToINR(flashReport.collections.totalCollectionsPaise)}
+                      </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Operations Footnote */}
-                <div className="bg-white p-3 rounded-xl border border-[#e1d8c6] text-xs flex justify-around text-center text-[#6b7468]">
+                {/* Operations & Hourly Stays Footnote */}
+                <div className="bg-white p-3 rounded-xl border border-[#e1d8c6] text-xs grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-center text-[#6b7468]">
                   <div><b>Active Stays:</b> {flashReport.staysCount.activeStays}</div>
-                  <div><b>Check-ins Today:</b> {flashReport.staysCount.checkinsToday}</div>
-                  <div><b>Check-outs Today:</b> {flashReport.staysCount.checkoutsToday}</div>
+                  <div><b>Check-ins:</b> {flashReport.staysCount.checkinsToday}</div>
+                  <div><b>Check-outs:</b> {flashReport.staysCount.checkoutsToday}</div>
                   <div><b>Rooms to Clean:</b> {flashReport.dirtyRooms}</div>
+                  <div><b>Hourly Active:</b> {flashReport.hourlyStaysNow ?? 0}</div>
+                  <div>
+                    <b>Hourly Rev:</b>{" "}
+                    {formatPaiseToINR(flashReport.hourlyRevenueTodayPaise || 0)}
+                    {flashReport.hourlyRoomHoursToday ? ` (${flashReport.hourlyRoomHoursToday}h)` : ""}
+                  </div>
                 </div>
               </div>
+            ) : (
+              !loading && <p className="text-xs text-[#6b7468] py-4 text-center">No daily flash data loaded.</p>
             )}
           </Card>
         </div>
@@ -411,32 +617,41 @@ export const ReportsPage: React.FC = () => {
       {activeTab === "gst" && (
         <div className="space-y-4">
           <Card>
-            <div className="flex justify-between items-center flex-wrap gap-3 mb-4">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-bold text-[#14307a]">Tax Period:</span>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold"
-                />
-                <span className="text-xs text-[#6b7468]">to</span>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold"
-                />
-                <Button size="sm" variant="muted" onClick={fetchGstReport}>
-                  Filter
-                </Button>
-              </div>
+            <div className="flex justify-between items-center flex-wrap gap-3 mb-4 print:hidden">
+              <DateRangeBar
+                label="Tax Period:"
+                startDate={startDate}
+                endDate={endDate}
+                onStartChange={setStartDate}
+                onEndChange={setEndDate}
+                onRefresh={fetchGstReport}
+              />
 
               <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="primary" className="bg-[#2fa36b] hover:bg-[#258255] text-white" onClick={handleDownloadCsv}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#2fa36b] hover:bg-[#258255] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/gst-compliance/export-csv?startDate=${startDate}&endDate=${endDate}`,
+                      "_blank"
+                    )
+                  }
+                >
                   📥 Export GSTR-1 CSV
                 </Button>
-                <Button size="sm" variant="primary" className="bg-[#14307a] hover:bg-[#0f245c] text-white" onClick={handleDownloadGstPdf}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#14307a] hover:bg-[#0f245c] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/gst-compliance/export-pdf?startDate=${startDate}&endDate=${endDate}`,
+                      "_blank"
+                    )
+                  }
+                >
                   📄 Export Accountant PDF
                 </Button>
                 <Button size="sm" variant="secondary" onClick={() => window.print()}>
@@ -447,7 +662,6 @@ export const ReportsPage: React.FC = () => {
 
             {gstReport && (
               <div className="space-y-4">
-                {/* CA Slabs Summary Card */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div className="bg-[#eff6ff] p-3.5 rounded-xl border border-blue-200">
                     <b className="text-xs uppercase text-blue-900 block mb-1">Accommodation (12% GST)</b>
@@ -470,7 +684,7 @@ export const ReportsPage: React.FC = () => {
                   </div>
 
                   <div className="bg-[#fdf2f8] p-3.5 rounded-xl border border-pink-200">
-                    <b className="text-xs uppercase text-pink-900 block mb-1">Total Tax Liability & Invoiced</b>
+                    <b className="text-xs uppercase text-pink-900 block mb-1">Total Tax Liability &amp; Invoiced</b>
                     <div className="text-lg font-bold font-mono text-pink-950">
                       {formatPaiseToINR(gstReport.totals.grandTotalPaise)}
                     </div>
@@ -480,6 +694,20 @@ export const ReportsPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Search Invoices */}
+                <div className="flex items-center justify-between flex-wrap gap-2 print:hidden">
+                  <input
+                    type="text"
+                    placeholder="Filter invoices by invoice #, guest name, GSTIN, or room..."
+                    value={gstSearch}
+                    onChange={(e) => setGstSearch(e.target.value)}
+                    className="w-full max-w-md bg-[#f3ece0]/60 border border-[#e1d8c6] rounded-lg px-3 py-1.5 text-xs focus:outline-hidden focus:bg-white"
+                  />
+                  <span className="text-[11px] text-[#6b7468]">
+                    Showing <b>{filteredGstInvoices.length}</b> of {gstReport.invoices.length} invoices
+                  </span>
+                </div>
+
                 {/* Invoices Table */}
                 <div className="overflow-x-auto rounded-xl border border-[#e1d8c6]">
                   <table className="w-full text-left text-xs border-collapse">
@@ -487,7 +715,7 @@ export const ReportsPage: React.FC = () => {
                       <tr>
                         <th className="p-2.5">Invoice #</th>
                         <th className="p-2.5">Date</th>
-                        <th className="p-2.5">Guest Name</th>
+                        <th className="p-2.5">Guest / Company</th>
                         <th className="p-2.5">Room</th>
                         <th className="p-2.5 text-right">Room (12%)</th>
                         <th className="p-2.5 text-right">Food (5%)</th>
@@ -498,11 +726,16 @@ export const ReportsPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-neutral-200 bg-white">
-                      {gstReport.invoices.map((inv) => (
+                      {filteredGstInvoices.map((inv) => (
                         <tr key={inv.invoiceId} className="hover:bg-amber-50/40">
                           <td className="p-2.5 font-mono font-bold text-[#14307a]">{inv.invoiceNumber}</td>
                           <td className="p-2.5 text-neutral-600">{inv.invoiceDate}</td>
-                          <td className="p-2.5 font-medium">{inv.guestName}</td>
+                          <td className="p-2.5">
+                            <div className="font-medium">{inv.guestName}</div>
+                            {inv.customerGstin && (
+                              <div className="text-[10px] font-mono text-blue-700">GSTIN: {inv.customerGstin}</div>
+                            )}
+                          </td>
                           <td className="p-2.5 text-neutral-600">{inv.roomNumber}</td>
                           <td className="p-2.5 text-right font-mono">{formatPaiseToINR(inv.accommodationTaxablePaise)}</td>
                           <td className="p-2.5 text-right font-mono">{formatPaiseToINR(inv.foodTaxablePaise)}</td>
@@ -518,14 +751,27 @@ export const ReportsPage: React.FC = () => {
                           </td>
                         </tr>
                       ))}
-                      {gstReport.invoices.length === 0 && (
+                      {filteredGstInvoices.length === 0 && (
                         <tr>
                           <td colSpan={10} className="p-6 text-center text-neutral-500">
-                            No tax invoices found in the selected date range.
+                            No tax invoices found matching the criteria.
                           </td>
                         </tr>
                       )}
                     </tbody>
+                    {gstReport.invoices.length > 0 && (
+                      <tfoot className="bg-[#f3ece0] font-bold text-[#14307a] border-t-2 border-[#e1d8c6]">
+                        <tr>
+                          <td colSpan={4} className="p-2.5">PERIOD TOTALS ({gstReport.invoicesCount} invoices)</td>
+                          <td className="p-2.5 text-right font-mono">{formatPaiseToINR(gstReport.totals.accommodationTaxablePaise)}</td>
+                          <td className="p-2.5 text-right font-mono">{formatPaiseToINR(gstReport.totals.foodTaxablePaise)}</td>
+                          <td className="p-2.5 text-right font-mono">{formatPaiseToINR(gstReport.totals.cgstPaise)}</td>
+                          <td className="p-2.5 text-right font-mono">{formatPaiseToINR(gstReport.totals.sgstPaise)}</td>
+                          <td className="p-2.5 text-right font-mono">{formatPaiseToINR(gstReport.totals.grandTotalPaise)}</td>
+                          <td />
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               </div>
@@ -538,31 +784,37 @@ export const ReportsPage: React.FC = () => {
       {activeTab === "pos" && (
         <div className="space-y-4">
           <Card>
-            <div className="flex justify-between items-center flex-wrap gap-3 mb-4">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-bold text-[#14307a]">Period:</span>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold"
-                />
-                <span className="text-xs text-[#6b7468]">to</span>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold"
-                />
-                <Button size="sm" variant="muted" onClick={fetchPosReport}>
-                  Filter
+            <div className="flex justify-between items-center flex-wrap gap-3 mb-4 print:hidden">
+              <DateRangeBar
+                startDate={startDate}
+                endDate={endDate}
+                onStartChange={setStartDate}
+                onEndChange={setEndDate}
+                onRefresh={fetchPosReport}
+              />
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#2fa36b] hover:bg-[#258255] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/pos-analytics/export-csv?startDate=${startDate}&endDate=${endDate}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  📥 Export POS CSV
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => window.print()}>
+                  🖨️ Print POS Report
                 </Button>
               </div>
             </div>
 
             {posReport && (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <StatTile
                     label="Total F&B Orders"
                     value={posReport.totalOrdersCount}
@@ -574,6 +826,11 @@ export const ReportsPage: React.FC = () => {
                     subtext={`${posReport.roomServiceCount} in-room orders`}
                   />
                   <StatTile
+                    label="Direct Dine-In Sales"
+                    value={formatPaiseToINR(posReport.directDineInRevenuePaise)}
+                    subtext={`${posReport.directDineInCount} table/takeaway`}
+                  />
+                  <StatTile
                     label="Total Restaurant Sales"
                     value={formatPaiseToINR(posReport.totalRevenuePaise)}
                     highlight
@@ -582,31 +839,43 @@ export const ReportsPage: React.FC = () => {
 
                 <div className="overflow-x-auto rounded-xl border border-[#e1d8c6] mt-4">
                   <b className="text-xs uppercase text-[#14307a] p-3 block bg-[#f3ece0] border-b border-[#e1d8c6]">
-                    🍳 Top Selling Menu Items & Dishes
+                    🍳 Top Selling Menu Items &amp; Dishes
                   </b>
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="bg-neutral-50 text-neutral-600 border-b border-neutral-200">
                       <tr>
                         <th className="p-2.5">Item Name</th>
                         <th className="p-2.5">Category</th>
-                        <th className="p-2.5 text-center">Quantity Sold</th>
-                        <th className="p-2.5 text-right">Revenue Contribution</th>
+                        <th className="p-2.5 text-center">Qty Sold</th>
+                        <th className="p-2.5 text-right">Revenue</th>
+                        <th className="p-2.5 w-32 hidden sm:table-cell">Share</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-neutral-200 bg-white">
-                      {posReport.topSellingItems.map((item, idx) => (
-                        <tr key={idx} className="hover:bg-neutral-50">
-                          <td className="p-2.5 font-semibold text-neutral-900">{item.name}</td>
-                          <td className="p-2.5 text-neutral-500">{item.categoryName}</td>
-                          <td className="p-2.5 text-center font-bold text-[#14307a]">{item.quantitySold}</td>
-                          <td className="p-2.5 text-right font-mono font-bold text-emerald-800">
-                            {formatPaiseToINR(item.revenuePaise)}
-                          </td>
-                        </tr>
-                      ))}
+                      {posReport.topSellingItems.map((item, idx) => {
+                        const widthPct =
+                          maxPosItemRevenue > 0
+                            ? Math.round((item.revenuePaise / maxPosItemRevenue) * 100)
+                            : 0;
+                        return (
+                          <tr key={idx} className="hover:bg-neutral-50">
+                            <td className="p-2.5 font-semibold text-neutral-900">{item.name}</td>
+                            <td className="p-2.5 text-neutral-500">{item.categoryName}</td>
+                            <td className="p-2.5 text-center font-bold text-[#14307a]">{item.quantitySold}</td>
+                            <td className="p-2.5 text-right font-mono font-bold text-emerald-800">
+                              {formatPaiseToINR(item.revenuePaise)}
+                            </td>
+                            <td className="p-2.5 hidden sm:table-cell">
+                              <div className="h-2 w-full bg-neutral-100 rounded-full overflow-hidden">
+                                <div className="h-full bg-emerald-600 rounded-full" style={{ width: `${widthPct}%` }} />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                       {posReport.topSellingItems.length === 0 && (
                         <tr>
-                          <td colSpan={4} className="p-6 text-center text-neutral-500">
+                          <td colSpan={5} className="p-6 text-center text-neutral-500">
                             No menu orders recorded in this date range.
                           </td>
                         </tr>
@@ -624,44 +893,29 @@ export const ReportsPage: React.FC = () => {
       {activeTab === "register" && (
         <div className="space-y-4">
           <Card>
-            <div className="flex justify-between items-center flex-wrap gap-3 mb-4">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-bold text-[#14307a]">Stay Period:</span>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold"
-                />
-                <span className="text-xs text-[#6b7468]">to</span>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold"
-                />
-                <Button
-                  size="sm"
-                  variant="muted"
-                  onClick={() => {
-                    setStartDate("2020-01-01");
-                    setEndDate(todayStr);
-                  }}
-                  title="Show all records from inception"
-                >
-                  All Time
-                </Button>
-                <Button size="sm" variant="muted" onClick={fetchGuestRegister}>
-                  Filter
-                </Button>
-              </div>
+            <div className="flex justify-between items-center flex-wrap gap-3 mb-4 print:hidden">
+              <DateRangeBar
+                label="Stay Period:"
+                startDate={startDate}
+                endDate={endDate}
+                onStartChange={setStartDate}
+                onEndChange={setEndDate}
+                onRefresh={fetchGuestRegister}
+                includeAllTime
+              />
 
               <div className="flex items-center gap-2">
                 <Button
                   size="sm"
                   variant="primary"
                   className="bg-[#2fa36b] hover:bg-[#258255] text-white"
-                  onClick={handleDownloadRegisterCsv}
+                  onClick={() => {
+                    let url = `/api/v1/reports/guest-register/export-csv?startDate=${startDate}&endDate=${endDate}`;
+                    if (registerSearch.trim()) {
+                      url += `&search=${encodeURIComponent(registerSearch.trim())}`;
+                    }
+                    window.open(url, "_blank");
+                  }}
                 >
                   📥 Export Police Register (CSV)
                 </Button>
@@ -672,11 +926,11 @@ export const ReportsPage: React.FC = () => {
             </div>
 
             {/* Search Input */}
-            <div className="mb-4">
-              <div className="relative max-w-md">
+            <div className="mb-4 flex items-center justify-between flex-wrap gap-2 print:hidden">
+              <div className="relative max-w-md w-full">
                 <input
                   type="text"
-                  placeholder="Search previous data: guest name, mobile, room #, or masked ID..."
+                  placeholder="Search previous data: guest name, mobile, room #, or ID..."
                   value={registerSearch}
                   onChange={(e) => setRegisterSearch(e.target.value)}
                   className="w-full bg-[#f3ece0]/60 border border-[#e1d8c6] rounded-lg px-3 py-1.5 text-xs text-[#1b2a22] focus:outline-hidden focus:bg-white"
@@ -684,21 +938,20 @@ export const ReportsPage: React.FC = () => {
                 {registerSearch && (
                   <button
                     onClick={() => setRegisterSearch("")}
-                    className="absolute right-2.5 top-1.5 text-gray-400 hover:text-gray-700 text-xs font-bold"
+                    className="absolute right-2.5 top-1.5 text-gray-400 hover:text-gray-700 text-xs font-bold cursor-pointer"
                   >
                     ✕
                   </button>
                 )}
               </div>
+              <span className="text-[11px] text-[#6b7468]">
+                Showing <b>{guestRegister.length}</b> stays
+              </span>
             </div>
 
             {/* Summary Statistics Tiles */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
-              <StatTile
-                label="Historical Stays"
-                value={guestRegister.length}
-                subtext="Records matching filter"
-              />
+              <StatTile label="Historical Stays" value={guestRegister.length} subtext="Records matching filter" />
               <StatTile
                 label="Total Guests"
                 value={guestRegister.reduce((acc, s) => acc + (s.occupantsCount || 0), 0)}
@@ -706,12 +959,20 @@ export const ReportsPage: React.FC = () => {
               />
               <StatTile
                 label="Minor Guests"
-                value={guestRegister.reduce((acc, s) => acc + (s.occupants?.filter((o: any) => o.isUnder18)?.length || 0), 0)}
+                value={guestRegister.reduce(
+                  (acc, s) => acc + (s.occupants?.filter((o: any) => o.isUnder18)?.length || 0),
+                  0
+                )}
                 subtext="Under 18 with guardian verification"
               />
               <StatTile
                 label="ID Vault Scans"
-                value={guestRegister.reduce((acc, s) => acc + (s.occupants?.filter((o: any) => o.idPhotoCroppedUrl || o.idType !== "N/A")?.length || 0), 0)}
+                value={guestRegister.reduce(
+                  (acc, s) =>
+                    acc +
+                    (s.occupants?.filter((o: any) => o.idPhotoCroppedUrl || o.idType !== "N/A")?.length || 0),
+                  0
+                )}
                 subtext="Encrypted government IDs stored"
                 highlight
               />
@@ -722,12 +983,12 @@ export const ReportsPage: React.FC = () => {
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-[#14307a] text-white">
                   <tr>
-                    <th className="p-2.5">Room & Stay ID</th>
+                    <th className="p-2.5">Room &amp; Stay ID</th>
                     <th className="p-2.5">Dates (Check-In / Out)</th>
                     <th className="p-2.5">Lead Guest</th>
-                    <th className="p-2.5">All Occupants & Demographic Details</th>
-                    <th className="p-2.5">ID Document & Number</th>
-                    <th className="p-2.5 text-center">ID Vault Photos</th>
+                    <th className="p-2.5">All Occupants &amp; Demographic Details</th>
+                    <th className="p-2.5">ID Document &amp; Number</th>
+                    <th className="p-2.5 text-center print:hidden">ID Vault Photos</th>
                     <th className="p-2.5 text-center">Status</th>
                   </tr>
                 </thead>
@@ -752,9 +1013,13 @@ export const ReportsPage: React.FC = () => {
                             <div key={oIdx} className="bg-neutral-50 p-1.5 rounded border border-neutral-200">
                               <div className="flex items-center gap-1.5">
                                 <span className="font-bold text-[#14307a]">{occ.name}</span>
-                                <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
-                                  occ.role === "Lead" ? "bg-blue-100 text-blue-800" : "bg-neutral-200 text-neutral-700"
-                                }`}>
+                                <span
+                                  className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
+                                    occ.role === "Lead"
+                                      ? "bg-blue-100 text-blue-800"
+                                      : "bg-neutral-200 text-neutral-700"
+                                  }`}
+                                >
                                   {occ.role}
                                 </span>
                                 {occ.isUnder18 && (
@@ -764,7 +1029,12 @@ export const ReportsPage: React.FC = () => {
                                 )}
                               </div>
                               <div className="text-[11px] text-neutral-600 mt-0.5">
-                                {occ.age ? `Age: ${occ.age} yrs` : (occ.dob ? `DOB: ${occ.dob}` : "Age not specified")} · {occ.gender} · {occ.nationality}
+                                {occ.age
+                                  ? `Age: ${occ.age} yrs`
+                                  : occ.dob
+                                    ? `DOB: ${occ.dob}`
+                                    : "Age not specified"}{" "}
+                                · {occ.gender} · {occ.nationality}
                               </div>
                             </div>
                           ))}
@@ -774,13 +1044,17 @@ export const ReportsPage: React.FC = () => {
                         <div className="space-y-1.5">
                           {stay.occupants?.map((occ: any, oIdx: number) => (
                             <div key={oIdx} className="text-[11px]">
-                              <span className="font-semibold text-[#14307a]">{occ.idType || "Government ID"}</span>
-                              <div className="font-mono text-neutral-800 font-bold tracking-wider">{occ.idNumberFull || occ.idNumberMasked}</div>
+                              <span className="font-semibold text-[#14307a]">
+                                {occ.idType || "Government ID"}
+                              </span>
+                              <div className="font-mono text-neutral-800 font-bold tracking-wider">
+                                {occ.idNumberFull || occ.idNumberMasked}
+                              </div>
                             </div>
                           ))}
                         </div>
                       </td>
-                      <td className="p-2.5 align-top text-center">
+                      <td className="p-2.5 align-top text-center print:hidden">
                         <div className="space-y-1">
                           {stay.occupants?.map((occ: any, oIdx: number) => {
                             const hasPhoto = occ.idPhotoCroppedUrl || occ.idPhotoOriginalUrl;
@@ -794,14 +1068,16 @@ export const ReportsPage: React.FC = () => {
                             return (
                               <button
                                 key={oIdx}
-                                onClick={() => setSelectedVaultModal({
-                                  guestName: occ.name,
-                                  roomNumber: stay.roomNumber,
-                                  idType: occ.idType || "ID Document",
-                                  idNumberMasked: occ.idNumberFull || occ.idNumberMasked || "••••••••",
-                                  rawPath: occ.idPhotoOriginalUrl,
-                                  croppedPath: occ.idPhotoCroppedUrl
-                                })}
+                                onClick={() =>
+                                  setSelectedVaultModal({
+                                    guestName: occ.name,
+                                    roomNumber: stay.roomNumber,
+                                    idType: occ.idType || "ID Document",
+                                    idNumberMasked: occ.idNumberFull || occ.idNumberMasked || "••••••••",
+                                    rawPath: occ.idPhotoOriginalUrl,
+                                    croppedPath: occ.idPhotoCroppedUrl
+                                  })
+                                }
                                 className="inline-flex items-center gap-1 bg-[#14307a]/10 hover:bg-[#14307a]/20 text-[#14307a] px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors"
                                 title="Inspect vaulted ID document"
                               >
@@ -812,11 +1088,13 @@ export const ReportsPage: React.FC = () => {
                         </div>
                       </td>
                       <td className="p-2.5 align-top text-center">
-                        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                          stay.status === "active"
-                            ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
-                            : "bg-neutral-100 text-neutral-700 border border-neutral-300"
-                        }`}>
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            stay.status === "active"
+                              ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
+                              : "bg-neutral-100 text-neutral-700 border border-neutral-300"
+                          }`}
+                        >
                           {stay.status === "active" ? "● Active Stay" : "Completed"}
                         </span>
                       </td>
@@ -825,7 +1103,9 @@ export const ReportsPage: React.FC = () => {
                   {guestRegister.length === 0 && (
                     <tr>
                       <td colSpan={7} className="p-8 text-center text-neutral-500">
-                        {loading ? "Loading historical guest records..." : "No guest stay records found matching the filter criteria."}
+                        {loading
+                          ? "Loading historical guest records..."
+                          : "No guest stay records found matching the filter criteria."}
                       </td>
                     </tr>
                   )}
@@ -838,9 +1118,8 @@ export const ReportsPage: React.FC = () => {
 
       {/* ID VAULT INSPECTION MODAL */}
       {selectedVaultModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 print:hidden">
           <div className="bg-white rounded-2xl max-w-3xl w-full shadow-2xl border border-neutral-200 overflow-hidden flex flex-col max-h-[90vh]">
-            {/* Modal Header */}
             <div className="bg-[#14307a] text-white px-5 py-3.5 flex justify-between items-center">
               <div>
                 <h3 className="font-bold text-sm md:text-base flex items-center gap-2">
@@ -850,7 +1129,8 @@ export const ReportsPage: React.FC = () => {
                   </span>
                 </h3>
                 <p className="text-[11px] text-blue-200 mt-0.5">
-                  Guest: {selectedVaultModal.guestName} · {selectedVaultModal.idType}: {selectedVaultModal.idNumberMasked}
+                  Guest: {selectedVaultModal.guestName} · {selectedVaultModal.idType}:{" "}
+                  {selectedVaultModal.idNumberMasked}
                 </p>
               </div>
               <button
@@ -862,19 +1142,21 @@ export const ReportsPage: React.FC = () => {
               </button>
             </div>
 
-            {/* Modal Notice */}
             <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-[11px] text-amber-800 flex items-center justify-between">
-              <span>⚠️ <b>Confidential Hospitality Document:</b> Access is restricted to Owner/Management and audit logged under DPDP Act 2023.</span>
-              <span className="font-mono text-[10px] text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">AUDIT LOGGED</span>
+              <span>
+                ⚠️ <b>Confidential Hospitality Document:</b> Access is restricted to Owner/Management and audit
+                logged under DPDP Act 2023.
+              </span>
+              <span className="font-mono text-[10px] text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                AUDIT LOGGED
+              </span>
             </div>
 
-            {/* Modal Content / Images */}
             <div className="p-4 overflow-y-auto space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Cropped Document */}
                 <div className="space-y-1.5 bg-[#f3ece0]/40 p-3 rounded-xl border border-[#e1d8c6]">
                   <b className="text-xs font-bold text-[#14307a] block">
-                    ✨ Straightened & Perspective-Cropped ID
+                    ✨ Straightened &amp; Perspective-Cropped ID
                   </b>
                   <div className="aspect-video bg-neutral-900 rounded-lg overflow-hidden flex items-center justify-center border border-neutral-700">
                     {selectedVaultModal.croppedPath ? (
@@ -895,14 +1177,13 @@ export const ReportsPage: React.FC = () => {
                       <div className="text-neutral-500 text-xs">No cropped image available</div>
                     )}
                   </div>
-                  <p className="text-[10px] text-neutral-500">Processed by OCR engine with 4-corner perspective rectification</p>
+                  <p className="text-[10px] text-neutral-500">
+                    Processed by OCR engine with 4-corner perspective rectification
+                  </p>
                 </div>
 
-                {/* Raw Camera Capture */}
                 <div className="space-y-1.5 bg-[#f3ece0]/40 p-3 rounded-xl border border-[#e1d8c6]">
-                  <b className="text-xs font-bold text-[#14307a] block">
-                    📷 Original Camera Capture
-                  </b>
+                  <b className="text-xs font-bold text-[#14307a] block">📷 Original Camera Capture</b>
                   <div className="aspect-video bg-neutral-900 rounded-lg overflow-hidden flex items-center justify-center border border-neutral-700">
                     {selectedVaultModal.rawPath ? (
                       <img
@@ -922,12 +1203,13 @@ export const ReportsPage: React.FC = () => {
                       <div className="text-neutral-500 text-xs">No raw capture available</div>
                     )}
                   </div>
-                  <p className="text-[10px] text-neutral-500">Full uncropped capture preserved in private storage vault</p>
+                  <p className="text-[10px] text-neutral-500">
+                    Full uncropped capture preserved in private storage vault
+                  </p>
                 </div>
               </div>
             </div>
 
-            {/* Modal Footer */}
             <div className="bg-neutral-50 px-4 py-3 border-t border-neutral-200 flex justify-end">
               <Button size="sm" variant="secondary" onClick={() => setSelectedVaultModal(null)}>
                 Close Preview
@@ -944,9 +1226,26 @@ export const ReportsPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
                 <h2 className="text-base font-bold text-[#14307a]">Active In-House Outstanding Folios</h2>
-                <p className="text-xs text-[#6b7468]">Unbilled room nights, restaurant charges, and extras minus advances</p>
+                <p className="text-xs text-[#6b7468]">
+                  Unbilled room nights, restaurant charges, and extras minus advances
+                </p>
               </div>
-              <Button size="sm" variant="muted" onClick={fetchOutstandingFolios}>Refresh</Button>
+              <div className="flex items-center gap-2 print:hidden">
+                <Button size="sm" variant="muted" onClick={fetchOutstandingFolios}>
+                  🔄 Refresh
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#2fa36b] hover:bg-[#258255] text-white"
+                  onClick={() => window.open("/api/v1/reports/outstanding-folios/export-csv", "_blank")}
+                >
+                  📥 Export CSV
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => window.print()}>
+                  🖨️ Print
+                </Button>
+              </div>
             </div>
 
             {outstandingReport && (
@@ -954,8 +1253,25 @@ export const ReportsPage: React.FC = () => {
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   <StatTile label="Active Folios" value={outstandingReport.count} />
                   <StatTile label="Gross Accrued" value={formatPaiseToINR(outstandingReport.totalGrossPaise)} />
-                  <StatTile label="Advances Held" value={formatPaiseToINR(outstandingReport.totalAdvancePaise)} />
-                  <StatTile label="Net Outstanding" value={formatPaiseToINR(outstandingReport.totalOutstandingPaise)} highlight />
+                  <StatTile
+                    label="Advances Held"
+                    value={formatPaiseToINR(outstandingReport.totalAdvancePaise)}
+                  />
+                  <StatTile
+                    label="Net Outstanding"
+                    value={formatPaiseToINR(outstandingReport.totalOutstandingPaise)}
+                    highlight
+                  />
+                </div>
+
+                <div className="print:hidden">
+                  <input
+                    type="text"
+                    placeholder="Filter folios by room #, guest name, or mobile..."
+                    value={outstandingSearch}
+                    onChange={(e) => setOutstandingSearch(e.target.value)}
+                    className="w-full max-w-sm bg-[#f3ece0]/60 border border-[#e1d8c6] rounded-lg px-3 py-1.5 text-xs focus:outline-hidden focus:bg-white"
+                  />
                 </div>
 
                 <div className="overflow-x-auto rounded-xl border border-[#e1d8c6]">
@@ -971,25 +1287,51 @@ export const ReportsPage: React.FC = () => {
                         <th className="p-2.5 text-right">Net Due</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#eee5d3]">
-                      {outstandingReport.folios.map((f: any) => (
+                    <tbody className="divide-y divide-[#eee5d3] bg-white">
+                      {filteredOutstandingFolios.map((f: any) => (
                         <tr key={f.stayId} className="hover:bg-[#fcfaf5]">
-                          <td className="p-2.5 font-bold">{f.roomNumber}</td>
+                          <td className="p-2.5 font-bold text-[#14307a]">Room {f.roomNumber}</td>
                           <td className="p-2.5">
                             <div className="font-semibold">{f.guestName}</div>
-                            <div className="text-[10px] text-[#6b7468]">{f.checkInDate} → {f.checkOutDate}</div>
+                            <div className="text-[10px] text-[#6b7468]">
+                              {f.checkInDate} → {f.checkOutDate}
+                              {f.mobile ? ` · ${f.mobile}` : ""}
+                            </div>
                           </td>
                           <td className="p-2.5 text-center">{f.nightsElapsed}</td>
                           <td className="p-2.5 text-right font-mono">{formatPaiseToINR(f.roomChargesPaise)}</td>
-                          <td className="p-2.5 text-right font-mono">{formatPaiseToINR(f.restaurantChargesPaise + f.extraChargesPaise)}</td>
-                          <td className="p-2.5 text-right font-mono text-emerald-700">-{formatPaiseToINR(f.advancePaidPaise)}</td>
-                          <td className="p-2.5 text-right font-mono font-bold text-[#14307a]">{formatPaiseToINR(f.netOutstandingPaise)}</td>
+                          <td className="p-2.5 text-right font-mono">
+                            {formatPaiseToINR(f.restaurantChargesPaise + f.extraChargesPaise)}
+                          </td>
+                          <td className="p-2.5 text-right font-mono text-emerald-700">
+                            -{formatPaiseToINR(f.advancePaidPaise)}
+                          </td>
+                          <td className="p-2.5 text-right font-mono font-bold text-[#14307a]">
+                            {formatPaiseToINR(f.netOutstandingPaise)}
+                          </td>
                         </tr>
                       ))}
-                      {outstandingReport.folios.length === 0 && (
-                        <tr><td colSpan={7} className="p-6 text-center text-[#6b7468]">No active outstanding folios.</td></tr>
+                      {filteredOutstandingFolios.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="p-6 text-center text-[#6b7468]">
+                            No active outstanding folios matching filter.
+                          </td>
+                        </tr>
                       )}
                     </tbody>
+                    {outstandingReport.folios.length > 0 && (
+                      <tfoot className="bg-[#f3ece0] font-bold text-[#14307a] border-t-2 border-[#e1d8c6]">
+                        <tr>
+                          <td colSpan={5} className="p-2.5">TOTAL OUTSTANDING ({outstandingReport.count} folios)</td>
+                          <td className="p-2.5 text-right font-mono text-emerald-700">
+                            -{formatPaiseToINR(outstandingReport.totalAdvancePaise)}
+                          </td>
+                          <td className="p-2.5 text-right font-mono">
+                            {formatPaiseToINR(outstandingReport.totalOutstandingPaise)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               </div>
@@ -1002,12 +1344,31 @@ export const ReportsPage: React.FC = () => {
       {activeTab === "voids" && (
         <div className="space-y-4">
           <Card>
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4 print:hidden">
+              <DateRangeBar
+                startDate={startDate}
+                endDate={endDate}
+                onStartChange={setStartDate}
+                onEndChange={setEndDate}
+                onRefresh={fetchVoidsDiscounts}
+              />
               <div className="flex items-center gap-2">
-                <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold" />
-                <span className="text-xs text-[#6b7468]">to</span>
-                <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-white border border-[#e1d8c6] rounded-md px-2 py-1 text-xs font-semibold" />
-                <Button size="sm" variant="muted" onClick={fetchVoidsDiscounts}>Filter</Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#2fa36b] hover:bg-[#258255] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/voids-discounts/export-csv?startDate=${startDate}&endDate=${endDate}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  📥 Export CSV
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => window.print()}>
+                  🖨️ Print
+                </Button>
               </div>
             </div>
 
@@ -1022,34 +1383,54 @@ export const ReportsPage: React.FC = () => {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="border border-[#e1d8c6] rounded-xl overflow-hidden">
-                    <div className="bg-[#14307a] text-white px-3 py-2 text-xs font-bold">Cancelled / Voided Orders</div>
-                    <div className="divide-y divide-[#eee5d3] text-xs">
+                    <div className="bg-[#14307a] text-white px-3 py-2 text-xs font-bold">
+                      Cancelled / Voided Orders
+                    </div>
+                    <div className="divide-y divide-[#eee5d3] text-xs bg-white">
                       {voidsReport.voids.map((v: any) => (
-                        <div key={v.id} className="p-2.5 flex justify-between items-center">
+                        <div key={v.id} className="p-2.5 flex justify-between items-center gap-2">
                           <div>
-                            <div className="font-bold">#{v.orderNumber} · {v.target}</div>
-                            <div className="text-[10px] text-[#6b7468]">{v.reason} • By {v.authorizedBy}</div>
+                            <div className="font-bold">
+                              #{v.orderNumber} · {v.target}
+                            </div>
+                            <div className="text-[10px] text-[#6b7468]">
+                              {v.reason} • By {v.authorizedBy}
+                              {v.createdAt ? ` · ${String(v.createdAt).slice(0, 10)}` : ""}
+                            </div>
                           </div>
-                          <span className="font-mono font-bold text-rose-700">{formatPaiseToINR(v.amountPaise)}</span>
+                          <span className="font-mono font-bold text-rose-700">
+                            {formatPaiseToINR(v.amountPaise)}
+                          </span>
                         </div>
                       ))}
-                      {voidsReport.voids.length === 0 && <div className="p-4 text-center text-[#6b7468]">No voided orders in range.</div>}
+                      {voidsReport.voids.length === 0 && (
+                        <div className="p-4 text-center text-[#6b7468]">No voided orders in range.</div>
+                      )}
                     </div>
                   </div>
 
                   <div className="border border-[#e1d8c6] rounded-xl overflow-hidden">
                     <div className="bg-[#14307a] text-white px-3 py-2 text-xs font-bold">Invoice Discounts</div>
-                    <div className="divide-y divide-[#eee5d3] text-xs">
+                    <div className="divide-y divide-[#eee5d3] text-xs bg-white">
                       {voidsReport.discounts.map((d: any) => (
-                        <div key={d.id} className="p-2.5 flex justify-between items-center">
+                        <div key={d.id} className="p-2.5 flex justify-between items-center gap-2">
                           <div>
-                            <div className="font-bold">{d.invoiceNumber} · {d.guestName}</div>
-                            <div className="text-[10px] text-[#6b7468]">{d.reason} • By {d.authorizedBy}</div>
+                            <div className="font-bold">
+                              {d.invoiceNumber} · {d.guestName}
+                            </div>
+                            <div className="text-[10px] text-[#6b7468]">
+                              {d.reason} • By {d.authorizedBy}
+                              {d.createdAt ? ` · ${String(d.createdAt).slice(0, 10)}` : ""}
+                            </div>
                           </div>
-                          <span className="font-mono font-bold text-amber-700">{formatPaiseToINR(d.discountPaise)}</span>
+                          <span className="font-mono font-bold text-amber-700">
+                            {formatPaiseToINR(d.discountPaise)}
+                          </span>
                         </div>
                       ))}
-                      {voidsReport.discounts.length === 0 && <div className="p-4 text-center text-[#6b7468]">No discounts in range.</div>}
+                      {voidsReport.discounts.length === 0 && (
+                        <div className="p-4 text-center text-[#6b7468]">No discounts in range.</div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1063,14 +1444,26 @@ export const ReportsPage: React.FC = () => {
       {activeTab === "closing" && (
         <div className="space-y-4">
           <Card>
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-[#e1d8c6]">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-[#e1d8c6] print:hidden">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-[#6b7468]">Closing Date:</span>
-                <input type="date" value={flashDate} onChange={e => setFlashDate(e.target.value)} className="bg-white border border-[#e1d8c6] rounded-md px-2.5 py-1 text-xs font-semibold" />
-                <Button size="sm" variant="muted" onClick={fetchDailyClosing}>Refresh</Button>
+                <input
+                  type="date"
+                  value={flashDate}
+                  onChange={(e) => setFlashDate(e.target.value)}
+                  className="bg-white border border-[#e1d8c6] rounded-md px-2.5 py-1 text-xs font-semibold"
+                />
+                <Button size="sm" variant="muted" onClick={fetchDailyClosing}>
+                  🔄 Refresh
+                </Button>
               </div>
               <div className="flex items-center gap-2">
-                <Button size="sm" variant="primary" className="bg-[#14307a] text-white" onClick={handleDownloadClosingPdf}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#14307a] text-white"
+                  onClick={() => window.open(`/api/v1/reports/daily-closing/export-pdf?date=${flashDate}`, "_blank")}
+                >
                   📄 Download Closing PDF
                 </Button>
                 <Button size="sm" variant="secondary" onClick={() => window.print()}>
@@ -1082,31 +1475,81 @@ export const ReportsPage: React.FC = () => {
             {closingReport && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <StatTile label="Occupancy" value={`${closingReport.flash.occupancyPercent}%`} subtext={`${closingReport.flash.occupiedRooms}/${closingReport.flash.totalRooms} rooms`} />
+                  <StatTile
+                    label="Occupancy"
+                    value={`${closingReport.flash.occupancyPercent}%`}
+                    subtext={`${closingReport.flash.occupiedRooms}/${closingReport.flash.totalRooms} rooms`}
+                  />
                   <StatTile label="ADR" value={formatPaiseToINR(closingReport.flash.adrPaise)} />
                   <StatTile label="RevPAR" value={formatPaiseToINR(closingReport.flash.revparPaise)} />
-                  <StatTile label="Total Revenue" value={formatPaiseToINR(closingReport.flash.revenue.totalRevenuePaise)} highlight />
+                  <StatTile
+                    label="Total Revenue"
+                    value={formatPaiseToINR(closingReport.flash.revenue.totalRevenuePaise)}
+                    highlight
+                  />
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                  <div className="border border-[#e1d8c6] rounded-xl p-3 space-y-2">
-                    <b className="text-[#14307a] uppercase">Collections by Payment Mode</b>
-                    <div className="flex justify-between"><span>Cash:</span><b className="font-mono">{formatPaiseToINR(closingReport.flash.collections.cashPaise)}</b></div>
-                    <div className="flex justify-between"><span>UPI:</span><b className="font-mono">{formatPaiseToINR(closingReport.flash.collections.upiPaise)}</b></div>
-                    <div className="flex justify-between"><span>Card POS:</span><b className="font-mono">{formatPaiseToINR(closingReport.flash.collections.cardPaise)}</b></div>
-                    <div className="flex justify-between pt-1.5 border-t border-[#e1d8c6] font-bold"><span>Total Collected:</span><span className="font-mono">{formatPaiseToINR(closingReport.flash.collections.totalCollectionsPaise)}</span></div>
+                  <div className="border border-[#e1d8c6] rounded-xl p-3 space-y-2 bg-white">
+                    <b className="text-[#14307a] uppercase block">Collections by Payment Mode</b>
+                    <div className="flex justify-between">
+                      <span>Cash:</span>
+                      <b className="font-mono">{formatPaiseToINR(closingReport.flash.collections.cashPaise)}</b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>UPI:</span>
+                      <b className="font-mono">{formatPaiseToINR(closingReport.flash.collections.upiPaise)}</b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Card POS:</span>
+                      <b className="font-mono">{formatPaiseToINR(closingReport.flash.collections.cardPaise)}</b>
+                    </div>
+                    <div className="flex justify-between pt-1.5 border-t border-[#e1d8c6] font-bold text-[#14307a]">
+                      <span>Total Collected:</span>
+                      <span className="font-mono">
+                        {formatPaiseToINR(closingReport.flash.collections.totalCollectionsPaise)}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="border border-[#e1d8c6] rounded-xl p-3 space-y-2">
-                    <b className="text-[#14307a] uppercase">Control &amp; GST Summary</b>
+                  <div className="border border-[#e1d8c6] rounded-xl p-3 space-y-2 bg-white">
+                    <b className="text-[#14307a] uppercase block">Control, Restaurant &amp; GST Summary</b>
                     {closingReport.gstByRate.map((g: any, i: number) => (
                       <div key={i} className="flex justify-between">
                         <span>{g.label}:</span>
                         <b className="font-mono">{formatPaiseToINR(g.totalTaxPaise)}</b>
                       </div>
                     ))}
-                    <div className="flex justify-between"><span>Outstanding Folios ({closingReport.outstandingSummary.activeFoliosCount}):</span><b className="font-mono text-amber-700">{formatPaiseToINR(closingReport.outstandingSummary.totalOutstandingPaise)}</b></div>
-                    <div className="flex justify-between"><span>Voids &amp; Discounts:</span><b className="font-mono text-rose-700">{formatPaiseToINR(closingReport.voidsAndDiscounts.totalVoidedPaise + closingReport.voidsAndDiscounts.totalDiscountedPaise)}</b></div>
+                    <div className="flex justify-between">
+                      <span>Invoices Issued ({closingReport.invoicesCount ?? 0}):</span>
+                      <b className="font-mono">
+                        {formatPaiseToINR(closingReport.gstTotals?.grandTotalPaise || 0)}
+                      </b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Restaurant Sales ({closingReport.restaurant?.totalOrders || 0} orders):</span>
+                      <b className="font-mono text-emerald-700">
+                        {formatPaiseToINR(closingReport.restaurant?.totalRevenuePaise || 0)}
+                      </b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Outstanding Folios ({closingReport.outstandingSummary.activeFoliosCount}):</span>
+                      <b className="font-mono text-amber-700">
+                        {formatPaiseToINR(closingReport.outstandingSummary.totalOutstandingPaise)}
+                      </b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>
+                        Voids ({closingReport.voidsAndDiscounts.voidCount}) &amp; Discounts (
+                        {closingReport.voidsAndDiscounts.discountCount}):
+                      </span>
+                      <b className="font-mono text-rose-700">
+                        {formatPaiseToINR(
+                          closingReport.voidsAndDiscounts.totalVoidedPaise +
+                            closingReport.voidsAndDiscounts.totalDiscountedPaise
+                        )}
+                      </b>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1115,46 +1558,148 @@ export const ReportsPage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 8: HOURLY STAYS (DAY-USE) REPORT */}
       {activeTab === "hourly" && (
         <div className="space-y-4">
-          <Card className="p-4 bg-white border border-[#e1d8c6] rounded-xl space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-[#14307a]">⏱️ Hourly Stay (Day-Use) Report</h2>
-              <div className="flex gap-2">
-                <Button size="sm" variant="muted" onClick={() => window.open(`/api/v1/reports/hourly-stays/export-csv?fromDate=${startDate}&toDate=${endDate}`, "_blank")}>
-                  Export CSV
+          <Card className="p-4 bg-white border border-[#e1d8c6] rounded-xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#14307a]">⏱️ Hourly Stay (Day-Use) Report</h2>
+                <p className="text-xs text-[#6b7468]">
+                  Day-use bookings, hours sold, extensions, conversions, and reconciliation
+                </p>
+              </div>
+              <div className="flex gap-2 print:hidden">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#2fa36b] hover:bg-[#258255] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/hourly-stays/export-csv?fromDate=${startDate}&toDate=${endDate}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  📥 Export CSV
                 </Button>
-                <Button size="sm" variant="primary" onClick={() => window.open(`/api/v1/reports/hourly-stays/export-pdf?fromDate=${startDate}&toDate=${endDate}`, "_blank")}>
-                  Export PDF
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#14307a] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/hourly-stays/export-pdf?fromDate=${startDate}&toDate=${endDate}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  📄 Export PDF
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => window.print()}>
+                  🖨️ Print
                 </Button>
               </div>
             </div>
+
+            <DateRangeBar
+              startDate={startDate}
+              endDate={endDate}
+              onStartChange={setStartDate}
+              onEndChange={setEndDate}
+              onRefresh={fetchHourlyReport}
+            />
+
             {hourlyReport ? (
-              <div className="space-y-3 text-xs">
+              <div className="space-y-4 text-xs">
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <div className="p-3 bg-[#f9f7f2] rounded-lg border border-[#e1d8c6]">
-                    <div className="text-[#6b7468]">Hourly Stays</div>
-                    <div className="text-lg font-black text-[#14307a]">{hourlyReport.totalHourlyStays}</div>
-                  </div>
-                  <div className="p-3 bg-[#f9f7f2] rounded-lg border border-[#e1d8c6]">
-                    <div className="text-[#6b7468]">Hours Sold</div>
-                    <div className="text-lg font-black text-[#14307a]">{hourlyReport.totalHoursSold}h</div>
-                  </div>
-                  <div className="p-3 bg-[#f9f7f2] rounded-lg border border-[#e1d8c6]">
-                    <div className="text-[#6b7468]">Total Revenue</div>
-                    <div className="text-lg font-black text-emerald-700">{formatPaiseToINR(hourlyReport.totalRevenuePaise)}</div>
-                  </div>
-                  <div className="p-3 bg-[#f9f7f2] rounded-lg border border-[#e1d8c6]">
-                    <div className="text-[#6b7468]">Avg Price / Hour</div>
-                    <div className="text-lg font-black text-[#14307a]">{formatPaiseToINR(hourlyReport.averagePricePerHourPaise)}</div>
-                  </div>
+                  <StatTile label="Hourly Stays" value={hourlyReport.totalHourlyStays} />
+                  <StatTile label="Hours Sold" value={`${hourlyReport.totalHoursSold}h`} />
+                  <StatTile
+                    label="Total Revenue"
+                    value={formatPaiseToINR(hourlyReport.totalRevenuePaise)}
+                    highlight
+                  />
+                  <StatTile
+                    label="Avg Price / Hour"
+                    value={formatPaiseToINR(hourlyReport.averagePricePerHourPaise)}
+                  />
                 </div>
-                <div className="flex flex-wrap gap-4 text-xs text-[#6b7468]">
+
+                <div className="bg-[#f9f7f2] p-3 rounded-xl border border-[#e1d8c6] flex flex-wrap gap-4 text-xs text-[#6b7468]">
                   <span>Extensions: <b>{hourlyReport.extensionsCount}</b></span>
                   <span>Overdue: <b>{hourlyReport.overdueCount}</b></span>
                   <span>Converted to Overnight: <b>{hourlyReport.conversionsToOvernightCount}</b></span>
                   <span>Reconciled Invoices: <b>{formatPaiseToINR(hourlyReport.reconciledInvoiceTotalPaise)}</b></span>
                   <span>Reconciled Payments: <b>{formatPaiseToINR(hourlyReport.reconciledPaymentTotalPaise)}</b></span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="overflow-x-auto rounded-xl border border-[#e1d8c6]">
+                    <div className="bg-[#14307a] text-white px-3 py-2 text-xs font-bold">Breakdown by Day</div>
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-neutral-50 text-neutral-600 border-b border-neutral-200">
+                        <tr>
+                          <th className="p-2">Date</th>
+                          <th className="p-2 text-center">Stays</th>
+                          <th className="p-2 text-center">Hours</th>
+                          <th className="p-2 text-right">Revenue</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-200 bg-white">
+                        {(hourlyReport.byDay || []).map((d: any) => (
+                          <tr key={d.date}>
+                            <td className="p-2 font-mono">{d.date}</td>
+                            <td className="p-2 text-center font-bold">{d.stays}</td>
+                            <td className="p-2 text-center">{d.hoursSold}h</td>
+                            <td className="p-2 text-right font-mono font-bold text-[#14307a]">
+                              {formatPaiseToINR(d.revenuePaise)}
+                            </td>
+                          </tr>
+                        ))}
+                        {(!hourlyReport.byDay || hourlyReport.byDay.length === 0) && (
+                          <tr>
+                            <td colSpan={4} className="p-4 text-center text-[#6b7468]">
+                              No hourly stays in selected range.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-xl border border-[#e1d8c6]">
+                    <div className="bg-[#14307a] text-white px-3 py-2 text-xs font-bold">Breakdown by Room</div>
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-neutral-50 text-neutral-600 border-b border-neutral-200">
+                        <tr>
+                          <th className="p-2">Room</th>
+                          <th className="p-2 text-center">Stays</th>
+                          <th className="p-2 text-center">Hours</th>
+                          <th className="p-2 text-right">Revenue</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-200 bg-white">
+                        {(hourlyReport.byRoom || []).map((r: any) => (
+                          <tr key={r.roomNumber}>
+                            <td className="p-2 font-bold text-[#14307a]">Room {r.roomNumber}</td>
+                            <td className="p-2 text-center font-bold">{r.stays}</td>
+                            <td className="p-2 text-center">{r.hoursSold}h</td>
+                            <td className="p-2 text-right font-mono font-bold text-[#14307a]">
+                              {formatPaiseToINR(r.revenuePaise)}
+                            </td>
+                          </tr>
+                        ))}
+                        {(!hourlyReport.byRoom || hourlyReport.byRoom.length === 0) && (
+                          <tr>
+                            <td colSpan={4} className="p-4 text-center text-[#6b7468]">
+                              No room breakdown in selected range.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             ) : (
