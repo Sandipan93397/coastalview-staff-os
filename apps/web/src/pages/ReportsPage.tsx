@@ -726,7 +726,7 @@ export const ReportsPage: React.FC = () => {
                     <th className="p-2.5">Dates (Check-In / Out)</th>
                     <th className="p-2.5">Lead Guest</th>
                     <th className="p-2.5">All Occupants & Demographic Details</th>
-                    <th className="p-2.5">ID Document & Masked #</th>
+                    <th className="p-2.5">ID Document & Number</th>
                     <th className="p-2.5 text-center">ID Vault Photos</th>
                     <th className="p-2.5 text-center">Status</th>
                   </tr>
@@ -775,7 +775,7 @@ export const ReportsPage: React.FC = () => {
                           {stay.occupants?.map((occ: any, oIdx: number) => (
                             <div key={oIdx} className="text-[11px]">
                               <span className="font-semibold text-[#14307a]">{occ.idType || "Government ID"}</span>
-                              <div className="font-mono text-neutral-600 font-bold tracking-wider">{occ.idNumberMasked}</div>
+                              <div className="font-mono text-neutral-800 font-bold tracking-wider">{occ.idNumberFull || occ.idNumberMasked}</div>
                             </div>
                           ))}
                         </div>
@@ -798,7 +798,7 @@ export const ReportsPage: React.FC = () => {
                                   guestName: occ.name,
                                   roomNumber: stay.roomNumber,
                                   idType: occ.idType || "ID Document",
-                                  idNumberMasked: occ.idNumberMasked || "••••••••",
+                                  idNumberMasked: occ.idNumberFull || occ.idNumberMasked || "••••••••",
                                   rawPath: occ.idPhotoOriginalUrl,
                                   croppedPath: occ.idPhotoCroppedUrl
                                 })}

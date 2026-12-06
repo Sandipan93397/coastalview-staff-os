@@ -7,6 +7,25 @@ import { logAudit } from "../audit/audit.service.js";
 import { generatePdfFromHtml } from "../printing/pdf-generator.service.js";
 import path from "path";
 import fs from "fs";
+import crypto from "crypto";
+
+function decryptIdNumber(stored: string | null | undefined): string | null {
+  if (!stored) return null;
+  if (stored.startsWith("enc_")) return stored.slice(4);
+  const parts = stored.split(":");
+  if (parts.length === 3) {
+    try {
+      const [ivHex, tagHex, encHex] = parts;
+      const key = crypto.createHash("sha256").update(process.env.ID_ENCRYPTION_KEY || "coastal-view-id-key").digest();
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
+      decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+      return Buffer.concat([decipher.update(Buffer.from(encHex, "hex")), decipher.final()]).toString("utf8");
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 export const reportsRouter = Router();
 
@@ -307,7 +326,7 @@ reportsRouter.post("/backups/restore", (req: Request, res: Response) => {
   }
 });
 
-function resolveStayGuestDetails(stay: any) {
+function resolveStayGuestDetails(stay: any, includeFullId = false) {
   const guests = db.getGuests();
   const occupants = db.data.stayOccupants || [];
   const stayOccs = occupants.filter(o => o.stay_id === stay.id);
@@ -324,6 +343,7 @@ function resolveStayGuestDetails(stay: any) {
       nationality: g?.nationality || "Indian",
       idType: g?.id_type || "N/A",
       idNumberMasked: g?.id_number_masked || (g?.id_number_encrypted ? "••••••••" : "N/A"),
+      idNumberFull: includeFullId ? decryptIdNumber(g?.id_number_encrypted) : null,
       idPhotoCroppedUrl: g?.id_photo_cropped_url || null,
       idPhotoOriginalUrl: g?.id_photo_original_url || null,
       role: occ.role || "Guest",
@@ -345,6 +365,7 @@ function resolveStayGuestDetails(stay: any) {
         nationality: g.nationality || "Indian",
         idType: g.id_type || "N/A",
         idNumberMasked: g.id_number_masked || (g.id_number_encrypted ? "••••••••" : "N/A"),
+        idNumberFull: includeFullId ? decryptIdNumber(g.id_number_encrypted) : null,
         idPhotoCroppedUrl: g.id_photo_cropped_url || null,
         idPhotoOriginalUrl: g.id_photo_original_url || null,
         role: "Lead",
@@ -383,6 +404,7 @@ function resolveStayGuestDetails(stay: any) {
             nationality: m.nationality || "Indian",
             idType: m.id_type || "N/A",
             idNumberMasked: m.id_number_masked || "N/A",
+            idNumberFull: includeFullId ? decryptIdNumber(m.id_number_encrypted) : null,
             idPhotoCroppedUrl: toVaultKey(frontDoc),
             idPhotoOriginalUrl: toVaultKey(backDoc) || toVaultKey(frontDoc),
             role: idx === 0 ? "Lead" : "Guest",
@@ -408,6 +430,7 @@ function resolveStayGuestDetails(stay: any) {
               nationality: gg.nationality || g?.nationality || "Indian",
               idType: gg.id_type || g?.id_type || "N/A",
               idNumberMasked: gg.id_number_masked || g?.id_number_masked || "N/A",
+              idNumberFull: includeFullId ? decryptIdNumber(gg.id_number_encrypted || g?.id_number_encrypted) : null,
               idPhotoCroppedUrl: g?.id_photo_cropped_url || null,
               idPhotoOriginalUrl: g?.id_photo_original_url || null,
               role: gg.is_lead ? "Lead" : "Guest",
@@ -427,6 +450,7 @@ function resolveStayGuestDetails(stay: any) {
               nationality: g.nationality || "Indian",
               idType: g.id_type || "N/A",
               idNumberMasked: g.id_number_masked || (g.id_number_encrypted ? "••••••••" : "N/A"),
+              idNumberFull: includeFullId ? decryptIdNumber(g.id_number_encrypted) : null,
               idPhotoCroppedUrl: g.id_photo_cropped_url || null,
               idPhotoOriginalUrl: g.id_photo_original_url || null,
               role: "Lead",
@@ -448,9 +472,10 @@ reportsRouter.get("/guest-register", (req: Request, res: Response) => {
   const search = (req.query.search as string || "").trim().toLowerCase();
 
   const stays = db.getStays();
+  const includeFullId = ["owner", "manager"].includes(String(req.user?.role || "").toLowerCase());
 
   let register = stays.map(stay => {
-    const guestDetails = resolveStayGuestDetails(stay);
+    const guestDetails = resolveStayGuestDetails(stay, includeFullId);
     const lead = guestDetails.find(g => g.role === "Lead") || guestDetails[0];
 
     return {
@@ -483,7 +508,8 @@ reportsRouter.get("/guest-register", (req: Request, res: Response) => {
       r.occupants.some(o =>
         o.name.toLowerCase().includes(search) ||
         o.mobile.includes(search) ||
-        (o.idNumberMasked && o.idNumberMasked.toLowerCase().includes(search))
+        (o.idNumberMasked && o.idNumberMasked.toLowerCase().includes(search)) ||
+        (o.idNumberFull && o.idNumberFull.toLowerCase().includes(search))
       )
     );
   }
@@ -503,9 +529,10 @@ reportsRouter.get("/guest-register/export-csv", (req: Request, res: Response) =>
   const endDate = req.query.endDate as string | undefined;
 
   const stays = db.getStays();
+  const includeFullId = ["owner", "manager"].includes(String(req.user?.role || "").toLowerCase());
 
   let register = stays.map(stay => {
-    const guestDetails = resolveStayGuestDetails(stay).map(occ => ({
+    const guestDetails = resolveStayGuestDetails(stay, includeFullId).map(occ => ({
       ...occ,
       dob: occ.dob || "N/A",
       age: occ.age !== null && occ.age !== undefined ? String(occ.age) : "N/A"
@@ -555,7 +582,7 @@ reportsRouter.get("/guest-register/export-csv", (req: Request, res: Response) =>
         `"${occ.nationality}"`,
         `"${occ.mobile}"`,
         `"${occ.idType}"`,
-        `"${occ.idNumberMasked}"`
+        `"${occ.idNumberFull || occ.idNumberMasked}"`
       ].join(","));
     });
   });
