@@ -928,7 +928,7 @@ export const GroupBookingDetailPage: React.FC = () => {
             {scanQueueIdx !== null && membersData.members[scanQueueIdx] && (
               <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <strong>Scanning Member {scanQueueIdx + 1} of {membersData.members.length}:</strong> {membersData.members[scanQueueIdx].full_name} (Aadhaar disabled — use Passport/DL/Voter ID)
+                  <strong>Scanning Member {scanQueueIdx + 1} of {membersData.members.length}:</strong> {membersData.members[scanQueueIdx].full_name} (Aadhaar / PAN / Passport / DL / Voter ID)
                 </div>
                 <div className="flex gap-2">
                   <button
@@ -955,11 +955,13 @@ export const GroupBookingDetailPage: React.FC = () => {
                 ))}
               </select>
               <select value={newMemberIdType} onChange={e => setNewMemberIdType(e.target.value)} className="p-1.5 border rounded bg-white">
+                <option value="Aadhaar">Aadhaar</option>
+                <option value="PAN Card">PAN Card</option>
                 <option value="Passport">Passport</option>
                 <option value="Driving License">Driving License</option>
                 <option value="Voter ID">Voter ID</option>
               </select>
-              <input placeholder="ID Number (Aadhaar disabled)" value={newMemberIdNumber} onChange={e => setNewMemberIdNumber(e.target.value)} className="p-1.5 border rounded bg-white" />
+              <input placeholder="ID Number (optional, masked)" value={newMemberIdNumber} onChange={e => setNewMemberIdNumber(e.target.value)} className="p-1.5 border rounded bg-white" />
               <button
                 onClick={() => {
                   if (!newMemberName.trim()) return;

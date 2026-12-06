@@ -29,13 +29,6 @@ function computeAgeOnDateIst(dob: string | undefined | null, refDateIso: string)
   return Math.max(0, age);
 }
 
-function assertNotAadhaar(idType?: string | null, rawText?: string | null): void {
-  const combined = `${idType || ""} ${rawText || ""}`.toLowerCase();
-  if (combined.includes("aadhaar") || combined.includes("aadhar") || combined.includes("uidai")) {
-    throw new Error("Aadhaar capture is DISABLED (TODO: pending legal advice). Please use Passport, Driving License, or Voter ID.");
-  }
-}
-
 function encryptId(value: string | undefined | null): string | null {
   if (!value) return null;
   const key = crypto.createHash("sha256").update(process.env.ID_ENCRYPTION_KEY || "coastal-view-id-key").digest();
@@ -101,8 +94,6 @@ export function upsertGroupMember(
   const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
   if (!gb) throw new Error("Group booking not found.");
   if (!payload.full_name?.trim()) throw new Error("Member full name is required.");
-
-  assertNotAadhaar(payload.id_type, payload.idNumber);
 
   const computedAge = payload.age ?? computeAgeOnDateIst(payload.dob, gb.check_in_at || new Date().toISOString());
   if (payload.is_lead && computedAge !== null && computedAge < 18) {
@@ -204,8 +195,6 @@ export function uploadMemberDocument(
   ensureMemberCollections();
   const member = (db.data.groupMembers || []).find((m: any) => m.id === memberId && m.group_booking_id === groupId);
   if (!member) throw new Error("Member not found.");
-
-  assertNotAadhaar(payload.docType, `${payload.originalFilename || ""} ${JSON.stringify(payload.scanResult || {})}`);
 
   const allowedMimes = ["image/jpeg", "image/png", "application/pdf", "image/heic"];
   if (!allowedMimes.includes(payload.mimeType)) {

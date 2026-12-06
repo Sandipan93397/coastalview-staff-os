@@ -1749,6 +1749,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                           }}
                           className="px-2 py-1 bg-white border border-[#e1d8c6] rounded text-xs max-w-[110px]"
                         >
+                          <option value="Aadhaar">Aadhaar</option>
+                          <option value="PAN Card">PAN Card</option>
                           <option value="Driving License">Driving License</option>
                           <option value="Voter ID">Voter ID</option>
                           <option value="Passport">Passport</option>

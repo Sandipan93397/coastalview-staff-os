@@ -579,6 +579,7 @@ export const GroupBookingsPage: React.FC = () => {
                       <input placeholder="Address" value={leadAddress} onChange={e => setLeadAddress(e.target.value)} className="p-2 border rounded-lg" />
                       <select value={leadIdType} onChange={e => setLeadIdType(e.target.value)} className="p-2 border rounded-lg">
                         <option value="Aadhaar">Aadhaar</option>
+                        <option value="PAN Card">PAN Card</option>
                         <option value="Passport">Passport</option>
                         <option value="Driving License">Driving License</option>
                         <option value="Voter ID">Voter ID</option>

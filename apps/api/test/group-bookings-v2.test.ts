@@ -224,7 +224,7 @@ describe("Group Bookings v2 — Food, Services, Members, Vault & Improved Invoic
     expect(itinerary.some(i => i.type === "service" && i.title.includes("Bonfire"))).toBe(true);
   });
 
-  it("3. All-Member Check-In: refuses Aadhaar, rejects EICAR/spoofed files, enforces private vault, duplicate ID, self-service link & Form C", async () => {
+  it("3. All-Member Check-In: accepts Aadhaar & PAN Card, rejects EICAR/spoofed files, enforces private vault, duplicate ID, self-service link & Form C", async () => {
     const manager = issueSession("manager");
     const rooms = db.getRooms().slice(0, 2);
     const grp = createGroupBooking(
@@ -241,10 +241,22 @@ describe("Group Bookings v2 — Food, Services, Members, Vault & Improved Invoic
       manager.userId
     );
 
-    // Aadhaar refused
-    expect(() =>
-      upsertGroupMember(grp.group.id, { full_name: "Guest 1", id_type: "Aadhaar", idNumber: "123456789012" }, manager.userId)
-    ).toThrow(/Aadhaar capture is DISABLED/i);
+    // Aadhaar & PAN Card accepted and masked
+    const aadhaarMember = upsertGroupMember(
+      grp.group.id,
+      { full_name: "Guest 1", id_type: "Aadhaar", idNumber: "123456789012" },
+      manager.userId
+    );
+    expect(aadhaarMember.id_type).toBe("Aadhaar");
+    expect(aadhaarMember.id_number_masked).toBe("XXXXXXXX9012");
+
+    const panMember = upsertGroupMember(
+      grp.group.id,
+      { full_name: "Guest 2", id_type: "PAN Card", idNumber: "ABCDE1234F" },
+      manager.userId
+    );
+    expect(panMember.id_type).toBe("PAN Card");
+    expect(panMember.id_number_masked).toBe("XXXXXX234F");
 
     const m1 = upsertGroupMember(
       grp.group.id,
