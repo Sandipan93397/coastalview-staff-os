@@ -123,6 +123,11 @@ export const GroupBookingDetailPage: React.FC = () => {
     groupName: "",
     purpose: "family",
     source: "phone",
+    billToType: "lead_guest" as "lead_guest" | "company",
+    companyName: "",
+    companyGstin: "",
+    companyAddress: "",
+    creditTermsDays: 0,
     leadName: "",
     leadMobile: "",
     leadEmail: "",
@@ -130,7 +135,17 @@ export const GroupBookingDetailPage: React.FC = () => {
     checkInDate: "",
     checkOutDate: "",
     poNumber: "",
-    notes: ""
+    notes: "",
+    roomRates: [] as Array<{
+      roomLineId: string;
+      roomNumber: string;
+      roomTypeName: string;
+      appliedRateRupees: number;
+      adultsCount: number;
+      childrenCount: number;
+      extraBed: boolean;
+      extraBedChargeRupees: number;
+    }>
   });
 
   const loadDetail = async () => {
@@ -442,6 +457,11 @@ export const GroupBookingDetailPage: React.FC = () => {
                           groupName: group.group_name || "",
                           purpose: group.purpose || "family",
                           source: group.source || "phone",
+                          billToType: group.bill_to_type === "company" ? "company" : "lead_guest",
+                          companyName: company?.name || "",
+                          companyGstin: company?.gstin || "",
+                          companyAddress: company?.billing_address || company?.address || "",
+                          creditTermsDays: Number(group.credit_terms_days || 0),
                           leadName: leadGuest?.fullName || "",
                           leadMobile: leadGuest?.mobile || "",
                           leadEmail: leadGuest?.email || "",
@@ -449,7 +469,19 @@ export const GroupBookingDetailPage: React.FC = () => {
                           checkInDate: (group.check_in_at || "").slice(0, 10),
                           checkOutDate: (group.check_out_at || "").slice(0, 10),
                           poNumber: group.po_number || "",
-                          notes: group.notes || ""
+                          notes: group.notes || "",
+                          roomRates: (rooms || [])
+                            .filter((r: any) => r.status !== "cancelled")
+                            .map((r: any) => ({
+                              roomLineId: r.id,
+                              roomNumber: r.room_number,
+                              roomTypeName: r.room_type_name,
+                              appliedRateRupees: Math.round((r.applied_rate_paise || 0) / 100),
+                              adultsCount: Number(r.adults_count || 2),
+                              childrenCount: Number(r.children_count || 0),
+                              extraBed: Boolean(r.extra_bed),
+                              extraBedChargeRupees: Math.round((r.extra_bed_charge_paise || 0) / 100)
+                            }))
                         });
                         setEditingGroup(!editingGroup);
                       }}
@@ -509,6 +541,98 @@ export const GroupBookingDetailPage: React.FC = () => {
                   <input placeholder="PO Number" value={editGroupForm.poNumber} onChange={e => setEditGroupForm({ ...editGroupForm, poNumber: e.target.value })} className="p-2 border rounded bg-white" />
                 </div>
                 <input placeholder="Address" value={editGroupForm.leadAddress} onChange={e => setEditGroupForm({ ...editGroupForm, leadAddress: e.target.value })} className="w-full p-2 border rounded bg-white" />
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                  <select
+                    value={editGroupForm.billToType}
+                    onChange={e => setEditGroupForm({ ...editGroupForm, billToType: e.target.value === "company" ? "company" : "lead_guest" })}
+                    className="p-2 border rounded bg-white"
+                  >
+                    <option value="lead_guest">Bill to Lead Guest</option>
+                    <option value="company">Bill to Company</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Credit Terms (Days)"
+                    value={editGroupForm.creditTermsDays}
+                    onChange={e => setEditGroupForm({ ...editGroupForm, creditTermsDays: Number(e.target.value) || 0 })}
+                    className="p-2 border rounded bg-white"
+                  />
+                  {editGroupForm.billToType === "company" && (
+                    <>
+                      <input placeholder="Company Name" value={editGroupForm.companyName} onChange={e => setEditGroupForm({ ...editGroupForm, companyName: e.target.value })} className="p-2 border rounded bg-white" />
+                      <input placeholder="Company GSTIN" value={editGroupForm.companyGstin} onChange={e => setEditGroupForm({ ...editGroupForm, companyGstin: e.target.value })} className="p-2 border rounded bg-white" />
+                    </>
+                  )}
+                </div>
+                {editGroupForm.billToType === "company" && (
+                  <input placeholder="Company Address" value={editGroupForm.companyAddress} onChange={e => setEditGroupForm({ ...editGroupForm, companyAddress: e.target.value })} className="w-full p-2 border rounded bg-white" />
+                )}
+                {editGroupForm.roomRates.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="font-bold text-xs text-[#14307a]">Room Rents & Guests</div>
+                    {editGroupForm.roomRates.map((rm, idx) => (
+                      <div key={rm.roomLineId} className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-2 bg-white border rounded items-center">
+                        <div className="font-semibold">Room {rm.roomNumber} ({rm.roomTypeName})</div>
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="Rent/night ₹"
+                          value={rm.appliedRateRupees}
+                          onChange={e => {
+                            const updated = [...editGroupForm.roomRates];
+                            updated[idx] = { ...rm, appliedRateRupees: Math.max(0, Number(e.target.value) || 0) };
+                            setEditGroupForm({ ...editGroupForm, roomRates: updated });
+                          }}
+                          className="p-1.5 border rounded"
+                          title="Rent per night (₹)"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          placeholder="Adults"
+                          value={rm.adultsCount}
+                          onChange={e => {
+                            const updated = [...editGroupForm.roomRates];
+                            updated[idx] = { ...rm, adultsCount: Math.max(1, Number(e.target.value) || 1) };
+                            setEditGroupForm({ ...editGroupForm, roomRates: updated });
+                          }}
+                          className="p-1.5 border rounded"
+                          title="Adults"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          placeholder="Children"
+                          value={rm.childrenCount}
+                          onChange={e => {
+                            const updated = [...editGroupForm.roomRates];
+                            updated[idx] = { ...rm, childrenCount: Math.max(0, Number(e.target.value) || 0) };
+                            setEditGroupForm({ ...editGroupForm, roomRates: updated });
+                          }}
+                          className="p-1.5 border rounded"
+                          title="Children"
+                        />
+                        <label className="flex items-center gap-1 text-xs font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={rm.extraBed}
+                            onChange={e => {
+                              const updated = [...editGroupForm.roomRates];
+                              updated[idx] = {
+                                ...rm,
+                                extraBed: e.target.checked,
+                                extraBedChargeRupees: e.target.checked ? rm.extraBedChargeRupees || 500 : 0
+                              };
+                              setEditGroupForm({ ...editGroupForm, roomRates: updated });
+                            }}
+                          />
+                          Extra Bed
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <input placeholder="Notes" value={editGroupForm.notes} onChange={e => setEditGroupForm({ ...editGroupForm, notes: e.target.value })} className="w-full p-2 border rounded bg-white" />
                 <div className="flex justify-end gap-2">
                   <button onClick={() => setEditingGroup(false)} className="px-3 py-1.5 border rounded bg-white font-bold">Cancel</button>
@@ -520,6 +644,16 @@ export const GroupBookingDetailPage: React.FC = () => {
                           groupName: editGroupForm.groupName,
                           purpose: editGroupForm.purpose,
                           source: editGroupForm.source,
+                          billToType: editGroupForm.billToType,
+                          company:
+                            editGroupForm.billToType === "company"
+                              ? {
+                                  name: editGroupForm.companyName,
+                                  gstin: editGroupForm.companyGstin,
+                                  address: editGroupForm.companyAddress
+                                }
+                              : undefined,
+                          creditTermsDays: editGroupForm.creditTermsDays,
                           poNumber: editGroupForm.poNumber,
                           notes: editGroupForm.notes,
                           checkInAt: `${editGroupForm.checkInDate}T12:00:00+05:30`,
@@ -529,7 +663,15 @@ export const GroupBookingDetailPage: React.FC = () => {
                             mobile: editGroupForm.leadMobile,
                             email: editGroupForm.leadEmail,
                             address: editGroupForm.leadAddress
-                          }
+                          },
+                          roomRates: editGroupForm.roomRates.map(r => ({
+                            roomLineId: r.roomLineId,
+                            appliedRatePaise: Math.max(0, Math.round(r.appliedRateRupees * 100)),
+                            adultsCount: r.adultsCount,
+                            childrenCount: r.childrenCount,
+                            extraBed: r.extraBed,
+                            extraBedChargePaise: Math.max(0, Math.round(r.extraBedChargeRupees * 100))
+                          }))
                         },
                         "All group booking details updated.",
                         "PATCH"

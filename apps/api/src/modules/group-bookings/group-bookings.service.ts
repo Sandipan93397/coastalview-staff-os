@@ -1030,13 +1030,25 @@ export function updateGroupBooking(
     groupName?: string;
     purpose?: GroupPurpose;
     source?: GroupSource;
+    status?: "quotation" | "tentative" | "confirmed";
+    billToType?: "lead_guest" | "company";
+    company?: { name?: string; gstin?: string; address?: string };
     poNumber?: string;
     creditTermsDays?: number;
     notes?: string;
     checkInAt?: string;
     checkOutAt?: string;
     leadGuest?: { fullName?: string; mobile?: string; email?: string; address?: string };
-    roomRates?: Array<{ roomLineId: string; appliedRatePaise: number }>;
+    roomRates?: Array<{
+      roomLineId: string;
+      appliedRatePaise?: number;
+      adultsCount?: number;
+      childrenCount?: number;
+      extraBed?: boolean;
+      extraBedChargePaise?: number;
+      isDriverRoom?: boolean;
+      roomNote?: string;
+    }>;
   },
   staffUserId?: string
 ) {
@@ -1050,11 +1062,71 @@ export function updateGroupBooking(
   if (payload.groupName !== undefined) gb.group_name = payload.groupName;
   if (payload.purpose !== undefined) gb.purpose = payload.purpose;
   if (payload.source !== undefined) gb.source = payload.source;
+  if (
+    payload.status &&
+    ["quotation", "tentative", "confirmed"].includes(payload.status) &&
+    ["quotation", "tentative", "confirmed"].includes(gb.status)
+  ) {
+    gb.status = payload.status;
+  }
+  if (payload.billToType !== undefined) {
+    gb.bill_to_type = payload.billToType;
+    if (payload.billToType === "lead_guest") {
+      gb.company_id = null;
+    }
+  }
+  if (payload.company && (gb.bill_to_type === "company" || payload.billToType === "company")) {
+    const existingCompany = gb.company_id
+      ? (db.data.companies || []).find((c: any) => c.id === gb.company_id)
+      : undefined;
+    if (existingCompany) {
+      if (payload.company.name !== undefined) existingCompany.name = payload.company.name;
+      if (payload.company.gstin !== undefined) existingCompany.gstin = payload.company.gstin || null;
+      if (payload.company.address !== undefined) existingCompany.billing_address = payload.company.address || null;
+    } else if (payload.company.name && payload.company.name.trim()) {
+      const created = createCompany(
+        {
+          name: payload.company.name.trim(),
+          gstin: payload.company.gstin || undefined,
+          billing_address: payload.company.address || undefined
+        },
+        staffUserId
+      );
+      gb.company_id = created.id;
+    }
+  }
   if (payload.poNumber !== undefined) gb.po_number = payload.poNumber;
   if (payload.creditTermsDays !== undefined) gb.credit_terms_days = Number(payload.creditTermsDays || 0);
   if (payload.notes !== undefined) gb.notes = payload.notes;
+
+  const datesChanged = payload.checkInAt !== undefined || payload.checkOutAt !== undefined;
   if (payload.checkInAt !== undefined) gb.check_in_at = payload.checkInAt;
   if (payload.checkOutAt !== undefined) gb.check_out_at = payload.checkOutAt;
+
+  if (datesChanged) {
+    const newNights = getNightsBetween(gb.check_in_at, gb.check_out_at);
+    const inDate = String(gb.check_in_at).slice(0, 10);
+    const outDate = String(gb.check_out_at).slice(0, 10);
+    for (const rl of (db.data.groupRooms || []).filter((r: any) => r.group_booking_id === groupId && r.status !== "cancelled")) {
+      rl.check_in_at = gb.check_in_at;
+      rl.check_out_at = gb.check_out_at;
+      rl.nights = newNights;
+      if (rl.reservation_room_id) {
+        const rr = db.data.reservationRooms.find((x: any) => x.id === rl.reservation_room_id);
+        if (rr) {
+          rr.check_in_date = inDate;
+          rr.check_out_date = outDate;
+        }
+      }
+    }
+    if (gb.reservation_id) {
+      const res = db.findReservationById(gb.reservation_id);
+      if (res) {
+        res.check_in_date = inDate;
+        res.check_out_date = outDate;
+      }
+    }
+  }
 
   if (payload.leadGuest && gb.lead_guest_id) {
     const lg = db.findGuestById(gb.lead_guest_id);
@@ -1069,7 +1141,28 @@ export function updateGroupBooking(
   for (const rUpdate of payload.roomRates || []) {
     const rl = (db.data.groupRooms || []).find((r: any) => r.id === rUpdate.roomLineId && r.group_booking_id === groupId);
     if (rl) {
-      rl.applied_rate_paise = Math.max(0, Math.round(rUpdate.appliedRatePaise));
+      if (rUpdate.appliedRatePaise !== undefined) {
+        rl.applied_rate_paise = Math.max(0, Math.round(rUpdate.appliedRatePaise));
+      }
+      if (rUpdate.adultsCount !== undefined) rl.adults_count = Math.max(1, Math.round(rUpdate.adultsCount));
+      if (rUpdate.childrenCount !== undefined) rl.children_count = Math.max(0, Math.round(rUpdate.childrenCount));
+      if (rUpdate.extraBed !== undefined) rl.extra_bed = Boolean(rUpdate.extraBed);
+      if (rUpdate.extraBedChargePaise !== undefined) {
+        rl.extra_bed_charge_paise = Math.max(0, Math.round(rUpdate.extraBedChargePaise));
+      }
+      if (rUpdate.isDriverRoom !== undefined) {
+        rl.is_driver_room = Boolean(rUpdate.isDriverRoom);
+        rl.tax_category = rl.is_driver_room ? "driver_room" : "room_accommodation";
+      }
+      if (rUpdate.roomNote !== undefined) rl.room_note = rUpdate.roomNote || null;
+
+      if (rl.reservation_room_id) {
+        const rr = db.data.reservationRooms.find((x: any) => x.id === rl.reservation_room_id);
+        if (rr) {
+          rr.rate_per_night_paise = rl.applied_rate_paise;
+          rr.gst_rate_percent = db.getEffectiveTaxRate(rl.tax_category as any, rl.applied_rate_paise);
+        }
+      }
     }
   }
 

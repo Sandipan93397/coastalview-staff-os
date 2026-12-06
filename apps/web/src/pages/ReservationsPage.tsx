@@ -89,6 +89,40 @@ export const ReservationsPage: React.FC = () => {
   // Modals
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [editModalRes, setEditModalRes] = useState<ReservationItem | null>(null);
+  const [editGroupModal, setEditGroupModal] = useState<{
+    id: string;
+    groupCode: string;
+    status: string;
+    groupName: string;
+    purpose: string;
+    source: string;
+    billToType: "lead_guest" | "company";
+    companyName: string;
+    companyGstin: string;
+    companyAddress: string;
+    poNumber: string;
+    creditTermsDays: number;
+    leadName: string;
+    leadMobile: string;
+    leadEmail: string;
+    leadAddress: string;
+    checkInDate: string;
+    checkOutDate: string;
+    notes: string;
+    rooms: Array<{
+      roomLineId: string;
+      roomNumber: string;
+      roomTypeName: string;
+      appliedRateRupees: number;
+      adultsCount: number;
+      childrenCount: number;
+      extraBed: boolean;
+      extraBedChargeRupees: number;
+      isDriverRoom: boolean;
+      status: string;
+    }>;
+  } | null>(null);
+  const [editGroupSaving, setEditGroupSaving] = useState(false);
   const [extendModalRes, setExtendModalRes] = useState<ReservationItem | null>(null);
   const [changeRoomModalRes, setChangeRoomModalRes] = useState<ReservationItem | null>(null);
   const [cancelModalRes, setCancelModalRes] = useState<ReservationItem | null>(null);
@@ -328,6 +362,122 @@ export const ReservationsPage: React.FC = () => {
       }
     } catch (err: any) {
       setActionError(err.message || "Failed to update reservation");
+    }
+  };
+
+  const openEditGroupModal = async (groupId: string) => {
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/v1/group-bookings/${groupId}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setActionError(err.error || "Failed to load group details for editing");
+        return;
+      }
+      const data = await res.json();
+      const g = data.group;
+      const lg = data.leadGuest;
+      const comp = data.company;
+      const roomLines = (data.rooms || []).filter((r: any) => r.status !== "cancelled");
+      setEditGroupModal({
+        id: g.id,
+        groupCode: g.group_code,
+        status: g.status,
+        groupName: g.group_name || "",
+        purpose: g.purpose || "family",
+        source: g.source || "phone",
+        billToType: g.bill_to_type === "company" ? "company" : "lead_guest",
+        companyName: comp?.name || "",
+        companyGstin: comp?.gstin || "",
+        companyAddress: comp?.billing_address || comp?.address || "",
+        poNumber: g.po_number || "",
+        creditTermsDays: Number(g.credit_terms_days || 0),
+        leadName: lg?.fullName || "",
+        leadMobile: lg?.mobile || "",
+        leadEmail: lg?.email || "",
+        leadAddress: lg?.address || "",
+        checkInDate: (g.check_in_at || "").slice(0, 10),
+        checkOutDate: (g.check_out_at || "").slice(0, 10),
+        notes: g.notes || "",
+        rooms: roomLines.map((r: any) => ({
+          roomLineId: r.id,
+          roomNumber: r.room_number,
+          roomTypeName: r.room_type_name,
+          appliedRateRupees: Math.round((r.applied_rate_paise || 0) / 100),
+          adultsCount: Number(r.adults_count || 2),
+          childrenCount: Number(r.children_count || 0),
+          extraBed: Boolean(r.extra_bed),
+          extraBedChargeRupees: Math.round((r.extra_bed_charge_paise || 0) / 100),
+          isDriverRoom: Boolean(r.is_driver_room),
+          status: r.status
+        }))
+      });
+    } catch (err: any) {
+      setActionError(err.message || "Failed to load group details");
+    }
+  };
+
+  const handleEditGroupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editGroupModal) return;
+    setEditGroupSaving(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/v1/group-bookings/${editGroupModal.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          groupName: editGroupModal.groupName,
+          purpose: editGroupModal.purpose,
+          source: editGroupModal.source,
+          status: ["quotation", "tentative", "confirmed"].includes(editGroupModal.status)
+            ? editGroupModal.status
+            : undefined,
+          billToType: editGroupModal.billToType,
+          company:
+            editGroupModal.billToType === "company"
+              ? {
+                  name: editGroupModal.companyName,
+                  gstin: editGroupModal.companyGstin,
+                  address: editGroupModal.companyAddress
+                }
+              : undefined,
+          poNumber: editGroupModal.poNumber,
+          creditTermsDays: editGroupModal.creditTermsDays,
+          notes: editGroupModal.notes,
+          checkInAt: `${editGroupModal.checkInDate}T12:00:00+05:30`,
+          checkOutAt: `${editGroupModal.checkOutDate}T09:30:00+05:30`,
+          leadGuest: {
+            fullName: editGroupModal.leadName,
+            mobile: editGroupModal.leadMobile,
+            email: editGroupModal.leadEmail,
+            address: editGroupModal.leadAddress
+          },
+          roomRates: editGroupModal.rooms.map(r => ({
+            roomLineId: r.roomLineId,
+            appliedRatePaise: Math.max(0, Math.round(r.appliedRateRupees * 100)),
+            adultsCount: r.adultsCount,
+            childrenCount: r.childrenCount,
+            extraBed: r.extraBed,
+            extraBedChargePaise: Math.max(0, Math.round(r.extraBedChargeRupees * 100)),
+            isDriverRoom: r.isDriverRoom
+          }))
+        })
+      });
+      if (res.ok) {
+        setEditGroupModal(null);
+        setActionSuccess("Group reservation updated successfully!");
+        setTimeout(() => setActionSuccess(null), 3000);
+        fetchGroupBookings();
+        fetchCalendar();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setActionError(data.error || "Failed to update group reservation");
+      }
+    } catch (err: any) {
+      setActionError(err.message || "Failed to update group reservation");
+    } finally {
+      setEditGroupSaving(false);
     }
   };
 
@@ -581,6 +731,11 @@ export const ReservationsPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="flex gap-2">
+                    {!["checked_out", "cancelled"].includes(gb.status) && (
+                      <Button size="sm" variant="secondary" onClick={() => openEditGroupModal(gb.id)}>
+                        <Edit2 className="w-3.5 h-3.5 mr-1" /> Edit
+                      </Button>
+                    )}
                     <Button size="sm" variant="primary" onClick={() => navigate(`/group-bookings/${gb.id}`)}>
                       Open Group Details
                     </Button>
@@ -1734,6 +1889,305 @@ export const ReservationsPage: React.FC = () => {
             </Button>
           </div>
         </form>
+      </Dialog>
+
+      {/* Edit Group Reservation Modal (All Info Editable) */}
+      <Dialog
+        isOpen={Boolean(editGroupModal)}
+        onClose={() => setEditGroupModal(null)}
+        title={`✏️ Edit Group Reservation (${editGroupModal?.groupCode || ""})`}
+      >
+        {editGroupModal && (
+          <form onSubmit={handleEditGroupSubmit} className="space-y-3 max-h-[75vh] overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Group Name</label>
+                <input
+                  type="text"
+                  value={editGroupModal.groupName}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, groupName: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                  placeholder="e.g. Sharma Wedding / Tech Tour"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Status</label>
+                <select
+                  value={editGroupModal.status}
+                  disabled={!["quotation", "tentative", "confirmed"].includes(editGroupModal.status)}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, status: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white disabled:bg-gray-100"
+                >
+                  <option value="quotation">Quotation</option>
+                  <option value="tentative">Tentative Hold</option>
+                  <option value="confirmed">Confirmed</option>
+                  {!["quotation", "tentative", "confirmed"].includes(editGroupModal.status) && (
+                    <option value={editGroupModal.status}>{editGroupModal.status.replace(/_/g, " ")}</option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Purpose</label>
+                <select
+                  value={editGroupModal.purpose}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, purpose: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                >
+                  <option value="family">Family</option>
+                  <option value="tour">Tour</option>
+                  <option value="wedding">Wedding</option>
+                  <option value="corporate">Corporate</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Source</label>
+                <select
+                  value={editGroupModal.source}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, source: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                >
+                  <option value="reception">Reception</option>
+                  <option value="phone">Phone</option>
+                  <option value="walk_in">Walk-in</option>
+                  <option value="website">Website</option>
+                  <option value="agent">Agent</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Lead Guest Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editGroupModal.leadName}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, leadName: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Lead Mobile *</label>
+                <input
+                  type="tel"
+                  required
+                  value={editGroupModal.leadMobile}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, leadMobile: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Lead Email</label>
+                <input
+                  type="email"
+                  value={editGroupModal.leadEmail}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, leadEmail: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Lead Address</label>
+                <input
+                  type="text"
+                  value={editGroupModal.leadAddress}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, leadAddress: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Check-In Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={editGroupModal.checkInDate}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, checkInDate: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Check-Out Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={editGroupModal.checkOutDate}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, checkOutDate: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2">
+              <div className="text-xs font-bold text-indigo-950">Billing & Company Details</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select
+                  value={editGroupModal.billToType}
+                  onChange={e =>
+                    setEditGroupModal({
+                      ...editGroupModal,
+                      billToType: e.target.value === "company" ? "company" : "lead_guest"
+                    })
+                  }
+                  className="p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                >
+                  <option value="lead_guest">Bill to Lead Guest</option>
+                  <option value="company">Bill to Company</option>
+                </select>
+                <input
+                  type="text"
+                  placeholder="PO Number"
+                  value={editGroupModal.poNumber}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, poNumber: e.target.value })}
+                  className="p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  placeholder="Credit Days"
+                  value={editGroupModal.creditTermsDays}
+                  onChange={e =>
+                    setEditGroupModal({ ...editGroupModal, creditTermsDays: Number(e.target.value) || 0 })
+                  }
+                  className="p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                />
+              </div>
+              {editGroupModal.billToType === "company" && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Company Name *"
+                    value={editGroupModal.companyName}
+                    onChange={e => setEditGroupModal({ ...editGroupModal, companyName: e.target.value })}
+                    className="p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Company GSTIN"
+                    value={editGroupModal.companyGstin}
+                    onChange={e => setEditGroupModal({ ...editGroupModal, companyGstin: e.target.value })}
+                    className="p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Company Address"
+                    value={editGroupModal.companyAddress}
+                    onChange={e => setEditGroupModal({ ...editGroupModal, companyAddress: e.target.value })}
+                    className="p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                  />
+                </div>
+              )}
+            </div>
+
+            {editGroupModal.rooms.length > 0 && (
+              <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
+                <div className="text-xs font-bold text-emerald-950">
+                  Room Rents & Guests ({editGroupModal.rooms.length} Rooms)
+                </div>
+                <div className="space-y-2">
+                  {editGroupModal.rooms.map((rm, idx) => (
+                    <div
+                      key={rm.roomLineId}
+                      className="p-2 bg-white border border-emerald-200 rounded-lg grid grid-cols-2 sm:grid-cols-5 gap-2 items-center text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-gray-900">Room {rm.roomNumber}</div>
+                        <div className="text-[10px] text-gray-500">{rm.roomTypeName}</div>
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-gray-600 block">Rent/Night (₹)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={rm.appliedRateRupees}
+                          onChange={e => {
+                            const updated = [...editGroupModal.rooms];
+                            updated[idx] = { ...rm, appliedRateRupees: Math.max(0, Number(e.target.value) || 0) };
+                            setEditGroupModal({ ...editGroupModal, rooms: updated });
+                          }}
+                          className="w-full p-1.5 border border-gray-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-gray-600 block">Adults</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={rm.adultsCount}
+                          onChange={e => {
+                            const updated = [...editGroupModal.rooms];
+                            updated[idx] = { ...rm, adultsCount: Math.max(1, Number(e.target.value) || 1) };
+                            setEditGroupModal({ ...editGroupModal, rooms: updated });
+                          }}
+                          className="w-full p-1.5 border border-gray-300 rounded-lg"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-gray-600 block">Children</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={rm.childrenCount}
+                          onChange={e => {
+                            const updated = [...editGroupModal.rooms];
+                            updated[idx] = { ...rm, childrenCount: Math.max(0, Number(e.target.value) || 0) };
+                            setEditGroupModal({ ...editGroupModal, rooms: updated });
+                          }}
+                          className="w-full p-1.5 border border-gray-300 rounded-lg"
+                        />
+                      </div>
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-700 pt-3">
+                        <input
+                          type="checkbox"
+                          checked={rm.extraBed}
+                          onChange={e => {
+                            const updated = [...editGroupModal.rooms];
+                            updated[idx] = {
+                              ...rm,
+                              extraBed: e.target.checked,
+                              extraBedChargeRupees: e.target.checked ? rm.extraBedChargeRupees || 500 : 0
+                            };
+                            setEditGroupModal({ ...editGroupModal, rooms: updated });
+                          }}
+                        />
+                        Extra Bed
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Notes</label>
+              <input
+                type="text"
+                value={editGroupModal.notes}
+                onChange={e => setEditGroupModal({ ...editGroupModal, notes: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                placeholder="Group arrival notes, requests"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <Button type="button" variant="muted" onClick={() => setEditGroupModal(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" disabled={editGroupSaving}>
+                {editGroupSaving ? "Saving..." : "Save All Changes"}
+              </Button>
+            </div>
+          </form>
+        )}
       </Dialog>
     </div>
   );
