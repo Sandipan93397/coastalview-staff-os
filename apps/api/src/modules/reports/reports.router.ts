@@ -307,6 +307,140 @@ reportsRouter.post("/backups/restore", (req: Request, res: Response) => {
   }
 });
 
+function resolveStayGuestDetails(stay: any) {
+  const guests = db.getGuests();
+  const occupants = db.data.stayOccupants || [];
+  const stayOccs = occupants.filter(o => o.stay_id === stay.id);
+
+  let guestDetails = stayOccs.map(occ => {
+    const g = guests.find(gst => gst.id === occ.guest_id);
+    return {
+      guestId: occ.guest_id,
+      name: g?.full_name || "Unknown",
+      mobile: g?.mobile || "N/A",
+      dob: occ.dob || g?.dob || null,
+      age: g?.age || null,
+      gender: g?.gender || "Not Specified",
+      nationality: g?.nationality || "Indian",
+      idType: g?.id_type || "N/A",
+      idNumberMasked: g?.id_number_masked || (g?.id_number_encrypted ? "••••••••" : "N/A"),
+      idPhotoCroppedUrl: g?.id_photo_cropped_url || null,
+      idPhotoOriginalUrl: g?.id_photo_original_url || null,
+      role: occ.role || "Guest",
+      isUnder18: occ.is_under_18
+    };
+  });
+
+  // Fallback 1: direct stay.guest_id
+  if (guestDetails.length === 0 && stay.guest_id) {
+    const g = guests.find(gst => gst.id === stay.guest_id);
+    if (g) {
+      guestDetails.push({
+        guestId: g.id,
+        name: g.full_name || "Guest",
+        mobile: g.mobile || "N/A",
+        dob: g.dob || null,
+        age: g.age || null,
+        gender: g.gender || "Not Specified",
+        nationality: g.nationality || "Indian",
+        idType: g.id_type || "N/A",
+        idNumberMasked: g.id_number_masked || (g.id_number_encrypted ? "••••••••" : "N/A"),
+        idPhotoCroppedUrl: g.id_photo_cropped_url || null,
+        idPhotoOriginalUrl: g.id_photo_original_url || null,
+        role: "Lead",
+        isUnder18: g.age !== null && g.age !== undefined ? Number(g.age) < 18 : false
+      });
+    }
+  }
+
+  // Fallback 2: Group Booking stays (groupMembers + memberDocuments, groupGuests, or lead guest)
+  if (guestDetails.length === 0) {
+    const groupRoom = (db.data.groupRooms || []).find((r: any) => r.stay_id === stay.id);
+    const groupId = stay.group_booking_id || groupRoom?.group_booking_id;
+    if (groupId) {
+      const gb = (db.data.groupBookings || []).find((g: any) => g.id === groupId) as any;
+      const roomMembers = (db.data.groupMembers || []).filter(
+        (m: any) =>
+          m.group_booking_id === groupId &&
+          (m.room_id === stay.room_id || String(m.room_number) === String(stay.room_number))
+      );
+
+      if (roomMembers.length > 0) {
+        const memberDocs = db.data.memberDocuments || [];
+        guestDetails = roomMembers.map((m: any, idx: number) => {
+          const docs = memberDocs.filter((d: any) => d.member_id === m.id);
+          const frontDoc = docs.find((d: any) => String(d.doc_type || "").includes("front")) || docs[0];
+          const backDoc = docs.find((d: any) => d.id !== frontDoc?.id);
+          const toVaultKey = (doc: any) =>
+            doc?.storage_key ? `group-members/${String(doc.storage_key).replace(/\\/g, "/")}` : null;
+          return {
+            guestId: m.guest_id || m.id,
+            name: m.full_name || "Guest",
+            mobile: m.mobile || "N/A",
+            dob: m.dob || null,
+            age: m.age || null,
+            gender: m.gender || "Not Specified",
+            nationality: m.nationality || "Indian",
+            idType: m.id_type || "N/A",
+            idNumberMasked: m.id_number_masked || "N/A",
+            idPhotoCroppedUrl: toVaultKey(frontDoc),
+            idPhotoOriginalUrl: toVaultKey(backDoc) || toVaultKey(frontDoc),
+            role: idx === 0 ? "Lead" : "Guest",
+            isUnder18: Boolean(m.is_under_18 || m.guest_category === "child")
+          };
+        });
+      } else {
+        const roomGuests = (db.data.groupGuests || []).filter(
+          (gg: any) =>
+            gg.group_booking_id === groupId &&
+            ((groupRoom && gg.group_room_id === groupRoom.id) || gg.is_lead)
+        );
+        if (roomGuests.length > 0) {
+          guestDetails = roomGuests.map((gg: any) => {
+            const g = gg.guest_id ? guests.find(gst => gst.id === gg.guest_id) : null;
+            return {
+              guestId: gg.guest_id || gg.id,
+              name: g?.full_name || gg.full_name || "Guest",
+              mobile: g?.mobile || gg.mobile || "N/A",
+              dob: g?.dob || null,
+              age: gg.age || g?.age || null,
+              gender: g?.gender || "Not Specified",
+              nationality: gg.nationality || g?.nationality || "Indian",
+              idType: gg.id_type || g?.id_type || "N/A",
+              idNumberMasked: gg.id_number_masked || g?.id_number_masked || "N/A",
+              idPhotoCroppedUrl: g?.id_photo_cropped_url || null,
+              idPhotoOriginalUrl: g?.id_photo_original_url || null,
+              role: gg.is_lead ? "Lead" : "Guest",
+              isUnder18: Boolean(gg.guest_category === "child")
+            };
+          });
+        } else if (gb?.lead_guest_id) {
+          const g = guests.find(gst => gst.id === gb.lead_guest_id);
+          if (g) {
+            guestDetails.push({
+              guestId: g.id,
+              name: g.full_name || "Guest",
+              mobile: g.mobile || "N/A",
+              dob: g.dob || null,
+              age: g.age || null,
+              gender: g.gender || "Not Specified",
+              nationality: g.nationality || "Indian",
+              idType: g.id_type || "N/A",
+              idNumberMasked: g.id_number_masked || (g.id_number_encrypted ? "••••••••" : "N/A"),
+              idPhotoCroppedUrl: g.id_photo_cropped_url || null,
+              idPhotoOriginalUrl: g.id_photo_original_url || null,
+              role: "Lead",
+              isUnder18: g.age !== null && g.age !== undefined ? Number(g.age) < 18 : false
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return guestDetails;
+}
+
 // 6. Guest Register & ID Vault Historical Archive (Police Register)
 reportsRouter.get("/guest-register", (req: Request, res: Response) => {
   const startDate = req.query.startDate as string | undefined;
@@ -314,33 +448,9 @@ reportsRouter.get("/guest-register", (req: Request, res: Response) => {
   const search = (req.query.search as string || "").trim().toLowerCase();
 
   const stays = db.getStays();
-  const guests = db.getGuests();
-  const occupants = db.data.stayOccupants || [];
-  const rooms = db.getRooms();
 
   let register = stays.map(stay => {
-    const room = rooms.find(r => r.id === stay.room_id || r.room_number === stay.room_number);
-    const stayOccs = occupants.filter(o => o.stay_id === stay.id);
-
-    const guestDetails = stayOccs.map(occ => {
-      const g = guests.find(gst => gst.id === occ.guest_id);
-      return {
-        guestId: occ.guest_id,
-        name: g?.full_name || "Unknown",
-        mobile: g?.mobile || "N/A",
-        dob: occ.dob || g?.dob || null,
-        age: g?.age || null,
-        gender: g?.gender || "Not Specified",
-        nationality: g?.nationality || "Indian",
-        idType: g?.id_type || "N/A",
-        idNumberMasked: g?.id_number_masked || (g?.id_number_encrypted ? "••••••••" : "N/A"),
-        idPhotoCroppedUrl: g?.id_photo_cropped_url || null,
-        idPhotoOriginalUrl: g?.id_photo_original_url || null,
-        role: occ.role || "Guest",
-        isUnder18: occ.is_under_18
-      };
-    });
-
+    const guestDetails = resolveStayGuestDetails(stay);
     const lead = guestDetails.find(g => g.role === "Lead") || guestDetails[0];
 
     return {
@@ -393,25 +503,13 @@ reportsRouter.get("/guest-register/export-csv", (req: Request, res: Response) =>
   const endDate = req.query.endDate as string | undefined;
 
   const stays = db.getStays();
-  const guests = db.getGuests();
-  const occupants = db.data.stayOccupants || [];
 
   let register = stays.map(stay => {
-    const stayOccs = occupants.filter(o => o.stay_id === stay.id);
-    const guestDetails = stayOccs.map(occ => {
-      const g = guests.find(gst => gst.id === occ.guest_id);
-      return {
-        name: g?.full_name || "Unknown",
-        mobile: g?.mobile || "N/A",
-        dob: occ.dob || g?.dob || "N/A",
-        age: g?.age !== null && g?.age !== undefined ? String(g.age) : "N/A",
-        gender: g?.gender || "N/A",
-        nationality: g?.nationality || "Indian",
-        idType: g?.id_type || "N/A",
-        idNumberMasked: g?.id_number_masked || (g?.id_number_encrypted ? "••••••••" : "N/A"),
-        role: occ.role || "Guest"
-      };
-    });
+    const guestDetails = resolveStayGuestDetails(stay).map(occ => ({
+      ...occ,
+      dob: occ.dob || "N/A",
+      age: occ.age !== null && occ.age !== undefined ? String(occ.age) : "N/A"
+    }));
     return {
       stayId: stay.id,
       roomNumber: stay.room_number,
@@ -498,7 +596,15 @@ reportsRouter.get("/vault-image", (req: Request, res: Response) => {
   });
 
   const ext = path.extname(targetPath).toLowerCase();
-  const mimeType = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+  const normRel = relativePath.replace(/\\/g, "/");
+  const matchedMemberDoc = ext === ".bin"
+    ? (db.data.memberDocuments || []).find((d: any) =>
+        normRel.endsWith(String(d.storage_key || "").replace(/\\/g, "/"))
+      )
+    : null;
+  const mimeType =
+    matchedMemberDoc?.mime_type ||
+    (ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg");
 
   res.setHeader("Content-Type", mimeType);
   res.setHeader("Cache-Control", "private, no-cache, no-store, must-revalidate");

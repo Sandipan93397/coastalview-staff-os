@@ -1438,15 +1438,47 @@ export function checkInGroup(
     }
   }
 
+  // Room availability & maintenance guard before mutating state
+  for (const roomLine of targetRooms) {
+    const room = db.findRoomById(roomLine.room_id);
+    if (!room) {
+      throw new Error(`Room ${roomLine.room_number} not found.`);
+    }
+    if (["maintenance", "out_of_order"].includes(String(room.status))) {
+      throw new Error(`Room ${room.room_number} is currently under ${room.status} and cannot be checked in.`);
+    }
+    if (room.status === "occupied") {
+      const targetIn = roomLine.check_in_at.slice(0, 10);
+      const activeStay = (db.data.stays || []).find(
+        (s: any) =>
+          s.room_id === room.id &&
+          s.status === "active" &&
+          s.group_booking_id !== groupId &&
+          s.check_in_date <= targetIn &&
+          s.check_out_date > targetIn
+      );
+      if (activeStay) {
+        throw new Error(`Room ${room.room_number} is currently occupied by another active stay.`);
+      }
+    }
+  }
+
   const now = new Date().toISOString();
+  if (!db.data.stayOccupants) db.data.stayOccupants = [];
+
   for (const roomLine of targetRooms) {
     const room = db.findRoomById(roomLine.room_id)!;
     const stayId = "sty_" + crypto.randomUUID();
 
-    // Mark active stay linked to group
+    const roomGuests = guests.filter(gg => gg.group_room_id === roomLine.id);
+    const effectiveGuests = roomGuests.length > 0 ? roomGuests : guests.filter(gg => gg.is_lead);
+    const primaryGuestId = effectiveGuests[0]?.guest_id || gb.lead_guest_id || null;
+
+    // Mark active stay linked to group & primary guest
     db.data.stays.push({
       id: stayId,
       group_booking_id: groupId,
+      guest_id: primaryGuestId,
       room_id: room.id,
       room_number: room.room_number,
       stay_type: "overnight",
@@ -1462,6 +1494,33 @@ export function checkInGroup(
       created_at: now
     } as any);
 
+    // Sync stayOccupants so police register & room folio lookups work uniformly
+    for (const gg of effectiveGuests) {
+      const gidToLink = gg.guest_id || gb.lead_guest_id;
+      if (gidToLink) {
+        db.data.stayOccupants.push({
+          id: "occ_" + crypto.randomUUID(),
+          stay_id: stayId,
+          guest_id: gidToLink,
+          role: gg.is_lead ? "Lead" : "Guest",
+          is_under_18: gg.guest_category === "child" || (gg.age !== null && gg.age !== undefined && Number(gg.age) < 18),
+          created_at: now
+        } as any);
+      }
+    }
+
+    // Sync v2 groupMembers assigned to this room
+    for (const m of (db.data.groupMembers || []) as any[]) {
+      if (
+        m.group_booking_id === groupId &&
+        (m.room_id === room.id || String(m.room_number) === String(room.room_number)) &&
+        m.arrival_status !== "checked_in"
+      ) {
+        m.arrival_status = "checked_in";
+        m.checked_in_at = now;
+      }
+    }
+
     room.status = "occupied";
     roomLine.stay_id = stayId;
     roomLine.status = "checked_in";
@@ -1471,8 +1530,6 @@ export function checkInGroup(
     }
 
     // Link guests & handle unverified / Form C tasks
-    const roomGuests = guests.filter(gg => gg.group_room_id === roomLine.id);
-    const effectiveGuests = roomGuests.length > 0 ? roomGuests : guests.filter(gg => gg.is_lead);
     for (const gg of effectiveGuests) {
       if (gg.id_verification_status === "pending" && options.skipIdReason) {
         gg.id_verification_status = "skipped_override";
@@ -1634,22 +1691,86 @@ export function checkOutGroup(
     isCreditSale?: boolean;
     creditDueDate?: string;
     userRole?: string;
+    roomLineIds?: string[]; // optional subset for partial room departure
   },
   staffUserId?: string
 ) {
   ensureGroupCollections();
   const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
   if (!gb) throw new Error("Group booking not found.");
+  if (gb.status === "checked_out") {
+    throw new Error("Group booking is already checked out.");
+  }
+  if (gb.status === "cancelled") {
+    throw new Error("Cannot check out a cancelled group booking.");
+  }
 
   if (options.isCreditSale && !["owner", "manager"].includes(String(options.userRole || "").toLowerCase())) {
     throw new Error("Credit sales (UNPAID company credit invoices) are restricted to Owner and Manager only.");
   }
 
   const detail = getGroupBookingDetail(groupId);
-  const activeRooms = detail.rooms.filter(r => r.status !== "cancelled");
+  const activeRooms = detail.rooms.filter(r => !["cancelled", "checked_out"].includes(r.status));
   if (activeRooms.length === 0) throw new Error("No rooms to check out.");
 
+  const targetRooms = options.roomLineIds?.length
+    ? activeRooms.filter(r => options.roomLineIds!.includes(r.id))
+    : activeRooms;
+  if (targetRooms.length === 0) throw new Error("No matching active rooms selected for check-out.");
+
   const now = new Date();
+  const nowIso = now.toISOString();
+  const remainingAfter = activeRooms.filter(r => !targetRooms.some(t => t.id === r.id));
+
+  // Partial departure: release departing rooms & close their stays without closing the whole group yet
+  if (remainingAfter.length > 0) {
+    for (const r of targetRooms) {
+      r.status = "checked_out";
+      if (r.stay_id) {
+        const stay = db.data.stays.find(s => s.id === r.stay_id);
+        if (stay) {
+          stay.status = "checked_out";
+          stay.actual_check_out_at = nowIso;
+        }
+      }
+      if (r.reservation_room_id) {
+        const rr = db.data.reservationRooms.find(x => x.id === r.reservation_room_id);
+        if (rr) rr.status = "checked_out";
+      }
+      const room = db.findRoomById(r.room_id);
+      if (room) {
+        room.status = "available";
+        room.housekeeping_status = "dirty";
+      }
+      for (const m of (db.data.groupMembers || []) as any[]) {
+        if (
+          m.group_booking_id === groupId &&
+          (m.room_id === r.room_id || String(m.room_number) === String(r.room_number))
+        ) {
+          m.arrival_status = "checked_out";
+          m.checked_out_at = nowIso;
+        }
+      }
+    }
+
+    appendStatusHistory(
+      groupId,
+      gb.status,
+      gb.status,
+      staffUserId,
+      `Partial check-out for room(s): ${targetRooms.map(r => r.room_number).join(", ")}. ${remainingAfter.length} room(s) still active.`
+    );
+    db.save();
+    logAudit({
+      userId: staffUserId,
+      action: "group_booking:partial_checked_out",
+      entityType: "group_booking",
+      entityId: groupId,
+      reason: `Partial check-out for ${targetRooms.length} room(s)`
+    });
+    return { partial: true, checkedOutRooms: targetRooms.length, remainingRooms: remainingAfter.length, detail: getGroupBookingDetail(groupId) };
+  }
+
   const financialYear = db.getFinancialYear(now);
   const { invoiceNumber: rawInvoiceNumber, sequenceNumber } = db.getNextInvoiceSequence(financialYear);
   const compactFy = financialYear.replace(/^20(\d{2})-(\d{2})$/, "$1-$2");
@@ -1667,16 +1788,17 @@ export function checkOutGroup(
   const customerMobile =
     gb.bill_to_type === "company" && company ? company.phone || leadGuest?.mobile || "" : leadGuest?.mobile || "";
 
+  const billableRooms = detail.rooms.filter(r => r.status !== "cancelled");
   const paxCount = Math.max(
     1,
-    activeRooms.reduce((s, r) => s + (r.adults_count || 0) + (r.children_count || 0), 0)
+    billableRooms.reduce((s, r) => s + (r.adults_count || 0) + (r.children_count || 0), 0)
   );
-  const driverCount = activeRooms.filter(r => r.is_driver_room).length;
-  const standardRoomsCount = activeRooms.length - driverCount;
+  const driverCount = billableRooms.filter(r => r.is_driver_room).length;
+  const standardRoomsCount = billableRooms.length - driverCount;
   const totalRoomsLabel =
     driverCount > 0
-      ? `${String(activeRooms.length).padStart(2, "0")} Rooms (${String(standardRoomsCount).padStart(2, "0")} Standard + ${String(driverCount).padStart(2, "0")} Driver)`
-      : `${String(activeRooms.length).padStart(2, "0")} Rooms`;
+      ? `${String(billableRooms.length).padStart(2, "0")} Rooms (${String(standardRoomsCount).padStart(2, "0")} Standard + ${String(driverCount).padStart(2, "0")} Driver)`
+      : `${String(billableRooms.length).padStart(2, "0")} Rooms`;
 
   const items = pricing.explanationLines.map(line => ({
     description: line.description,
@@ -1741,20 +1863,54 @@ export function checkOutGroup(
 
   db.data.invoices.push(invoiceRecord);
 
-  // Release rooms & close stays
-  for (const r of activeRooms) {
+  // Release rooms, close stays, sync reservationRooms & groupMembers
+  for (const r of targetRooms) {
     r.status = "checked_out";
     if (r.stay_id) {
       const stay = db.data.stays.find(s => s.id === r.stay_id);
       if (stay) {
         stay.status = "checked_out";
-        stay.actual_check_out_at = now.toISOString();
+        stay.actual_check_out_at = nowIso;
       }
+    }
+    if (r.reservation_room_id) {
+      const rr = db.data.reservationRooms.find(x => x.id === r.reservation_room_id);
+      if (rr) rr.status = "checked_out";
     }
     const room = db.findRoomById(r.room_id);
     if (room) {
       room.status = "available";
       room.housekeeping_status = "dirty";
+    }
+    for (const m of (db.data.groupMembers || []) as any[]) {
+      if (
+        m.group_booking_id === groupId &&
+        (m.room_id === r.room_id || String(m.room_number) === String(r.room_number))
+      ) {
+        m.arrival_status = "checked_out";
+        m.checked_out_at = nowIso;
+      }
+    }
+  }
+
+  // Record final settlement payment in externalPayments & mark schedule paid
+  if (!isUnpaidCredit && totalReceiptPaise > 0) {
+    db.data.externalPayments.push({
+      id: "pay_" + crypto.randomUUID(),
+      group_booking_id: groupId,
+      booking_reference: gb.group_code,
+      amount_paise: totalReceiptPaise,
+      payment_mode: options.paymentMode || "Cash",
+      reference: options.paymentReference || `Invoice ${invoiceNumber}`,
+      type: "group_settlement",
+      recorded_by: staffUserId || "system",
+      created_at: nowIso
+    } as any);
+    for (const s of (db.data.groupPaymentSchedule || []) as any[]) {
+      if (s.group_booking_id === groupId && s.status !== "paid") {
+        s.paid_amount_paise = s.due_amount_paise;
+        s.status = "paid";
+      }
     }
   }
 
