@@ -1041,6 +1041,7 @@ export function updateGroupBooking(
     leadGuest?: { fullName?: string; mobile?: string; email?: string; address?: string };
     roomRates?: Array<{
       roomLineId: string;
+      roomId?: string;
       appliedRatePaise?: number;
       adultsCount?: number;
       childrenCount?: number;
@@ -1141,6 +1142,81 @@ export function updateGroupBooking(
   for (const rUpdate of payload.roomRates || []) {
     const rl = (db.data.groupRooms || []).find((r: any) => r.id === rUpdate.roomLineId && r.group_booking_id === groupId);
     if (rl) {
+      if (rUpdate.roomId && rUpdate.roomId !== rl.room_id) {
+        const newRoom = db.findRoomById(rUpdate.roomId);
+        if (!newRoom) {
+          throw new Error(`Target room '${rUpdate.roomId}' not found.`);
+        }
+        const duplicateInGroup = (db.data.groupRooms || []).some(
+          (other: any) =>
+            other.group_booking_id === groupId &&
+            other.id !== rl.id &&
+            other.status !== "cancelled" &&
+            other.room_id === newRoom.id
+        );
+        if (duplicateInGroup) {
+          throw new Error(`Room ${newRoom.room_number} is already assigned to another line in this group.`);
+        }
+        const inDate = String(rl.check_in_at || gb.check_in_at).slice(0, 10);
+        const outDate = String(rl.check_out_at || gb.check_out_at).slice(0, 10);
+        const isFree = db.isRoomAvailableForStay(newRoom.id, inDate, outDate, gb.reservation_id || null);
+        if (!isFree || (!gb.reservation_id && newRoom.status === "occupied")) {
+          throw new Error(`Room ${newRoom.room_number} is not available for ${inDate} to ${outDate}.`);
+        }
+
+        const oldRoomId = rl.room_id;
+        const oldRoomNumber = rl.room_number;
+        const oldRoom = db.findRoomById(oldRoomId);
+        const newRt = db.findRoomTypeById(newRoom.room_type_id);
+
+        rl.room_id = newRoom.id;
+        rl.room_number = newRoom.room_number;
+        rl.room_type_id = newRoom.room_type_id;
+        if (!rl.is_driver_room) {
+          rl.room_type_name = newRt?.name || rl.room_type_name;
+        }
+
+        if (rl.reservation_room_id) {
+          const rr = db.data.reservationRooms.find((x: any) => x.id === rl.reservation_room_id);
+          if (rr) rr.room_id = newRoom.id;
+        }
+
+        if (rl.stay_id) {
+          const stay = db.data.stays.find((s: any) => s.id === rl.stay_id);
+          if (stay) {
+            stay.room_id = newRoom.id;
+            if (stay.status === "active") {
+              if (oldRoom) oldRoom.status = "dirty";
+              newRoom.status = "occupied";
+            }
+          }
+        }
+
+        for (const gg of (db.data.groupGuests || []).filter(
+          (g: any) =>
+            g.group_booking_id === groupId &&
+            (g.group_room_id === rl.id || g.room_id === oldRoomId || g.room_number === oldRoomNumber)
+        )) {
+          gg.room_id = newRoom.id;
+          gg.room_number = newRoom.room_number;
+        }
+
+        for (const gm of (db.data.groupMembers || []).filter(
+          (m: any) => m.group_booking_id === groupId && m.assigned_room_id === oldRoomId
+        )) {
+          gm.assigned_room_id = newRoom.id;
+          gm.assigned_room_number = newRoom.room_number;
+        }
+
+        appendStatusHistory(
+          groupId,
+          gb.status,
+          gb.status,
+          staffUserId,
+          `Changed room ${oldRoomNumber} → ${newRoom.room_number}`
+        );
+      }
+
       if (rUpdate.appliedRatePaise !== undefined) {
         rl.applied_rate_paise = Math.max(0, Math.round(rUpdate.appliedRatePaise));
       }

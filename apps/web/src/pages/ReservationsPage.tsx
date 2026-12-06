@@ -111,6 +111,7 @@ export const ReservationsPage: React.FC = () => {
     notes: string;
     rooms: Array<{
       roomLineId: string;
+      roomId: string;
       roomNumber: string;
       roomTypeName: string;
       appliedRateRupees: number;
@@ -379,6 +380,11 @@ export const ReservationsPage: React.FC = () => {
       const lg = data.leadGuest;
       const comp = data.company;
       const roomLines = (data.rooms || []).filter((r: any) => r.status !== "cancelled");
+      const cIn = (g.check_in_at || "").slice(0, 10);
+      const cOut = (g.check_out_at || "").slice(0, 10);
+      if (cIn && cOut) {
+        fetchAvailableRooms(cIn, cOut);
+      }
       setEditGroupModal({
         id: g.id,
         groupCode: g.group_code,
@@ -396,11 +402,12 @@ export const ReservationsPage: React.FC = () => {
         leadMobile: lg?.mobile || "",
         leadEmail: lg?.email || "",
         leadAddress: lg?.address || "",
-        checkInDate: (g.check_in_at || "").slice(0, 10),
-        checkOutDate: (g.check_out_at || "").slice(0, 10),
+        checkInDate: cIn,
+        checkOutDate: cOut,
         notes: g.notes || "",
         rooms: roomLines.map((r: any) => ({
           roomLineId: r.id,
+          roomId: r.room_id,
           roomNumber: r.room_number,
           roomTypeName: r.room_type_name,
           appliedRateRupees: Math.round((r.applied_rate_paise || 0) / 100),
@@ -455,6 +462,7 @@ export const ReservationsPage: React.FC = () => {
           },
           roomRates: editGroupModal.rooms.map(r => ({
             roomLineId: r.roomLineId,
+            roomId: r.roomId,
             appliedRatePaise: Math.max(0, Math.round(r.appliedRateRupees * 100)),
             adultsCount: r.adultsCount,
             childrenCount: r.childrenCount,
@@ -2100,8 +2108,34 @@ export const ReservationsPage: React.FC = () => {
                       className="p-2 bg-white border border-emerald-200 rounded-lg grid grid-cols-2 sm:grid-cols-5 gap-2 items-center text-xs"
                     >
                       <div>
-                        <div className="font-bold text-gray-900">Room {rm.roomNumber}</div>
-                        <div className="text-[10px] text-gray-500">{rm.roomTypeName}</div>
+                        <label className="text-[10px] text-gray-600 block">Room</label>
+                        <select
+                          value={rm.roomId}
+                          onChange={e => {
+                            const newId = e.target.value;
+                            const chosen = availableRoomsList.find(ar => ar.id === newId);
+                            const updated = [...editGroupModal.rooms];
+                            updated[idx] = {
+                              ...rm,
+                              roomId: newId,
+                              roomNumber: chosen?.roomNumber || rm.roomNumber,
+                              roomTypeName: chosen?.roomTypeName || rm.roomTypeName
+                            };
+                            setEditGroupModal({ ...editGroupModal, rooms: updated });
+                          }}
+                          className="w-full p-1.5 border border-gray-300 rounded-lg font-bold bg-white"
+                        >
+                          <option value={rm.roomId}>
+                            Room {rm.roomNumber} ({rm.roomTypeName})
+                          </option>
+                          {availableRoomsList
+                            .filter(ar => ar.id !== rm.roomId)
+                            .map(ar => (
+                              <option key={ar.id} value={ar.id}>
+                                Room {ar.roomNumber} ({ar.roomTypeName})
+                              </option>
+                            ))}
+                        </select>
                       </div>
                       <div>
                         <label className="text-[10px] text-gray-600 block">Rent/Night (₹)</label>

@@ -117,6 +117,7 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
+  const [allRooms, setAllRooms] = useState<any[]>([]);
   // Edit Group Info State
   const [editingGroup, setEditingGroup] = useState(false);
   const [editGroupForm, setEditGroupForm] = useState({
@@ -138,6 +139,7 @@ export const GroupBookingDetailPage: React.FC = () => {
     notes: "",
     roomRates: [] as Array<{
       roomLineId: string;
+      roomId: string;
       roomNumber: string;
       roomTypeName: string;
       appliedRateRupees: number;
@@ -152,7 +154,7 @@ export const GroupBookingDetailPage: React.FC = () => {
     if (!id) return;
     setLoading(true);
     try {
-      const [detRes, mealsRes, smRes, menuRes, svcRes, catRes, itinRes, mbrRes] = await Promise.all([
+      const [detRes, mealsRes, smRes, menuRes, svcRes, catRes, itinRes, mbrRes, roomsRes] = await Promise.all([
         fetch(`/api/v1/group-bookings/${id}`),
         fetch(`/api/v1/group-bookings/${id}/meals`),
         fetch(`/api/v1/group-bookings/catalogue/set-menus`),
@@ -160,8 +162,13 @@ export const GroupBookingDetailPage: React.FC = () => {
         fetch(`/api/v1/group-bookings/${id}/services`),
         fetch(`/api/v1/group-bookings/catalogue/services`),
         fetch(`/api/v1/group-bookings/${id}/itinerary`),
-        fetch(`/api/v1/group-bookings/${id}/members`)
+        fetch(`/api/v1/group-bookings/${id}/members`),
+        fetch(`/api/v1/rooms`)
       ]);
+      if (roomsRes.ok) {
+        const rData = await roomsRes.json().catch(() => ({}));
+        setAllRooms(rData.rooms || []);
+      }
 
       if (detRes.ok) {
         const data = await detRes.json();
@@ -474,6 +481,7 @@ export const GroupBookingDetailPage: React.FC = () => {
                             .filter((r: any) => r.status !== "cancelled")
                             .map((r: any) => ({
                               roomLineId: r.id,
+                              roomId: r.room_id,
                               roomNumber: r.room_number,
                               roomTypeName: r.room_type_name,
                               appliedRateRupees: Math.round((r.applied_rate_paise || 0) / 100),
@@ -573,7 +581,38 @@ export const GroupBookingDetailPage: React.FC = () => {
                     <div className="font-bold text-xs text-[#14307a]">Room Rents & Guests</div>
                     {editGroupForm.roomRates.map((rm, idx) => (
                       <div key={rm.roomLineId} className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-2 bg-white border rounded items-center">
-                        <div className="font-semibold">Room {rm.roomNumber} ({rm.roomTypeName})</div>
+                        <select
+                          value={rm.roomId}
+                          onChange={e => {
+                            const newId = e.target.value;
+                            const chosen = allRooms.find(ar => ar.id === newId);
+                            const updated = [...editGroupForm.roomRates];
+                            updated[idx] = {
+                              ...rm,
+                              roomId: newId,
+                              roomNumber: chosen?.roomNumber || chosen?.room_number || rm.roomNumber,
+                              roomTypeName: chosen?.roomTypeName || chosen?.room_type_name || rm.roomTypeName
+                            };
+                            setEditGroupForm({ ...editGroupForm, roomRates: updated });
+                          }}
+                          className="p-1.5 border rounded font-semibold bg-white"
+                          title="Room Number"
+                        >
+                          {allRooms.length === 0 ? (
+                            <option value={rm.roomId}>Room {rm.roomNumber} ({rm.roomTypeName})</option>
+                          ) : (
+                            allRooms.map((ar: any) => {
+                              const rNum = ar.roomNumber || ar.room_number;
+                              const rType = ar.roomTypeName || ar.room_type_name || "Room";
+                              const st = ar.status && ar.id !== rm.roomId ? ` · ${ar.status}` : "";
+                              return (
+                                <option key={ar.id} value={ar.id}>
+                                  Room {rNum} ({rType}){st}
+                                </option>
+                              );
+                            })
+                          )}
+                        </select>
                         <input
                           type="number"
                           min={0}
@@ -666,6 +705,7 @@ export const GroupBookingDetailPage: React.FC = () => {
                           },
                           roomRates: editGroupForm.roomRates.map(r => ({
                             roomLineId: r.roomLineId,
+                            roomId: r.roomId,
                             appliedRatePaise: Math.max(0, Math.round(r.appliedRateRupees * 100)),
                             adultsCount: r.adultsCount,
                             childrenCount: r.childrenCount,
