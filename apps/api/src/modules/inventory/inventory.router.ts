@@ -20,6 +20,21 @@ import {
 } from "./inventory.engine.js";
 import { reconcileInventoryAlerts } from "./inventory.alerts.js";
 
+const CSV_BOM = "\uFEFF";
+
+function csvCell(val: unknown): string {
+  return `"${String(val ?? "").replace(/"/g, '""')}"`;
+}
+
+function escapeHtml(val: unknown): string {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export const inventoryRouter = Router();
 
 inventoryRouter.use(requireAuth);
@@ -791,7 +806,18 @@ inventoryRouter.post("/counts/:id/post", requireInventoryStockWrite, (req: Reque
 // 8. Wastage
 inventoryRouter.get("/wastage", requireInventoryView, (_req: Request, res: Response) => {
   ensureInventorySeeded(db);
-  res.json({ wastage: [...(db.data.wastageRecords || [])].sort((a, b) => b.created_at.localeCompare(a.created_at)) });
+  const itemsById = new Map((db.data.inventoryItems || []).map(i => [i.id, i]));
+  const wastage = [...(db.data.wastageRecords || [])]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .map(w => {
+      const ing = w.inventory_item_id ? itemsById.get(w.inventory_item_id) : undefined;
+      return {
+        ...w,
+        itemName: ing?.name || (w.menu_item_id ? db.findMenuItemById(w.menu_item_id)?.name : null) || "Unknown Item",
+        baseUnit: ing?.base_unit || "unit"
+      };
+    });
+  res.json({ wastage });
 });
 
 inventoryRouter.post("/wastage", requireInventoryStockWrite, (req: Request, res: Response) => {
@@ -941,6 +967,37 @@ inventoryRouter.get("/reports", requireInventoryManage, (_req: Request, res: Res
   });
 });
 
+inventoryRouter.get("/reports/export-csv", requireInventoryManage, (_req: Request, res: Response) => {
+  ensureInventorySeeded(db);
+  const items = (db.data.inventoryItems || []).map(i => buildInventoryItemDTO(db, i));
+  const headers = [
+    "Item Name",
+    "Category",
+    "Status",
+    "On Hand",
+    "Reserved",
+    "Available",
+    "Reorder Level",
+    "Avg Unit Cost (INR)",
+    "Stock Value (INR)"
+  ];
+  const rows = items.map(i => [
+    csvCell(i.name),
+    csvCell(i.categoryName),
+    csvCell(i.status),
+    csvCell(formatBaseQuantity(i.onHandBase, i.stockUnit, i.baseUnit)),
+    csvCell(`${i.reservedBase} ${i.baseUnit}`),
+    csvCell(formatBaseQuantity(i.availableBase, i.stockUnit, i.baseUnit)),
+    csvCell(formatBaseQuantity(i.reorderLevelBase, i.stockUnit, i.baseUnit)),
+    ((i.weightedAvgCostPerBasePaise || i.lastPurchaseCostPerBasePaise || 0) / 100).toFixed(2),
+    (i.stockValuePaise / 100).toFixed(2)
+  ].join(","));
+  const csv = CSV_BOM + [headers.join(","), ...rows].join("\r\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="inventory-stock-valuation.csv"');
+  res.status(200).send(csv);
+});
+
 inventoryRouter.get("/reports/export-pdf", requireInventoryManage, async (_req: Request, res: Response) => {
   ensureInventorySeeded(db);
   const items = (db.data.inventoryItems || []).map(i => buildInventoryItemDTO(db, i));
@@ -948,7 +1005,7 @@ inventoryRouter.get("/reports/export-pdf", requireInventoryManage, async (_req: 
     <h2>Coastal View — Inventory Stock Valuation Report</h2>
     <table border="1" cellspacing="0" cellpadding="6" width="100%">
       <tr><th>Item</th><th>Category</th><th>On Hand</th><th>Reserved</th><th>Available</th><th>Value (INR)</th></tr>
-      ${items.map(i => `<tr><td>${i.name}</td><td>${i.categoryName}</td><td>${formatBaseQuantity(i.onHandBase, i.stockUnit, i.baseUnit)}</td><td>${i.reservedBase} ${i.baseUnit}</td><td>${formatBaseQuantity(i.availableBase, i.stockUnit, i.baseUnit)}</td><td>₹${(i.stockValuePaise / 100).toFixed(2)}</td></tr>`).join("")}
+      ${items.map(i => `<tr><td>${escapeHtml(i.name)}</td><td>${escapeHtml(i.categoryName)}</td><td>${escapeHtml(formatBaseQuantity(i.onHandBase, i.stockUnit, i.baseUnit))}</td><td>${i.reservedBase} ${escapeHtml(i.baseUnit)}</td><td>${escapeHtml(formatBaseQuantity(i.availableBase, i.stockUnit, i.baseUnit))}</td><td>₹${(i.stockValuePaise / 100).toFixed(2)}</td></tr>`).join("")}
     </table>
   </body></html>`;
   const pdfBuffer = await generatePdfFromHtml(html);

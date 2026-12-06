@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
@@ -41,15 +42,23 @@ function fmtQty(base: number, stockUnit: string, baseUnit: string): string {
 }
 
 export const InventoryPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const isManagerOrOwner = user?.role === "owner" || user?.role === "manager";
 
-  const [tab, setTab] = useState<InventoryTab>("stock");
+  const paramTab = searchParams.get("tab") as InventoryTab | null;
+  const tab: InventoryTab =
+    paramTab && TABS.some(t => t.id === paramTab && (!t.managerOnly || isManagerOrOwner))
+      ? paramTab
+      : "stock";
+  const setTab = (next: InventoryTab) => setSearchParams({ tab: next }, { replace: true });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const [cards, setCards] = useState<any>({});
+  const [alerts, setAlerts] = useState<any[]>([]);
   const [items, setItems] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [dishes, setDishes] = useState<any[]>([]);
@@ -67,6 +76,11 @@ export const InventoryPage: React.FC = () => {
   // Filters
   const [search, setSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
+  const [stockStatusFilter, setStockStatusFilter] = useState<"all" | "low" | "out" | "healthy">("all");
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editReorderBase, setEditReorderBase] = useState("0");
+  const [editSafetyBase, setEditSafetyBase] = useState("0");
+  const [editStoragePlace, setEditStoragePlace] = useState("");
   const [dishSearch, setDishSearch] = useState("");
   const [dishFilter, setDishFilter] = useState<"all" | "missing" | "mapped" | "soldout">("all");
   const [menuCategories, setMenuCategories] = useState<any[]>([]);
@@ -153,6 +167,7 @@ export const InventoryPage: React.FC = () => {
       if (!dashRes.ok) throw new Error("Failed to load inventory dashboard");
       const dash = await dashRes.json();
       setCards(dash.cards || {});
+      setAlerts(dash.alerts || []);
 
       if (itemsRes.ok) {
         const itData = await itemsRes.json();
@@ -214,10 +229,42 @@ export const InventoryPage: React.FC = () => {
   const filteredItems = useMemo(() => {
     return items.filter(i => {
       if (catFilter !== "all" && i.categoryId !== catFilter) return false;
+      if (stockStatusFilter === "low" && i.status !== "low") return false;
+      if (stockStatusFilter === "out" && i.status !== "out" && i.status !== "negative") return false;
+      if (stockStatusFilter === "healthy" && (i.status === "low" || i.status === "out" || i.status === "negative")) return false;
       if (search && !i.name.toLowerCase().includes(search.toLowerCase())) return false;
       return true;
     });
-  }, [items, catFilter, search]);
+  }, [items, catFilter, stockStatusFilter, search]);
+
+  const handleSaveItemEdit = async (itemId: string) => {
+    const res = await fetch(`/api/v1/inventory/items/${itemId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reorderLevelBase: Math.max(0, Math.round(Number(editReorderBase || 0))),
+        safetyStockBase: Math.max(0, Math.round(Number(editSafetyBase || 0))),
+        storagePlace: editStoragePlace.trim() || null
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return setError(data.error || "Failed to update item");
+    showToast("Item thresholds updated");
+    setEditingItemId(null);
+    loadAll();
+  };
+
+  const handleSnoozeAlert = async (alertId: string, minutes: number) => {
+    const res = await fetch(`/api/v1/inventory/alerts/${alertId}/snooze`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ minutes })
+    });
+    if (res.ok) {
+      showToast(`Alert snoozed for ${minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`}`);
+      loadAll();
+    }
+  };
 
   const handleReceiveStock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -346,16 +393,22 @@ export const InventoryPage: React.FC = () => {
         idempotencyKey: key
       })
     });
-    if (res.ok) {
-      if (countIndex + 1 < items.length) {
-        setCountIndex(countIndex + 1);
-        setCountInput("0");
-      } else {
-        await fetch(`/api/v1/inventory/counts/${activeCountId}/post`, { method: "POST" });
-        setActiveCountId(null);
-        showToast("Stock count posted!");
-        loadAll();
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      return setError(err.error || "Failed to save count line");
+    }
+    if (countIndex + 1 < items.length) {
+      setCountIndex(countIndex + 1);
+      setCountInput(String(Math.max(0, items[countIndex + 1]?.onHandBase ?? 0)));
+    } else {
+      const postRes = await fetch(`/api/v1/inventory/counts/${activeCountId}/post`, { method: "POST" });
+      const postData = await postRes.json().catch(() => ({}));
+      if (!postRes.ok) {
+        return setError(postData.error || "Failed to post stock count");
       }
+      setActiveCountId(null);
+      showToast(postData.pendingApproval ? postData.message || "Awaiting Manager/Owner approval" : "Stock count posted!");
+      loadAll();
     }
   };
 
@@ -371,11 +424,11 @@ export const InventoryPage: React.FC = () => {
         notes: wstNotes
       })
     });
-    if (res.ok) {
-      showToast("Wastage recorded");
-      setWstNotes("");
-      loadAll();
-    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return setError(data.error || "Failed to record wastage");
+    showToast("Wastage recorded");
+    setWstNotes("");
+    loadAll();
   };
 
   const handleUpdateSettings = async (patch: Record<string, any>) => {
@@ -396,7 +449,13 @@ export const InventoryPage: React.FC = () => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-[#14307a]">Inventory &amp; Recipes</h1>
+          <button
+            onClick={() => navigate("/")}
+            className="text-xs text-[#14307a] hover:underline cursor-pointer font-bold"
+          >
+            ← Back to Dashboard
+          </button>
+          <h1 className="text-xl md:text-2xl font-bold text-[#14307a] mt-0.5">Inventory &amp; Recipes</h1>
           <p className="text-xs text-[#6b7468]">Recipe-based stock control, automatic sold-out &amp; P&amp;L costing</p>
         </div>
         <Button size="sm" variant="secondary" onClick={loadAll} disabled={loading}>
@@ -479,6 +538,29 @@ export const InventoryPage: React.FC = () => {
               </Button>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ["all", `All (${items.length})`],
+                ["low", `Low Stock (${items.filter(i => i.status === "low").length})`],
+                ["out", `Out / Negative (${items.filter(i => i.status === "out" || i.status === "negative").length})`],
+                ["healthy", "Healthy"]
+              ] as const
+            ).map(([val, lbl]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setStockStatusFilter(val)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                  stockStatusFilter === val
+                    ? "bg-[#14307a] text-white border-[#14307a]"
+                    : "bg-white text-[#14307a] border-[#e1d8c6] hover:bg-[#f3ece0]"
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
           {showAddItem && isManagerOrOwner && (
             <form onSubmit={handleAddInventoryItem} className="p-3 rounded-xl bg-[#faf6ee] border border-[#e1d8c6] grid gap-2.5 sm:grid-cols-3 text-xs">
               <div>
@@ -518,28 +600,115 @@ export const InventoryPage: React.FC = () => {
             </form>
           )}
           <div className="space-y-2">
-            {filteredItems.map(item => (
-              <div key={item.id} className="border border-[#e1d8c6] rounded-lg p-2.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-semibold text-sm text-[#1b2a22]">{item.name}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#f3ece0] text-[#6b7468]">{item.categoryName}</span>
-                    {item.status === "out" && <Badge status="dirty">Out</Badge>}
-                    {item.status === "low" && <Badge status="occupied">Low</Badge>}
-                    {item.status === "negative" && <Badge status="dirty">Negative</Badge>}
-                    {!item.trackPerPlate && <span className="text-[10px] text-[#6b7468]">(Overhead)</span>}
+            {filteredItems.map(item => {
+              const isEditingThis = editingItemId === item.id;
+              const barMax = Math.max(item.reorderLevelBase * 2, item.availableBase, 1);
+              const barPct = Math.max(0, Math.min(100, Math.round((item.availableBase / barMax) * 100)));
+              return (
+                <div key={item.id} className="border border-[#e1d8c6] rounded-lg p-2.5 bg-white space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-sm text-[#1b2a22]">{item.name}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#f3ece0] text-[#6b7468]">{item.categoryName}</span>
+                        {item.status === "out" && <Badge status="dirty">Out</Badge>}
+                        {item.status === "low" && <Badge status="occupied">Low</Badge>}
+                        {item.status === "negative" && <Badge status="dirty">Negative</Badge>}
+                        {!item.trackPerPlate && <span className="text-[10px] text-[#6b7468]">(Overhead)</span>}
+                        {item.storagePlace && <span className="text-[10px] text-[#6b7468]">📍 {item.storagePlace}</span>}
+                      </div>
+                      <div className="text-xs text-[#6b7468] mt-0.5">
+                        Available: <strong className="text-[#1b2a22]">{fmtQty(item.availableBase, item.stockUnit, item.baseUnit)}</strong>
+                        {item.reorderLevelBase > 0 && ` · Reorder: ${fmtQty(item.reorderLevelBase, item.stockUnit, item.baseUnit)}`}
+                        {item.reservedBase > 0 && ` (Reserved: ${item.reservedBase} ${item.baseUnit})`}
+                        {isManagerOrOwner && item.stockValuePaise > 0 && ` · Value: ${formatPaiseToINR(item.stockValuePaise)}`}
+                      </div>
+                      {item.reorderLevelBase > 0 && (
+                        <div className="h-1.5 w-full max-w-xs bg-neutral-100 rounded-full overflow-hidden mt-1">
+                          <div
+                            className={`h-full rounded-full ${
+                              item.status === "out" || item.status === "negative"
+                                ? "bg-rose-500"
+                                : item.status === "low"
+                                  ? "bg-amber-500"
+                                  : "bg-emerald-500"
+                            }`}
+                            style={{ width: `${barPct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isManagerOrOwner && (
+                        <Button
+                          size="sm"
+                          variant="muted"
+                          onClick={() => {
+                            if (isEditingThis) {
+                              setEditingItemId(null);
+                            } else {
+                              setEditingItemId(item.id);
+                              setEditReorderBase(String(item.reorderLevelBase || 0));
+                              setEditSafetyBase(String(item.safetyStockBase || 0));
+                              setEditStoragePlace(item.storagePlace || "");
+                            }
+                          }}
+                        >
+                          {isEditingThis ? "Close" : "Edit"}
+                        </Button>
+                      )}
+                      <Button size="sm" variant="secondary" onClick={() => { setRcvItemId(item.id); setRcvUnit(item.purchaseUnit || item.stockUnit); setTab("receive"); }}>
+                        Receive
+                      </Button>
+                    </div>
                   </div>
-                  <div className="text-xs text-[#6b7468] mt-0.5">
-                    Available: <strong className="text-[#1b2a22]">{fmtQty(item.availableBase, item.stockUnit, item.baseUnit)}</strong>
-                    {item.reservedBase > 0 && ` (Reserved: ${item.reservedBase} ${item.baseUnit})`}
-                    {isManagerOrOwner && item.stockValuePaise > 0 && ` · Value: ${formatPaiseToINR(item.stockValuePaise)}`}
-                  </div>
+                  {isEditingThis && isManagerOrOwner && (
+                    <div className="border-t border-[#e1d8c6] pt-2 grid gap-2 sm:grid-cols-4 text-xs bg-[#faf6ee] p-2 rounded-lg">
+                      <div>
+                        <label className="block font-semibold mb-1">Reorder Level ({item.baseUnit})</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={editReorderBase}
+                          onChange={e => setEditReorderBase(e.target.value)}
+                          className="w-full border border-[#e1d8c6] rounded px-2 py-1 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">Safety Stock ({item.baseUnit})</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={editSafetyBase}
+                          onChange={e => setEditSafetyBase(e.target.value)}
+                          className="w-full border border-[#e1d8c6] rounded px-2 py-1 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">Storage Place</label>
+                        <input
+                          type="text"
+                          value={editStoragePlace}
+                          onChange={e => setEditStoragePlace(e.target.value)}
+                          placeholder="e.g. Dry Store Rack 2"
+                          className="w-full border border-[#e1d8c6] rounded px-2 py-1 bg-white"
+                        />
+                      </div>
+                      <div className="flex items-end">
+                        <Button size="sm" className="w-full" onClick={() => handleSaveItemEdit(item.id)}>
+                          Save Changes
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <Button size="sm" variant="secondary" onClick={() => { setRcvItemId(item.id); setRcvUnit(item.stockUnit); setTab("receive"); }}>
-                  Receive
-                </Button>
+              );
+            })}
+            {filteredItems.length === 0 && (
+              <div className="text-xs text-center text-[#6b7468] py-6">
+                No ingredients match your search or status filter.
               </div>
-            ))}
+            )}
           </div>
         </Card>
       )}
@@ -950,9 +1119,36 @@ export const InventoryPage: React.FC = () => {
       )}
 
       {/* TAB 3: RECEIVE STOCK */}
-      {tab === "receive" && (
-        <Card className="p-3 md:p-4">
-          <h2 className="text-sm font-bold text-[#14307a] mb-3">Receive Stock / Purchase Receipt</h2>
+      {tab === "receive" && (() => {
+        const selectedRcvItem = items.find(i => i.id === rcvItemId);
+        const unitOptions = Array.from(
+          new Set(
+            [
+              selectedRcvItem?.purchaseUnit,
+              selectedRcvItem?.stockUnit,
+              selectedRcvItem?.baseUnit,
+              "kg",
+              "g",
+              "litre",
+              "ml",
+              "pcs",
+              "dozen"
+            ].filter(Boolean) as string[]
+          )
+        );
+        return (
+        <Card className="p-3 md:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#14307a]">Receive Stock / Purchase Receipt</h2>
+            {selectedRcvItem && (
+              <span className="text-xs text-[#6b7468] bg-[#f3ece0] px-2.5 py-1 rounded-lg">
+                Current Available:{" "}
+                <strong className="text-[#14307a]">
+                  {fmtQty(selectedRcvItem.availableBase, selectedRcvItem.stockUnit, selectedRcvItem.baseUnit)}
+                </strong>
+              </span>
+            )}
+          </div>
           <form onSubmit={handleReceiveStock} className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-semibold mb-1">Ingredient</label>
@@ -979,7 +1175,9 @@ export const InventoryPage: React.FC = () => {
               <label className="block text-xs font-semibold mb-1">Quantity &amp; Unit</label>
               <div className="flex gap-2">
                 <input type="number" step="0.01" min="0.01" value={rcvQty} onChange={e => setRcvQty(e.target.value)} className="flex-1 border border-[#e1d8c6] rounded-lg px-2.5 py-2 text-xs" required />
-                <input type="text" value={rcvUnit} onChange={e => setRcvUnit(e.target.value)} className="w-24 border border-[#e1d8c6] rounded-lg px-2.5 py-2 text-xs" required />
+                <select value={rcvUnit} onChange={e => setRcvUnit(e.target.value)} className="w-28 border border-[#e1d8c6] rounded-lg px-2.5 py-2 text-xs bg-white">
+                  {unitOptions.map(u => <option key={u} value={u}>{u}</option>)}
+                </select>
               </div>
             </div>
             <div>
@@ -1010,7 +1208,8 @@ export const InventoryPage: React.FC = () => {
             </div>
           </form>
         </Card>
-      )}
+        );
+      })()}
 
       {/* TAB 4: PURCHASES & SUPPLIERS */}
       {tab === "purchases" && (
@@ -1137,12 +1336,34 @@ export const InventoryPage: React.FC = () => {
       {/* TAB 6: STOCK COUNT (360px Mobile Number Pad) */}
       {tab === "count" && (
         <Card className="p-4 space-y-3 max-w-md mx-auto">
-          <h2 className="text-sm font-bold text-[#14307a]">Physical Stock Count</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#14307a]">Physical Stock Count</h2>
+            {activeCountId && (
+              <Button size="sm" variant="muted" onClick={() => setActiveCountId(null)}>
+                Cancel
+              </Button>
+            )}
+          </div>
           {!activeCountId ? (
             <Button onClick={handleStartCount} className="w-full">Start New Stock Count</Button>
           ) : items[countIndex] ? (
             <div className="space-y-3">
-              <div className="text-xs text-[#6b7468]">Item {countIndex + 1} of {items.length}</div>
+              <div className="flex items-center justify-between gap-2 text-xs text-[#6b7468]">
+                <span>Item {countIndex + 1} of {items.length}</span>
+                <select
+                  value={countIndex}
+                  onChange={e => {
+                    const idx = Number(e.target.value);
+                    setCountIndex(idx);
+                    setCountInput(String(Math.max(0, items[idx]?.onHandBase ?? 0)));
+                  }}
+                  className="border border-[#e1d8c6] rounded px-2 py-1 text-xs bg-white max-w-[180px]"
+                >
+                  {items.map((it, idx) => (
+                    <option key={it.id} value={idx}>{idx + 1}. {it.name}</option>
+                  ))}
+                </select>
+              </div>
               <div className="text-lg font-bold text-[#1b2a22]">{items[countIndex].name}</div>
               <div className="text-xs">System: {items[countIndex].onHandBase} {items[countIndex].baseUnit}</div>
               <div className="text-2xl font-mono font-bold border border-[#e1d8c6] rounded-lg p-3 text-right bg-[#f3ece0]/50">
@@ -1158,7 +1379,7 @@ export const InventoryPage: React.FC = () => {
                       else if (k === "←") setCountInput(prev => prev.length > 1 ? prev.slice(0, -1) : "0");
                       else setCountInput(prev => prev === "0" ? k : prev + k);
                     }}
-                    className="py-3 rounded-lg border border-[#e1d8c6] bg-white font-bold text-base active:bg-[#f3ece0]"
+                    className="py-3 rounded-lg border border-[#e1d8c6] bg-white font-bold text-base active:bg-[#f3ece0] cursor-pointer"
                   >
                     {k}
                   </button>
@@ -1177,11 +1398,11 @@ export const InventoryPage: React.FC = () => {
         <div className="space-y-3">
           <Card className="p-3 md:p-4">
             <h2 className="text-sm font-bold text-[#14307a] mb-2">Record Wastage / Spoilage</h2>
-            <form onSubmit={handleRecordWastage} className="grid gap-2.5 sm:grid-cols-4">
+            <form onSubmit={handleRecordWastage} className="grid gap-2.5 sm:grid-cols-5">
               <select value={wstItemId} onChange={e => setWstItemId(e.target.value)} className="border border-[#e1d8c6] rounded-lg px-2 py-2 text-xs bg-white">
                 {items.map(i => <option key={i.id} value={i.id}>{i.name} ({i.baseUnit})</option>)}
               </select>
-              <input type="number" min="1" value={wstQty} onChange={e => setWstQty(e.target.value)} placeholder="Qty in base unit" className="border border-[#e1d8c6] rounded-lg px-2 py-2 text-xs" />
+              <input type="number" min="1" value={wstQty} onChange={e => setWstQty(e.target.value)} placeholder="Qty in base unit" className="border border-[#e1d8c6] rounded-lg px-2 py-2 text-xs" required />
               <select value={wstReason} onChange={e => setWstReason(e.target.value)} className="border border-[#e1d8c6] rounded-lg px-2 py-2 text-xs bg-white">
                 <option value="spoiled">Spoiled</option>
                 <option value="dropped">Dropped</option>
@@ -1190,64 +1411,179 @@ export const InventoryPage: React.FC = () => {
                 <option value="expired">Expired</option>
                 <option value="other">Other</option>
               </select>
+              <input type="text" value={wstNotes} onChange={e => setWstNotes(e.target.value)} placeholder="Notes (optional)" className="border border-[#e1d8c6] rounded-lg px-2 py-2 text-xs" />
               <Button type="submit" size="sm">Log Wastage</Button>
             </form>
           </Card>
           <Card className="p-3 space-y-1.5">
+            <h3 className="text-xs font-bold text-[#14307a]">Wastage History ({wastageList.length})</h3>
             {wastageList.map(w => (
-              <div key={w.id} className="border border-[#e1d8c6] rounded p-2 text-xs flex justify-between">
-                <span>{w.reason} · {w.quantity_base} base units</span>
-                <span>{formatPaiseToINR(w.cost_paise || 0)}</span>
+              <div key={w.id} className="border border-[#e1d8c6] rounded p-2 text-xs flex justify-between items-center gap-2">
+                <div>
+                  <div className="font-semibold text-[#1b2a22]">
+                    {w.itemName || "Inventory Item"} · {w.quantity_base} {w.baseUnit || "base units"}{" "}
+                    <span className="text-[10px] uppercase bg-rose-50 text-rose-700 px-1.5 py-0.5 rounded font-bold ml-1">
+                      {String(w.reason || "").replace(/_/g, " ")}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#6b7468]">
+                    {w.created_at ? String(w.created_at).slice(0, 16).replace("T", " ") : ""}
+                    {w.notes ? ` · ${w.notes}` : ""}
+                  </div>
+                </div>
+                <span className="font-mono font-bold text-rose-700">{formatPaiseToINR(w.cost_paise || 0)}</span>
               </div>
             ))}
+            {wastageList.length === 0 && (
+              <div className="text-xs text-[#6b7468] text-center py-4">No wastage recorded yet.</div>
+            )}
           </Card>
         </div>
       )}
 
-      {/* TAB 8: SETTINGS */}
+      {/* TAB 8: ALERTS & SETTINGS */}
       {tab === "settings" && isManagerOrOwner && settings && (
-        <Card className="p-4 space-y-3">
-          <h2 className="text-sm font-bold text-[#14307a]">Inventory Settings</h2>
-          <div className="grid gap-3 sm:grid-cols-2 text-xs">
-            <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
-              <span>Consumption Moment</span>
-              <select value={settings.consumptionMoment} onChange={e => handleUpdateSettings({ consumptionMoment: e.target.value })} className="border rounded px-2 py-1 bg-white">
-                <option value="preparing">Preparing</option>
-                <option value="ready">Ready</option>
-              </select>
-            </label>
-            <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
-              <span>Costing Method</span>
-              <select value={settings.costingMethod} onChange={e => handleUpdateSettings({ costingMethod: e.target.value })} className="border rounded px-2 py-1 bg-white">
-                <option value="weighted_average">Weighted Average</option>
-                <option value="fifo">FIFO</option>
-              </select>
-            </label>
-            <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
-              <span>Allow Cooks to Receive / Count</span>
-              <input type="checkbox" checked={settings.allowCookStockOps} onChange={e => handleUpdateSettings({ allowCookStockOps: e.target.checked })} />
-            </label>
-            <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
-              <span>Allow Negative Stock Override (Manager)</span>
-              <input type="checkbox" checked={settings.allowNegativeOverride} onChange={e => handleUpdateSettings({ allowNegativeOverride: e.target.checked })} />
-            </label>
-            <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
-              <span>Ring on Out-of-Stock (Off = Silent/Normal)</span>
-              <input type="checkbox" checked={settings.ringOnStockout} onChange={e => handleUpdateSettings({ ringOnStockout: e.target.checked })} />
-            </label>
-          </div>
-        </Card>
+        <div className="space-y-3">
+          <Card className="p-4 space-y-2.5">
+            <h2 className="text-sm font-bold text-[#14307a]">Active Stock &amp; Recipe Alerts ({alerts.length})</h2>
+            {alerts.length === 0 ? (
+              <div className="text-xs text-[#6b7468]">No active inventory alerts.</div>
+            ) : (
+              <div className="space-y-2">
+                {alerts.map((al: any) => (
+                  <div key={al.id} className="border border-[#e1d8c6] rounded-lg p-2.5 text-xs flex flex-wrap items-center justify-between gap-2 bg-white">
+                    <div>
+                      <div className="font-bold text-[#1b2a22]">{al.title || al.alert_type}</div>
+                      <div className="text-[#6b7468]">
+                        {al.message} · State: <b className="uppercase">{al.state}</b>
+                      </div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <Button size="sm" variant="muted" onClick={() => handleSnoozeAlert(al.id, 60)}>
+                        Snooze 1h
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => handleSnoozeAlert(al.id, 240)}>
+                        Snooze 4h
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-4 space-y-3">
+            <h2 className="text-sm font-bold text-[#14307a]">Inventory Settings</h2>
+            <div className="grid gap-3 sm:grid-cols-2 text-xs">
+              <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
+                <span>Consumption Moment</span>
+                <select value={settings.consumptionMoment} onChange={e => handleUpdateSettings({ consumptionMoment: e.target.value })} className="border rounded px-2 py-1 bg-white">
+                  <option value="preparing">Preparing</option>
+                  <option value="ready">Ready</option>
+                </select>
+              </label>
+              <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
+                <span>Costing Method</span>
+                <select value={settings.costingMethod} onChange={e => handleUpdateSettings({ costingMethod: e.target.value })} className="border rounded px-2 py-1 bg-white">
+                  <option value="weighted_average">Weighted Average</option>
+                  <option value="fifo">FIFO</option>
+                </select>
+              </label>
+              <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
+                <span>Allow Cooks to Receive / Count</span>
+                <input type="checkbox" checked={settings.allowCookStockOps} onChange={e => handleUpdateSettings({ allowCookStockOps: e.target.checked })} />
+              </label>
+              <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
+                <span>Allow Negative Stock Override (Manager)</span>
+                <input type="checkbox" checked={settings.allowNegativeOverride} onChange={e => handleUpdateSettings({ allowNegativeOverride: e.target.checked })} />
+              </label>
+              <label className="flex items-center justify-between border border-[#e1d8c6] rounded-lg p-2.5">
+                <span>Ring on Out-of-Stock (Off = Silent/Normal)</span>
+                <input type="checkbox" checked={settings.ringOnStockout} onChange={e => handleUpdateSettings({ ringOnStockout: e.target.checked })} />
+              </label>
+            </div>
+          </Card>
+        </div>
       )}
 
       {/* TAB 9: REPORTS */}
       {tab === "reports" && isManagerOrOwner && reports && (
         <div className="space-y-3">
-          <Card className="p-3 flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#14307a]">Inventory Reports &amp; Variance</h2>
-            <a href="/api/v1/inventory/reports/export-pdf" className="text-xs font-semibold text-[#14307a] underline">Download A4 PDF</a>
+          <Card className="p-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#14307a]">Inventory Reports, Margins &amp; Variance</h2>
+            <div className="flex items-center gap-2">
+              <a
+                href="/api/v1/inventory/reports/export-csv"
+                className="px-3 py-1.5 rounded-lg bg-[#2fa36b] text-white text-xs font-bold hover:bg-[#258255]"
+              >
+                📥 Export Stock CSV
+              </a>
+              <a
+                href="/api/v1/inventory/reports/export-pdf"
+                className="px-3 py-1.5 rounded-lg bg-[#14307a] text-white text-xs font-bold hover:bg-[#0f245c]"
+              >
+                📄 Download A4 PDF
+              </a>
+            </div>
           </Card>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            <Card className="p-3 space-y-2">
+              <h3 className="text-xs font-bold text-[#14307a]">Dish Food Cost % &amp; Gross Margin ({reports.dishMargins?.length || 0})</h3>
+              {(!reports.dishMargins || reports.dishMargins.length === 0) ? (
+                <div className="text-xs text-[#6b7468]">No recipes configured yet.</div>
+              ) : (
+                <div className="space-y-1.5 max-h-64 overflow-y-auto">
+                  {reports.dishMargins.map((dm: any) => (
+                    <div key={dm.recipeId} className="border border-[#e1d8c6] rounded p-2 text-xs flex justify-between items-center gap-2">
+                      <div>
+                        <div className="font-semibold text-[#1b2a22]">{dm.dishName}</div>
+                        <div className="text-[11px] text-[#6b7468]">
+                          Cost {formatPaiseToINR(dm.costPaise)} · Price {formatPaiseToINR(dm.sellingPricePaise)}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-mono font-bold text-emerald-700">{formatPaiseToINR(dm.marginPaise)}</div>
+                        <div className={`text-[10px] font-bold ${dm.foodCostPct > 40 ? "text-rose-700" : "text-[#6b7468]"}`}>
+                          {dm.foodCostPct}% FC
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+
+            <Card className="p-3 space-y-2">
+              <h3 className="text-xs font-bold text-[#14307a]">Wastage by Reason &amp; Supplier Balances</h3>
+              <div className="space-y-1 text-xs">
+                {Object.entries(reports.wastageByReason || {}).length === 0 ? (
+                  <div className="text-[#6b7468]">No wastage recorded.</div>
+                ) : (
+                  Object.entries(reports.wastageByReason || {}).map(([reason, cost]) => (
+                    <div key={reason} className="flex justify-between border-b border-[#eee5d3] py-1">
+                      <span className="uppercase font-semibold">{reason.replace(/_/g, " ")}</span>
+                      <span className="font-mono font-bold text-rose-700">{formatPaiseToINR(Number(cost))}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+              {Array.isArray(reports.supplierBalances) && reports.supplierBalances.length > 0 && (
+                <div className="pt-2 border-t border-[#e1d8c6] space-y-1 text-xs">
+                  <div className="font-bold text-[#14307a]">Supplier Payables</div>
+                  {reports.supplierBalances.map((sb: any) => (
+                    <div key={sb.id} className="flex justify-between">
+                      <span>{sb.name}</span>
+                      <span className="font-mono font-bold">{formatPaiseToINR(sb.balanceOwedPaise || 0)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </div>
+
           <Card className="p-3 space-y-2">
-            <h3 className="text-xs font-bold">Theoretical vs Actual Variance</h3>
+            <h3 className="text-xs font-bold text-[#14307a]">Theoretical vs Actual Variance</h3>
             {reports.variance?.length === 0 ? (
               <div className="text-xs text-[#6b7468]">No consumption variance data yet.</div>
             ) : (
@@ -1260,7 +1596,7 @@ export const InventoryPage: React.FC = () => {
             )}
           </Card>
           <Card className="p-3 space-y-2">
-            <h3 className="text-xs font-bold">Negative Stock Overrides ({reports.negativeStock?.length || 0})</h3>
+            <h3 className="text-xs font-bold text-[#14307a]">Negative Stock Overrides ({reports.negativeStock?.length || 0})</h3>
             {reports.negativeStock?.map((n: any) => (
               <div key={n.id} className="border border-red-200 bg-red-50 rounded p-2 text-xs flex justify-between">
                 <span>{n.name}</span>
