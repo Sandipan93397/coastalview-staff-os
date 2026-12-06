@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { formatPaiseToINR } from "@coastal-view/shared";
 import { useSettings } from "../../context/SettingsContext";
 import { Button } from "./Button";
-import { Printer, BedDouble, CreditCard, Plus, Copy, X, Scissors } from "lucide-react";
+import { Printer, BedDouble, CreditCard, Plus, Copy, X, Scissors, Eye } from "lucide-react";
 
 interface TableBillModalProps {
   isOpen: boolean;
@@ -85,6 +85,31 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
   const rawTotalPaise = (order?.subtotalPaise || 0) + (order?.taxPaise || 0);
   const netTotalPaise = Math.max(0, (rawTotalPaise > 0 ? rawTotalPaise : order?.totalPaise || 0) - discountPaise);
   const perPersonPaise = splitCount > 1 ? Math.ceil(netTotalPaise / splitCount) : netTotalPaise;
+  const cgstPaise = Math.floor((order?.taxPaise || 0) / 2);
+  const sgstPaise = (order?.taxPaise || 0) - cgstPaise;
+
+  const handleOpenBillPdf = async () => {
+    if (!order) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const pdfRes = await fetch(`/api/v1/orders/${order.id}/bill-pdf?format=${format}`, {
+        credentials: "include"
+      });
+      if (!pdfRes.ok) {
+        const errData = await pdfRes.json().catch(() => ({}));
+        throw new Error(errData.error || `Failed to load bill PDF (HTTP ${pdfRes.status})`);
+      }
+      const blob = await pdfRes.blob();
+      const url = window.URL.createObjectURL(blob);
+      window.open(url, "_blank", "noopener,noreferrer");
+      setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+    } catch (e: any) {
+      setError(e.message || "Failed to open bill PDF");
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleMarkBillRequestedAndPrint = async () => {
     if (!order) return;
@@ -255,13 +280,30 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                 {items.length === 0 ? (
                   <div className="text-[#6b7468] py-2">No items in this order yet.</div>
                 ) : (
-                  <div className="space-y-1 max-h-40 overflow-y-auto">
-                    {items.map(it => (
-                      <div key={it.id} className="flex items-center justify-between gap-2">
-                        <span className="truncate">{it.quantity}x {it.itemName}</span>
-                        <span className="font-mono font-semibold whitespace-nowrap">{formatPaiseToINR(it.totalPaise)}</span>
-                      </div>
-                    ))}
+                  <div className="max-h-44 overflow-y-auto">
+                    <div className="grid grid-cols-12 text-[10px] font-bold text-[#6b7468] border-b border-[#e5decb] pb-1 mb-1">
+                      <span className="col-span-6">ITEM</span>
+                      <span className="col-span-2 text-center">QTY</span>
+                      <span className="col-span-2 text-right">RATE</span>
+                      <span className="col-span-2 text-right">AMT</span>
+                    </div>
+                    <div className="space-y-1">
+                      {items.map(it => {
+                        const unitRate = it.unitPricePaise ?? Math.round(it.totalPaise / Math.max(1, it.quantity));
+                        return (
+                          <div key={it.id} className="grid grid-cols-12 items-center gap-1">
+                            <span className="col-span-6 truncate font-medium">{it.itemName}</span>
+                            <span className="col-span-2 text-center font-mono">{it.quantity}</span>
+                            <span className="col-span-2 text-right font-mono text-[#6b7468]">
+                              {Math.round(unitRate / 100)}
+                            </span>
+                            <span className="col-span-2 text-right font-mono font-semibold whitespace-nowrap">
+                              {formatPaiseToINR(it.totalPaise)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -271,8 +313,12 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                     <span>{formatPaiseToINR(order.subtotalPaise)}</span>
                   </div>
                   <div className="flex justify-between text-[#6b7468]">
-                    <span>Tax (GST)</span>
-                    <span>{formatPaiseToINR(order.taxPaise)}</span>
+                    <span>CGST (2.5%)</span>
+                    <span>{formatPaiseToINR(cgstPaise)}</span>
+                  </div>
+                  <div className="flex justify-between text-[#6b7468]">
+                    <span>SGST (2.5%)</span>
+                    <span>{formatPaiseToINR(sgstPaise)}</span>
                   </div>
                   {discountPaise > 0 && (
                     <div className="flex justify-between text-emerald-700 font-semibold">
@@ -350,7 +396,10 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                 <div className="space-y-2 pt-1">
                   <div className="flex gap-2">
                     <Button className="flex-1" onClick={handleMarkBillRequestedAndPrint} disabled={submitting}>
-                      Print KOT Bill ({format})
+                      Download Bill ({format})
+                    </Button>
+                    <Button variant="navy" onClick={handleOpenBillPdf} disabled={submitting} title="Preview & Print PDF">
+                      <Eye size={14} />
                     </Button>
                     <Button variant="secondary" onClick={handleCopyWhatsApp} title="Copy bill text for WhatsApp">
                       <Copy size={14} />

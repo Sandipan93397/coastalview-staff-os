@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
 import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
-import { PermissionCode, MenuItemDTO, OrderDTO, CreateOrderPayload } from "@coastal-view/shared";
+import { PermissionCode, MenuItemDTO, OrderDTO, CreateOrderPayload, convertPaiseToWords } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
 import {
@@ -1519,33 +1519,169 @@ ordersRouter.get("/:id/bill-pdf", requireAuth, requireRole(["waiter", "reception
   if (!order) return res.status(404).json({ error: "Order not found." });
 
   const format = String(req.query.format || "80mm");
+  const is80mm = format === "80mm";
   const items = db.getOrderItems(order.id).filter(i => !i.is_cancelled);
-  const hotelName = db.getSettingValue<string>("hotel_name", "Coastal View Resort");
-  const gstin = db.getSettingValue<string>("hotel_gstin", "");
+
+  const hotelName = db.getSettingValue<string>("hotel_name", "Hotel Coastal View Manage by Ani's");
+  const hotelAddress = db.getSettingValue<string>("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455");
+  const hotelPhones = db.getSettingValue<string>("contact_phone", "78120 27551, +91 96205 36361");
+  const gstin = db.getSettingValue<string>("gstin", "") || db.getSettingValue<string>("hotel_gstin", "19BDJPD6308M1Z9");
+
   const subtotal = order.subtotal_paise ?? items.reduce((s, i) => s + i.total_paise, 0);
   const tax = order.tax_paise ?? 0;
+  const cgst = Math.floor(tax / 2);
+  const sgst = tax - cgst;
   const discount = Number((order as any).discount_paise || 0);
+  const discountReason = String((order as any).discount_reason || "");
   const total = Math.max(0, subtotal + tax - discount);
-  const fmt = (p: number) => `₹${(p / 100).toFixed(2)}`;
 
-  const widthCss = format === "80mm" ? "width: 72mm; font-size: 11px;" : "width: 100%; font-size: 13px;";
-  const html = `<!doctype html><html><body style="font-family: monospace, sans-serif; margin: 12px; ${widthCss}">
-    <div style="text-align:center; border-bottom:1px dashed #333; padding-bottom:6px; margin-bottom:8px;">
-      <strong>${hotelName}</strong><br/>
-      ${gstin ? `<span>GSTIN: ${gstin}</span><br/>` : ""}
-      <span>KOT / Restaurant Bill · ${order.order_number}</span><br/>
-      <span>${order.table_number ? `Table ${order.table_number}` : order.room_number ? `Room ${order.room_number}` : "Takeaway"}</span>
-    </div>
-    <table width="100%" cellspacing="0" cellpadding="2">
-      ${items.map(i => `<tr><td>${i.quantity}x ${i.item_name}</td><td align="right">${fmt(i.total_paise)}</td></tr>`).join("")}
-    </table>
-    <div style="border-top:1px dashed #333; margin-top:8px; padding-top:6px;">
-      <div>Subtotal: <span style="float:right">${fmt(subtotal)}</span></div>
-      <div>Tax (GST): <span style="float:right">${fmt(tax)}</span></div>
-      ${discount > 0 ? `<div>Discount: <span style="float:right">-${fmt(discount)}</span></div>` : ""}
-      <div style="font-weight:bold; font-size:1.1em; margin-top:4px;">Total: <span style="float:right">${fmt(total)}</span></div>
-    </div>
-  </body></html>`;
+  const fmt = (p: number) =>
+    `₹${(Number(p || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  const destLabel = order.table_number
+    ? `Table ${order.table_number}`
+    : order.room_number
+    ? `Room ${order.room_number}`
+    : "Takeaway";
+  const dateStr = new Date(order.created_at || Date.now()).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+  const waiter = order.created_by ? db.findUserById(order.created_by) : null;
+  const statusLabel = order.payment_status === "paid" || order.status === "settled"
+    ? `PAID (${String(order.payment_mode || "Settled").toUpperCase()})`
+    : order.payment_status === "charged_to_room"
+    ? `CHARGED TO ROOM ${order.room_number || ""}`
+    : "OPEN / BILL REQUESTED";
+
+  const itemRowsHtml = items
+    .map((i, idx) => {
+      const unitRate = i.unit_price_paise || Math.round(i.total_paise / Math.max(1, i.quantity));
+      if (is80mm) {
+        return `
+          <tr>
+            <td style="padding:3px 0; border-bottom:1px dotted #cbd5e1;">
+              <div style="font-weight:600;">${i.item_name}</div>
+              <div style="font-size:9.5px; color:#475569;">${i.quantity} × ${fmt(unitRate)}</div>
+            </td>
+            <td align="right" style="padding:3px 0; border-bottom:1px dotted #cbd5e1; font-weight:600; vertical-align:top; white-space:nowrap;">
+              ${fmt(i.total_paise)}
+            </td>
+          </tr>`;
+      }
+      const bg = idx % 2 === 1 ? "#f8fafc" : "#ffffff";
+      return `
+        <tr style="background:${bg};">
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:center;">${idx + 1}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; font-weight:600;">${i.item_name}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:center; color:#475569;">996331</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:center;">${i.quantity}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right; white-space:nowrap;">${fmt(unitRate)}</td>
+          <td style="padding:6px 8px; border:1px solid #cbd5e1; text-align:right; font-weight:700; white-space:nowrap;">${fmt(i.total_paise)}</td>
+        </tr>`;
+    })
+    .join("");
+
+  const html = is80mm
+    ? `<!doctype html><html><body style="font-family: 'Segoe UI', Arial, sans-serif; margin: 10px; width: 70mm; font-size: 11px; color: #0f172a;">
+        <div style="text-align:center; border-bottom:1px dashed #475569; padding-bottom:6px; margin-bottom:6px;">
+          <div style="font-size:13px; font-weight:800; color:#14307a;">${hotelName}</div>
+          <div style="font-size:9.5px; color:#475569;">${hotelAddress}</div>
+          <div style="font-size:9.5px; color:#475569;">Ph: ${hotelPhones}</div>
+          ${gstin ? `<div style="font-size:9.5px; font-weight:700;">GSTIN: ${gstin}</div>` : ""}
+        </div>
+        <div style="text-align:center; font-weight:800; font-size:11.5px; letter-spacing:0.5px; margin-bottom:4px;">RESTAURANT BILL</div>
+        <div style="font-size:10px; border-bottom:1px dashed #475569; padding-bottom:5px; margin-bottom:6px; line-height:1.45;">
+          <div><strong>Bill No:</strong> ${order.order_number}</div>
+          <div><strong>Date:</strong> ${dateStr}</div>
+          <div><strong>Location:</strong> ${destLabel}${waiter ? ` · <strong>Staff:</strong> ${waiter.full_name}` : ""}</div>
+          <div><strong>Status:</strong> ${statusLabel}</div>
+        </div>
+        <table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; font-size:10.5px;">
+          <thead>
+            <tr style="border-bottom:1px solid #334155; font-size:9.5px; color:#475569;">
+              <th align="left" style="padding-bottom:3px;">ITEM / QTY × RATE</th>
+              <th align="right" style="padding-bottom:3px;">AMT</th>
+            </tr>
+          </thead>
+          <tbody>${itemRowsHtml}</tbody>
+        </table>
+        <div style="border-top:1px dashed #475569; margin-top:6px; padding-top:5px; font-size:10.5px;">
+          <table width="100%" cellspacing="0" cellpadding="1">
+            <tr><td>Subtotal</td><td align="right">${fmt(subtotal)}</td></tr>
+            <tr><td>CGST (2.5%)</td><td align="right">${fmt(cgst)}</td></tr>
+            <tr><td>SGST (2.5%)</td><td align="right">${fmt(sgst)}</td></tr>
+            ${discount > 0 ? `<tr style="color:#047857;"><td>Discount${discountReason ? ` (${discountReason})` : ""}</td><td align="right">-${fmt(discount)}</td></tr>` : ""}
+            <tr style="font-weight:800; font-size:12.5px; border-top:1px solid #0f172a;">
+              <td style="padding-top:4px;">GRAND TOTAL</td>
+              <td align="right" style="padding-top:4px;">${fmt(total)}</td>
+            </tr>
+          </table>
+        </div>
+        <div style="text-align:center; border-top:1px dashed #475569; margin-top:8px; padding-top:6px; font-size:9.5px; color:#475569;">
+          Thank you for dining with us!<br/>Hotel Coastal View
+        </div>
+      </body></html>`
+    : `<!doctype html><html><body style="font-family: 'Segoe UI', Arial, sans-serif; margin: 22px; font-size: 12px; color: #0f172a;">
+        <div style="border-top: 4px solid #14307a; padding-top: 10px; display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
+          <div>
+            <div style="font-size:18px; font-weight:800; color:#14307a;">${hotelName}</div>
+            <div style="font-size:10.5px; color:#475569; margin-top:2px;">${hotelAddress}</div>
+            <div style="font-size:10.5px; color:#475569;">Ph: ${hotelPhones}${gstin ? ` &nbsp;|&nbsp; GSTIN: <strong>${gstin}</strong>` : ""}</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:13px; font-weight:800; color:#14307a; background:#f0f6fa; border:1px solid #14307a; padding:4px 10px; border-radius:4px;">RESTAURANT BILL</div>
+            <div style="font-size:10px; font-weight:700; color:#047857; margin-top:4px;">${statusLabel}</div>
+          </div>
+        </div>
+        <table width="100%" cellspacing="0" cellpadding="6" style="border-collapse:collapse; border:1px solid #cbd5e1; margin-bottom:12px; font-size:11px; background:#f8fafc;">
+          <tr>
+            <td width="50%"><strong>Bill / Order No:</strong> ${order.order_number}</td>
+            <td width="50%"><strong>Date & Time:</strong> ${dateStr}</td>
+          </tr>
+          <tr>
+            <td><strong>Location:</strong> ${destLabel}</td>
+            <td><strong>Served By:</strong> ${waiter?.full_name || "Restaurant Staff"}</td>
+          </tr>
+        </table>
+        <table width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; font-size:11px; margin-bottom:14px;">
+          <thead>
+            <tr style="background:#14307a; color:#ffffff;">
+              <th style="padding:7px 8px; border:1px solid #14307a; width:28px;">#</th>
+              <th align="left" style="padding:7px 8px; border:1px solid #14307a;">Item Description</th>
+              <th style="padding:7px 8px; border:1px solid #14307a; width:60px;">SAC</th>
+              <th style="padding:7px 8px; border:1px solid #14307a; width:40px;">Qty</th>
+              <th align="right" style="padding:7px 8px; border:1px solid #14307a; width:75px;">Rate</th>
+              <th align="right" style="padding:7px 8px; border:1px solid #14307a; width:85px;">Amount</th>
+            </tr>
+          </thead>
+          <tbody>${itemRowsHtml}</tbody>
+        </table>
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px;">
+          <div style="flex:1; font-size:10.5px; color:#475569;">
+            <div><strong style="color:#14307a;">Amount in Words:</strong></div>
+            <div style="margin-top:2px; color:#0f172a;">${convertPaiseToWords(total)}</div>
+          </div>
+          <table cellspacing="0" cellpadding="5" style="border-collapse:collapse; width:240px; border:1px solid #cbd5e1; font-size:11px;">
+            <tr><td>Subtotal</td><td align="right">${fmt(subtotal)}</td></tr>
+            <tr><td>CGST (2.5%)</td><td align="right">${fmt(cgst)}</td></tr>
+            <tr><td>SGST (2.5%)</td><td align="right">${fmt(sgst)}</td></tr>
+            ${discount > 0 ? `<tr style="color:#047857;"><td>Discount${discountReason ? ` (${discountReason})` : ""}</td><td align="right">-${fmt(discount)}</td></tr>` : ""}
+            <tr style="background:#dbeafe; color:#14307a; font-weight:800; font-size:13px;">
+              <td style="border-top:1px solid #14307a;">GRAND TOTAL</td>
+              <td align="right" style="border-top:1px solid #14307a;">${fmt(total)}</td>
+            </tr>
+          </table>
+        </div>
+        <div style="margin-top:28px; border-top:1px solid #cbd5e1; padding-top:8px; display:flex; justify-content:space-between; font-size:10px; color:#475569;">
+          <span>Thank you for dining with us!</span>
+          <span>Guest Signature &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Authorised Signatory</span>
+        </div>
+      </body></html>`;
 
   const { generatePdfFromHtml } = await import("../printing/pdf-generator.service.js");
   const pdfOpts =

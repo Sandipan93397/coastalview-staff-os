@@ -37,8 +37,10 @@ export const POSModal: React.FC<POSModalProps> = ({
   const [placedKOT, setPlacedKOT] = useState<{
     orderNumber: string;
     room: string;
+    subtotalPaise: number;
+    gstPaise: number;
     totalPaise: number;
-    items: { name: string; quantity: number }[];
+    items: { name: string; quantity: number; unitPricePaise: number; lineTotalPaise: number }[];
   } | null>(null);
 
   useEffect(() => {
@@ -158,8 +160,15 @@ export const POSModal: React.FC<POSModalProps> = ({
             : targetMode === "room"
             ? `Room ${selectedRoomNumber}`
             : "Takeaway",
+        subtotalPaise: data.order.subtotalPaise ?? subtotalPaise,
+        gstPaise: data.order.gstPaise ?? gstPaise,
         totalPaise: data.order.totalPaise,
-        items: cartEntries.map(e => ({ name: e.item.name, quantity: e.qty }))
+        items: cartEntries.map(e => ({
+          name: e.item.name,
+          quantity: e.qty,
+          unitPricePaise: e.item.pricePaise,
+          lineTotalPaise: e.total
+        }))
       });
 
       setCart({});
@@ -198,7 +207,7 @@ export const POSModal: React.FC<POSModalProps> = ({
 
           {/* Printable 80mm KOT Thermal Slip Preview */}
           <div className="bg-neutral-100 p-4 rounded-xl flex justify-center">
-            <div className="bg-white p-4 w-[280px] shadow-sm border border-neutral-300 font-mono text-xs leading-relaxed">
+            <div className="bg-white p-4 w-[310px] shadow-sm border border-neutral-300 font-mono text-xs leading-relaxed">
               <div className="text-center border-b border-dashed border-neutral-400 pb-2 mb-2">
                 <b className="text-sm block">KITCHEN ORDER TICKET</b>
                 <span>{placedKOT.orderNumber}</span>
@@ -211,13 +220,42 @@ export const POSModal: React.FC<POSModalProps> = ({
                 {placedKOT.room}
               </div>
 
+              <div className="flex justify-between text-[10px] font-bold text-neutral-500 border-b border-dashed border-neutral-300 pb-1 mb-1.5">
+                <span>QTY × ITEM</span>
+                <span>PRICE</span>
+              </div>
+
               <div className="space-y-1.5 border-b border-dashed border-neutral-400 pb-2 mb-2">
                 {placedKOT.items.map((it, i) => (
-                  <div key={i} className="flex justify-between">
-                    <b>{it.quantity} ×</b>
-                    <span className="text-right">{it.name}</span>
+                  <div key={i} className="flex justify-between items-start gap-2">
+                    <div className="min-w-0">
+                      <div>
+                        <b>{it.quantity} ×</b> {it.name}
+                      </div>
+                      <div className="text-[10px] text-neutral-500">
+                        @ {formatPaiseToINR(it.unitPricePaise)}
+                      </div>
+                    </div>
+                    <span className="font-semibold whitespace-nowrap">
+                      {formatPaiseToINR(it.lineTotalPaise)}
+                    </span>
                   </div>
                 ))}
+              </div>
+
+              <div className="space-y-0.5 border-b border-dashed border-neutral-400 pb-2 mb-2 text-[11px]">
+                <div className="flex justify-between text-neutral-600">
+                  <span>Subtotal</span>
+                  <span>{formatPaiseToINR(placedKOT.subtotalPaise)}</span>
+                </div>
+                <div className="flex justify-between text-neutral-600">
+                  <span>GST (5%)</span>
+                  <span>{formatPaiseToINR(placedKOT.gstPaise)}</span>
+                </div>
+                <div className="flex justify-between font-bold text-xs text-neutral-900 pt-0.5">
+                  <span>TOTAL</span>
+                  <span>{formatPaiseToINR(placedKOT.totalPaise)}</span>
+                </div>
               </div>
 
               <div className="text-center text-[10px] text-neutral-500">
