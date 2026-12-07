@@ -2150,18 +2150,18 @@
     {
       "id": "res_636406ec-194f-4073-9b06-160801310aae",
       "guest_id": "gst_101",
-      "status": "confirmed",
+      "status": "checked_in",
       "booked_by": "usr_reception",
       "created_at": "2026-11-30T15:35:50.529Z",
-      "updated_at": "2026-11-30T15:35:50.529Z"
+      "updated_at": "2026-12-07T09:01:35.037Z"
     },
     {
       "id": "res_30a49d92-e511-4f2f-9b67-2033e254ea2f",
       "guest_id": "gst_102",
-      "status": "confirmed",
+      "status": "checked_in",
       "booked_by": "usr_reception",
       "created_at": "2026-11-30T15:35:50.531Z",
-      "updated_at": "2026-11-30T15:35:50.531Z"
+      "updated_at": "2026-12-07T09:01:35.037Z"
     }
   ],
   "reservationRooms": [
@@ -2173,7 +2173,7 @@
       "check_out_date": "2026-12-01",
       "rate_per_night_paise": 250000,
       "gst_rate_percent": 5,
-      "status": "confirmed",
+      "status": "checked_in",
       "created_at": "2026-11-30T15:35:50.529Z"
     },
     {
@@ -2184,7 +2184,7 @@
       "check_out_date": "2026-12-01",
       "rate_per_night_paise": 250000,
       "gst_rate_percent": 5,
-      "status": "confirmed",
+      "status": "checked_in",
       "created_at": "2026-11-30T15:35:50.531Z"
     }
   ],
@@ -2222,7 +2222,8 @@
       "other_charge_paise": 0,
       "other_charge_mode": "fixed",
       "status": "active",
-      "created_at": "2026-11-30T15:35:49.774Z"
+      "created_at": "2026-11-30T15:35:49.774Z",
+      "reservation_id": "res_636406ec-194f-4073-9b06-160801310aae"
     },
     {
       "id": "sty_seed_102",
@@ -2241,7 +2242,8 @@
       "other_charge_paise": 0,
       "other_charge_mode": "fixed",
       "status": "active",
-      "created_at": "2026-11-30T15:35:49.774Z"
+      "created_at": "2026-11-30T15:35:49.774Z",
+      "reservation_id": "res_30a49d92-e511-4f2f-9b67-2033e254ea2f"
     }
   ],
   "stayOccupants": [

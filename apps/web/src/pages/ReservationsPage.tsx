@@ -41,6 +41,7 @@ interface ReservationItem {
     checkInDate: string;
     checkOutDate: string;
     ratePerNightPaise: number;
+    gstRatePercent?: number;
     status: string;
   }[];
 }
@@ -577,6 +578,8 @@ export const ReservationsPage: React.FC = () => {
           roomTypeId: firstRoom?.roomTypeId || "rt_deluxe",
           assignedRoomId: firstRoom?.roomId,
           assignedRoomNumber: firstRoom?.roomNumber,
+          ratePerNightPaise: firstRoom?.ratePerNightPaise,
+          gstRatePercent: firstRoom?.gstRatePercent,
           advancePaise: (resItem as any).advancePaidPaise || 0
         }
       }
@@ -721,7 +724,12 @@ export const ReservationsPage: React.FC = () => {
                       <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded bg-indigo-100 text-indigo-900">
                         {gb.groupCode}
                       </span>
-                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                      <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                        gb.status === "checked_out" ? "bg-slate-200 text-slate-800" :
+                        gb.status === "checked_in" || gb.status === "partly_checked_in" ? "bg-emerald-100 text-emerald-800" :
+                        gb.status === "cancelled" ? "bg-rose-100 text-rose-800" :
+                        "bg-blue-100 text-blue-800"
+                      }`}>
                         {String(gb.status).replace(/_/g, " ")}
                       </span>
                     </div>
@@ -792,7 +800,9 @@ export const ReservationsPage: React.FC = () => {
           >
             <option value="all">All Statuses</option>
             <option value="confirmed">Confirmed</option>
+            <option value="pending">Pending</option>
             <option value="checked_in">Checked In</option>
+            <option value="checked_out">Checked Out</option>
             <option value="cancelled">Cancelled</option>
           </select>
 
@@ -863,7 +873,9 @@ export const ReservationsPage: React.FC = () => {
               .map(res => {
               const firstRoom = res.rooms?.[0];
               const isConfirmed = res.status === "confirmed";
+              const isPending = res.status === "pending" || res.status === "held" || res.status === "pending_confirmation";
               const isCheckedIn = res.status === "checked_in";
+              const isCheckedOut = res.status === "checked_out";
 
               return (
                 <Card key={res.id} className="p-4 transition-all hover:border-blue-300 shadow-xs">
@@ -873,10 +885,12 @@ export const ReservationsPage: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wider ${
                           isConfirmed ? "bg-blue-100 text-blue-800" :
+                          isPending ? "bg-amber-100 text-amber-800" :
                           isCheckedIn ? "bg-emerald-100 text-emerald-800" :
+                          isCheckedOut ? "bg-slate-200 text-slate-800" :
                           "bg-rose-100 text-rose-800"
                         }`}>
-                          {res.status}
+                          {String(res.status).replace(/_/g, " ")}
                         </span>
                         {res.bookingReference && (
                           <span className="font-mono text-xs font-bold text-gray-700 bg-gray-100 px-2 py-0.5 rounded">
@@ -1564,6 +1578,35 @@ export const ReservationsPage: React.FC = () => {
               )}
             </div>
             <div className="flex justify-end gap-2">
+              {selectedCalCell.st?.status === "reserved" && selectedCalCell.st?.reservationId && !selectedCalCell.st?.groupCode && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    const st = selectedCalCell.st;
+                    const calRoom = calendarRooms.find(rm => rm.roomNumber === selectedCalCell.roomNumber);
+                    setSelectedCalCell(null);
+                    navigate("/checkin", {
+                      state: {
+                        reservation: {
+                          id: st.reservationId,
+                          guestName: st.guestName,
+                          mobile: st.guestMobile,
+                          checkInDate: st.checkInDate,
+                          checkOutDate: st.checkOutDate,
+                          roomTypeId: calRoom?.roomTypeId || "rt_deluxe",
+                          assignedRoomId: calRoom?.id,
+                          assignedRoomNumber: selectedCalCell.roomNumber,
+                          ratePerNightPaise: st.ratePerNightPaise,
+                          advancePaise: st.advancePaidPaise || 0
+                        }
+                      }
+                    });
+                  }}
+                >
+                  Check In
+                </Button>
+              )}
               {selectedCalCell.st?.groupCode && (
                 <Button size="sm" variant="primary" onClick={() => navigate(`/group-bookings/${selectedCalCell.st.groupCode}`)}>
                   Open Group ({selectedCalCell.st.groupCode})

@@ -1514,6 +1514,127 @@ export class MemoryDbClient {
     }
     this.migrateStaysToTimeWindows();
     this.migrateTaxSlabsTo7000();
+    this.reconcileReservationStatuses();
+  }
+
+  /**
+   * Reconciles stale reservation / reservation_room statuses against active or
+   * checked-out stays, group bookings, and online booking requests.
+   */
+  public reconcileReservationStatuses(): void {
+    const now = new Date().toISOString();
+    const resRooms = this.data.reservationRooms || [];
+    const reservations = this.data.reservations || [];
+    const stays = this.data.stays || [];
+    const stayOccupants = this.data.stayOccupants || [];
+    const groupBookings = this.data.groupBookings || [];
+    const groupRooms = (this.data as any).groupRooms || [];
+    const onlineBookings = this.data.onlineBookingRequests || [];
+
+    // 1. Sync from groupBookings
+    for (const gb of groupBookings as any[]) {
+      const linkedRes = gb.reservation_id
+        ? reservations.find(r => r.id === gb.reservation_id)
+        : gb.group_code
+        ? reservations.find(r => r.booking_reference === gb.group_code)
+        : undefined;
+      if (!linkedRes || linkedRes.status === "cancelled") continue;
+
+      const rrs = resRooms.filter(rr => rr.reservation_id === linkedRes.id);
+      const gbRoomLines = groupRooms.filter((gr: any) => gr.group_booking_id === gb.id);
+      for (const rr of rrs) {
+        if (rr.status === "cancelled") continue;
+        const grMatch = gbRoomLines.find((gr: any) => gr.reservation_room_id === rr.id || gr.room_id === rr.room_id);
+        if (gb.status === "checked_out" || grMatch?.status === "checked_out") {
+          rr.status = "checked_out";
+        } else if (gb.status === "cancelled" || grMatch?.status === "cancelled") {
+          rr.status = "cancelled";
+        } else if (gb.status === "checked_in" || grMatch?.status === "checked_in") {
+          rr.status = "checked_in";
+        }
+      }
+
+      const activeRRs = rrs.filter(rr => rr.status !== "cancelled");
+      if (gb.status === "checked_out" || (activeRRs.length > 0 && activeRRs.every(rr => rr.status === "checked_out"))) {
+        linkedRes.status = "checked_out";
+        linkedRes.updated_at = now;
+      } else if (gb.status === "cancelled") {
+        linkedRes.status = "cancelled";
+        linkedRes.updated_at = now;
+      } else if (gb.status === "checked_in" || (activeRRs.length > 0 && activeRRs.every(rr => rr.status === "checked_in"))) {
+        linkedRes.status = "checked_in";
+        linkedRes.updated_at = now;
+      }
+    }
+
+    // 2. Sync from onlineBookingRequests
+    for (const ob of onlineBookings as any[]) {
+      if (!ob.assigned_reservation_id) continue;
+      const resObj = reservations.find(r => r.id === ob.assigned_reservation_id);
+      if (!resObj || resObj.status === "cancelled") continue;
+      const targetStatus =
+        ob.status === "checked_out" ? "checked_out" :
+        ob.status === "checked_in" ? "checked_in" :
+        ob.status === "cancelled" ? "cancelled" :
+        null;
+      if (!targetStatus) continue;
+      for (const rr of resRooms) {
+        if (rr.reservation_id === resObj.id && rr.status !== "cancelled") {
+          rr.status = targetStatus as any;
+        }
+      }
+      resObj.status = targetStatus as any;
+      resObj.updated_at = now;
+    }
+
+    // 3. Sync from stays (explicitly linked or matching seeded/same-guest unlinked stays)
+    for (const stay of stays as any[]) {
+      let targetRes = stay.reservation_id
+        ? reservations.find(r => r.id === stay.reservation_id)
+        : undefined;
+
+      if (!targetRes) {
+        const gb = stay.group_booking_id
+          ? groupBookings.find(g => g.id === stay.group_booking_id)
+          : undefined;
+        const leadOcc = stayOccupants.find(o => o.stay_id === stay.id && (o.role === "Lead" || o.role === "lead"))
+          || stayOccupants.find(o => o.stay_id === stay.id);
+        const stayGuestId = gb?.lead_guest_id || leadOcc?.guest_id;
+
+        const matchingRR = resRooms.find(rr => {
+          if (rr.room_id !== stay.room_id) return false;
+          if (!["confirmed", "held", "checked_in"].includes(rr.status)) return false;
+          if (rr.check_in_date !== stay.check_in_date || rr.check_out_date !== stay.check_out_date) return false;
+          const parentRes = reservations.find(r => r.id === rr.reservation_id);
+          if (!parentRes || parentRes.status === "cancelled") return false;
+          return Boolean(stayGuestId && parentRes.guest_id === stayGuestId);
+        });
+        if (matchingRR) {
+          targetRes = reservations.find(r => r.id === matchingRR.reservation_id);
+          if (targetRes) {
+            stay.reservation_id = targetRes.id;
+          }
+        }
+      }
+
+      if (!targetRes || targetRes.status === "cancelled") continue;
+      const targetRoomStatus = stay.status === "checked_out" ? "checked_out" : "checked_in";
+      for (const rr of resRooms) {
+        if (rr.reservation_id === targetRes.id && rr.room_id === stay.room_id && rr.status !== "cancelled") {
+          rr.status = targetRoomStatus as any;
+        }
+      }
+      const nonCancelled = resRooms.filter(rr => rr.reservation_id === targetRes.id && rr.status !== "cancelled");
+      if (nonCancelled.length > 0 && nonCancelled.every(rr => rr.status === "checked_out")) {
+        targetRes.status = "checked_out";
+        targetRes.updated_at = now;
+      } else if (nonCancelled.length > 0 && nonCancelled.every(rr => rr.status === "checked_in" || rr.status === "checked_out")) {
+        if (targetRes.status === "confirmed" || targetRes.status === "held" || targetRes.status === "pending") {
+          targetRes.status = "checked_in";
+          targetRes.updated_at = now;
+        }
+      }
+    }
   }
 
   public migrateTaxSlabsTo7000(): void {
@@ -2608,6 +2729,7 @@ export class MemoryDbClient {
     options?: {
       stayType?: "overnight" | "hourly";
       saveMode?: "save_later" | "bill_now";
+      reservationId?: string;
       minorOverrideReason?: string;
       minorGuardianContact?: string;
     }
@@ -2623,6 +2745,13 @@ export class MemoryDbClient {
     const minorOverride = options?.minorOverrideReason?.trim();
     const guardianContact = options?.minorGuardianContact?.trim();
 
+    const explicitRes = options?.reservationId
+      ? (this.data.reservations || []).find(
+          r => r.id === options.reservationId || r.booking_reference === options.reservationId
+        )
+      : undefined;
+    const matchedResIdByRoom = new Map<string, string>();
+
     for (const alloc of allocations) {
       const room = this.findRoomById(alloc.roomId);
       if (!room) throw new Error(`Room ID ${alloc.roomId} does not exist.`);
@@ -2630,11 +2759,34 @@ export class MemoryDbClient {
         throw new Error(`Room ${room.room_number} is not available for check-in (current status: ${room.status}). Only clean, available rooms can be checked in.`);
       }
       const isHourly = (alloc.stayType || options?.stayType) === "hourly";
+      const leadAllocGuest = (alloc.guests || []).find(g => g.role === "Lead") || alloc.guests?.[0];
+      let allocResId: string | null = explicitRes ? explicitRes.id : null;
+      if (!allocResId && !isHourly && leadAllocGuest?.mobile) {
+        const autoGuest = this.findGuestByMobileAndName(leadAllocGuest.mobile, leadAllocGuest.name);
+        const overlappingOwnRR = (this.data.reservationRooms || []).find(rr => {
+          if (rr.room_id !== room.id || !["confirmed", "held"].includes(rr.status)) return false;
+          if (!(alloc.checkInDate < rr.check_out_date && alloc.checkOutDate > rr.check_in_date)) return false;
+          const parentRes = (this.data.reservations || []).find(r => r.id === rr.reservation_id);
+          if (!parentRes || !["confirmed", "held"].includes(parentRes.status)) return false;
+          if (autoGuest && parentRes.guest_id === autoGuest.id) return true;
+          const resGuest = this.findGuestById(parentRes.guest_id);
+          return Boolean(resGuest && resGuest.mobile === leadAllocGuest.mobile);
+        });
+        if (overlappingOwnRR) {
+          allocResId = overlappingOwnRR.reservation_id;
+        }
+      }
+      if (allocResId) {
+        matchedResIdByRoom.set(alloc.roomId, allocResId);
+      }
       if (isHourly) {
         const startIso = alloc.expectedCheckInAt || new Date(`${alloc.checkInDate}T${alloc.checkInTime || "12:00"}:00+05:30`).toISOString();
         const hours = alloc.hoursBooked || 3;
         const endIso = alloc.expectedCheckOutAt || new Date(new Date(startIso).getTime() + hours * 3600 * 1000).toISOString();
-        const avail = this.checkRoomTimeWindowAvailability(room.id, startIso, endIso, null, { isHourly: true });
+        const avail = this.checkRoomTimeWindowAvailability(room.id, startIso, endIso, null, {
+          isHourly: true,
+          excludeReservationId: allocResId
+        });
         if (!avail.available) {
           const onlyFutureBookingConflict = avail.conflicts.every(c => c.type === "reservation");
           if (onlyFutureBookingConflict && alloc.overrideConflictReason?.trim()) {
@@ -2662,7 +2814,7 @@ export class MemoryDbClient {
             throw new Error(`Room ${room.room_number} is not available for this time window (${avail.reason || "overlapping window"}).`);
           }
         }
-      } else if (!this.isRoomAvailableForStay(room.id, alloc.checkInDate, alloc.checkOutDate)) {
+      } else if (!this.isRoomAvailableForStay(room.id, alloc.checkInDate, alloc.checkOutDate, allocResId)) {
         throw new Error(`Room ${room.room_number} is already occupied or reserved for overlapping dates (${alloc.checkInDate} to ${alloc.checkOutDate}).`);
       }
       if (!alloc.guests || alloc.guests.length === 0) throw new Error(`Room ${room.room_number} requires at least one guest.`);
@@ -2843,9 +2995,11 @@ export class MemoryDbClient {
         ? (alloc.expectedCheckOutAt || new Date(new Date(expectedCheckInIso).getTime() + (hoursBooked || 3) * 3600 * 1000).toISOString())
         : new Date(`${alloc.checkOutDate}T${checkoutTime}:00+05:30`).toISOString();
 
+      const linkedReservationId = matchedResIdByRoom.get(alloc.roomId) || null;
       this.data.stays.push({
         id: stayId,
         group_booking_id: groupBookingId,
+        reservation_id: linkedReservationId,
         room_id: alloc.roomId,
         room_number: alloc.roomNumber,
         stay_type: isHourly ? "hourly" : "overnight",
@@ -2963,17 +3117,58 @@ export class MemoryDbClient {
         });
       }
 
-      this.data.reservationRooms.push({
-        id: "rr_" + crypto.randomUUID(),
-        reservation_id: groupBookingId,
-        room_id: alloc.roomId,
-        check_in_date: alloc.checkInDate,
-        check_out_date: alloc.checkOutDate,
-        rate_per_night_paise: alloc.rentPerNightPaise,
-        gst_rate_percent: alloc.gstPercent,
-        status: "checked_in",
-        created_at: now
-      });
+      const linkedResIdForRoom = matchedResIdByRoom.get(alloc.roomId);
+      if (linkedResIdForRoom) {
+        const resRoomsForBooking = (this.data.reservationRooms || []).filter(
+          rr => rr.reservation_id === linkedResIdForRoom
+        );
+        let matchedRR = resRoomsForBooking.find(
+          rr => rr.room_id === alloc.roomId && rr.status !== "cancelled"
+        );
+        if (!matchedRR && resRoomsForBooking.length === 1 && resRoomsForBooking[0].status !== "cancelled") {
+          matchedRR = resRoomsForBooking[0];
+          matchedRR.room_id = alloc.roomId;
+        }
+        if (matchedRR) {
+          matchedRR.status = "checked_in";
+          matchedRR.check_in_date = alloc.checkInDate;
+          matchedRR.check_out_date = alloc.checkOutDate;
+        } else {
+          this.data.reservationRooms.push({
+            id: "rr_" + crypto.randomUUID(),
+            reservation_id: linkedResIdForRoom,
+            room_id: alloc.roomId,
+            check_in_date: alloc.checkInDate,
+            check_out_date: alloc.checkOutDate,
+            rate_per_night_paise: alloc.rentPerNightPaise,
+            gst_rate_percent: alloc.gstPercent,
+            status: "checked_in",
+            created_at: now
+          });
+        }
+        const parentRes = (this.data.reservations || []).find(r => r.id === linkedResIdForRoom);
+        if (parentRes) {
+          const allActiveRRs = (this.data.reservationRooms || []).filter(
+            rr => rr.reservation_id === linkedResIdForRoom && rr.status !== "cancelled"
+          );
+          if (allActiveRRs.length === 0 || allActiveRRs.every(rr => rr.status === "checked_in" || rr.status === "checked_out")) {
+            parentRes.status = "checked_in";
+          }
+          parentRes.updated_at = now;
+        }
+      } else {
+        this.data.reservationRooms.push({
+          id: "rr_" + crypto.randomUUID(),
+          reservation_id: groupBookingId,
+          room_id: alloc.roomId,
+          check_in_date: alloc.checkInDate,
+          check_out_date: alloc.checkOutDate,
+          rate_per_night_paise: alloc.rentPerNightPaise,
+          gst_rate_percent: alloc.gstPercent,
+          status: "checked_in",
+          created_at: now
+        });
+      }
     }
 
     this.save();
@@ -4377,6 +4572,53 @@ export class MemoryDbClient {
     // Update Stay status to checked_out
     stay.status = "checked_out";
     stay.actual_check_out_at = today.toISOString();
+
+    // Sync linked reservation & reservationRooms to checked_out
+    const linkedReservationIds = new Set<string>();
+    if ((stay as any).reservation_id) {
+      linkedReservationIds.add((stay as any).reservation_id);
+    }
+    const matchedRRs = (this.data.reservationRooms || []).filter(rr => {
+      if (rr.reservation_id && linkedReservationIds.has(rr.reservation_id) && rr.room_id === stay.room_id) {
+        return true;
+      }
+      if (
+        !(stay as any).reservation_id &&
+        rr.room_id === stay.room_id &&
+        (rr.status === "checked_in" || rr.status === "confirmed") &&
+        rr.check_in_date === stay.check_in_date
+      ) {
+        return true;
+      }
+      return false;
+    });
+    for (const rr of matchedRRs) {
+      if (rr.status !== "cancelled") {
+        rr.status = "checked_out";
+        linkedReservationIds.add(rr.reservation_id);
+      }
+    }
+    for (const resId of linkedReservationIds) {
+      const resObj = (this.data.reservations || []).find(r => r.id === resId);
+      if (!resObj || resObj.status === "cancelled") continue;
+      const nonCancelled = (this.data.reservationRooms || []).filter(
+        rr => rr.reservation_id === resId && rr.status !== "cancelled"
+      );
+      if (nonCancelled.length === 0 || nonCancelled.every(rr => rr.status === "checked_out")) {
+        resObj.status = "checked_out";
+        resObj.updated_at = today.toISOString();
+      }
+    }
+    for (const ob of (this.data.onlineBookingRequests || []) as any[]) {
+      if (
+        ((ob.assigned_reservation_id && linkedReservationIds.has(ob.assigned_reservation_id)) ||
+          (room && ob.assigned_room_id === room.id && ob.check_in_date === stay.check_in_date)) &&
+        ob.status === "checked_in"
+      ) {
+        ob.status = "checked_out";
+        ob.updated_at = today.toISOString();
+      }
+    }
     if (reminderCancelHook) {
       try {
         reminderCancelHook(stay.id, "guest_checked_out");
@@ -6063,7 +6305,8 @@ export class MemoryDbClient {
       payload.allocations,
       payload.advancePaidPaise || booking.advance_paid_paise || 0,
       payload.paymentMode || "Cash",
-      staffUserId
+      staffUserId,
+      { reservationId: booking.assigned_reservation_id || undefined }
     );
 
     const now = new Date().toISOString();

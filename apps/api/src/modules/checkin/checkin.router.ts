@@ -365,8 +365,17 @@ checkinRouter.post("/complete", requireAuth, requirePermission(PermissionCode.CH
       ob.status = "checked_in";
       ob.updated_at = now;
       if (ob.assigned_reservation_id) {
-        const rr = (db.data.reservationRooms || []).find(r => r.reservation_id === ob.assigned_reservation_id);
-        if (rr) rr.status = "checked_in";
+        const resRoomsForOb = (db.data.reservationRooms || []).filter(
+          r => r.reservation_id === ob.assigned_reservation_id && r.status !== "cancelled"
+        );
+        for (const rr of resRoomsForOb) {
+          rr.status = "checked_in";
+        }
+        const parentRes = (db.data.reservations || []).find(r => r.id === ob.assigned_reservation_id);
+        if (parentRes && parentRes.status !== "cancelled") {
+          parentRes.status = "checked_in";
+          parentRes.updated_at = now;
+        }
       }
       const link = (db.data.preArrivalLinks || []).find(l => l.booking_request_id === ob.id);
       if (link) link.used_at = now;

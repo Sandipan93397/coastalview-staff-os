@@ -179,7 +179,17 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
   const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
 
   // 1. IDEMPOTENT ROOM ADDITION: Prevents duplicate rooms, only highlights if already present
-  const addRoomToAllocation = (room: RoomDTO, leadGuestData?: { name?: string; mobile?: string; inDate?: string; outDate?: string }) => {
+  const addRoomToAllocation = (
+    room: RoomDTO,
+    leadGuestData?: {
+      name?: string;
+      mobile?: string;
+      inDate?: string;
+      outDate?: string;
+      ratePerNightPaise?: number;
+      gstPercent?: number;
+    }
+  ) => {
     setAllocations(prev => {
       const alreadyPresent = prev.some(a => a.roomId === room.id);
       if (alreadyPresent) {
@@ -194,15 +204,22 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
 
       const initialLeadName = leadGuestData?.name || leadName || "";
       const initialLeadMobile = leadGuestData?.mobile || leadMobile || "";
+      const effectiveRatePaise =
+        leadGuestData?.ratePerNightPaise !== undefined && leadGuestData.ratePerNightPaise > 0
+          ? leadGuestData.ratePerNightPaise
+          : room.baseRatePaise;
 
       const newAlloc: CheckinRoomAllocation = {
         roomId: room.id,
         roomNumber: room.roomNumber,
-        rentPerNightPaise: room.baseRatePaise,
+        rentPerNightPaise: effectiveRatePaise,
         discount: 0,
         discountType: "%",
         gstInclusive: true,
-        gstPercent: resolveAccommodationGstRateFromTariff(room.baseRatePaise),
+        gstPercent:
+          leadGuestData?.gstPercent !== undefined
+            ? leadGuestData.gstPercent
+            : resolveAccommodationGstRateFromTariff(effectiveRatePaise),
         gstRateMode: "auto",
         checkInDate: leadGuestData?.inDate || today,
         checkOutDate: leadGuestData?.outDate || tomorrow,
@@ -307,7 +324,15 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
 
   const checkRoomAvailability = async (roomId: string, roomNumber: string, inDate: string, outDate: string) => {
     try {
-      const res = await fetch(`/api/v1/checkin/check-availability?roomId=${roomId}&checkInDate=${inDate}&checkOutDate=${outDate}`);
+      const qs = new URLSearchParams({
+        roomId,
+        checkInDate: inDate,
+        checkOutDate: outDate
+      });
+      if (assignedReservationId) {
+        qs.set("excludeReservationId", assignedReservationId);
+      }
+      const res = await fetch(`/api/v1/checkin/check-availability?${qs.toString()}`);
       if (res.ok) {
         const data = await res.json();
         if (!data.available) {
@@ -381,7 +406,9 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                   name: guestName,
                   mobile: mobile,
                   inDate: inDate,
-                  outDate: outDate
+                  outDate: outDate,
+                  ratePerNightPaise: r.ratePerNightPaise ?? ob?.quotedBaseRatePaise,
+                  gstPercent: r.gstRatePercent ?? ob?.quotedGstPercent
                 });
 
                 if (ob?.guests && ob.guests.length > 0) {

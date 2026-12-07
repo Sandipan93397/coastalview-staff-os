@@ -1658,6 +1658,7 @@ export function checkInGroup(
     db.data.stays.push({
       id: stayId,
       group_booking_id: groupId,
+      reservation_id: gb.reservation_id || null,
       guest_id: primaryGuestId,
       room_id: room.id,
       room_number: room.room_number,
@@ -1735,6 +1736,16 @@ export function checkInGroup(
   const prevStatus = gb.status;
   gb.status = allCheckedIn ? "checked_in" : "partly_checked_in";
   gb.updated_at = now;
+
+  if (gb.reservation_id) {
+    const linkedRes = db.data.reservations.find(r => r.id === gb.reservation_id);
+    if (linkedRes && linkedRes.status !== "cancelled") {
+      if (allCheckedIn) {
+        linkedRes.status = "checked_in";
+      }
+      linkedRes.updated_at = now;
+    }
+  }
 
   appendStatusHistory(
     groupId,
@@ -2107,6 +2118,19 @@ export function checkOutGroup(
   gb.status = "checked_out";
   gb.is_credit_sale = isUnpaidCredit;
   gb.updated_at = now.toISOString();
+
+  if (gb.reservation_id) {
+    const linkedRes = db.data.reservations.find(r => r.id === gb.reservation_id);
+    if (linkedRes && linkedRes.status !== "cancelled") {
+      const nonCancelledRRs = (db.data.reservationRooms || []).filter(
+        rr => rr.reservation_id === gb.reservation_id && rr.status !== "cancelled"
+      );
+      if (nonCancelledRRs.length === 0 || nonCancelledRRs.every(rr => rr.status === "checked_out")) {
+        linkedRes.status = "checked_out";
+      }
+      linkedRes.updated_at = nowIso;
+    }
+  }
 
   db.data.groupDocuments!.push({
     id: "gdoc_" + crypto.randomUUID(),

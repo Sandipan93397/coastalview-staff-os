@@ -367,8 +367,21 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
   const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
 
   try {
-    customDb.createReservation("gst_101", "rm_101", yesterday, tomorrow, 250000, "usr_reception");
-    customDb.createReservation("gst_102", "rm_102", yesterday, tomorrow, 250000, "usr_reception");
+    let seedRes101Id: string | null = null;
+    if (!customDb.data.stays.some(s => s.id === "sty_seed_101")) {
+      const r101 = customDb.createReservation("gst_101", "rm_101", yesterday, tomorrow, 250000, "usr_reception");
+      r101.reservation.status = "checked_in";
+      r101.reservationRoom.status = "checked_in";
+      seedRes101Id = r101.reservation.id;
+    }
+
+    let seedRes102Id: string | null = null;
+    if (!customDb.data.stays.some(s => s.id === "sty_seed_102")) {
+      const r102 = customDb.createReservation("gst_102", "rm_102", yesterday, tomorrow, 250000, "usr_reception");
+      r102.reservation.status = "checked_in";
+      r102.reservationRoom.status = "checked_in";
+      seedRes102Id = r102.reservation.id;
+    }
 
     if (!customDb.data.groupBookings.some(g => g.id === "grp_seed_101")) {
       customDb.data.groupBookings.push({
@@ -390,17 +403,18 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
       });
     }
 
-    if (!customDb.findActiveStayByRoomNumber("101")) {
+    if (!customDb.data.stays.some(s => s.id === "sty_seed_101")) {
       customDb.data.stays.push({
         id: "sty_seed_101",
         group_booking_id: "grp_seed_101",
+        reservation_id: seedRes101Id,
         room_id: "rm_101",
         room_number: "101",
         rent_per_night_paise: 250000,
         discount_value: 0,
         discount_type: "%" as any,
         gst_inclusive: true,
-        gst_percent: 12,
+        gst_percent: 5,
         check_in_date: yesterday,
         check_out_date: tomorrow,
         bed_charge_paise: 0,
@@ -419,17 +433,18 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
       );
     }
 
-    if (!customDb.findActiveStayByRoomNumber("102")) {
+    if (!customDb.data.stays.some(s => s.id === "sty_seed_102")) {
       customDb.data.stays.push({
         id: "sty_seed_102",
         group_booking_id: "grp_seed_102",
+        reservation_id: seedRes102Id,
         room_id: "rm_102",
         room_number: "102",
         rent_per_night_paise: 250000,
         discount_value: 0,
         discount_type: "%" as any,
         gst_inclusive: true,
-        gst_percent: 12,
+        gst_percent: 5,
         check_in_date: yesterday,
         check_out_date: tomorrow,
         bed_charge_paise: 0,
@@ -446,6 +461,7 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
         { id: "occ_seed_102_lead", stay_id: "sty_seed_102", guest_id: "gst_102", role: "Lead" }
       );
     }
+    customDb.reconcileReservationStatuses();
   } catch {
     // Stays exist
   }
