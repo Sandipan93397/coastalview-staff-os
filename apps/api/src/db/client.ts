@@ -5014,16 +5014,16 @@ export class MemoryDbClient {
       gstin: inv.customer_gstin || getVal("gstin", "19BDJPD6308M1Z9"),
       checkInDate: inv.check_in_date,
       checkOutDate: inv.check_out_date,
-      nights: inv.nights,
+      nights: Number(inv.nights || 0),
       items: inv.items || [],
-      subtotalPaise: inv.subtotal_paise || 0,
-      cgstPaise: inv.cgst_paise || 0,
-      sgstPaise: inv.sgst_paise || 0,
-      igstPaise: inv.igst_paise || 0,
-      advancePaise: ((inv as any).advance_paise ?? 0),
-      guestChargesPaise: ((inv as any).guest_charges_paise ?? 0),
-      cancellationChargesPaise: ((inv as any).cancellation_charges_paise ?? 0),
-      totalReceiptPaise: ((inv as any).total_receipt_paise ?? inv.total_paise),
+      subtotalPaise: Number(inv.subtotal_paise || 0),
+      cgstPaise: Number(inv.cgst_paise || 0),
+      sgstPaise: Number(inv.sgst_paise || 0),
+      igstPaise: Number(inv.igst_paise || 0),
+      advancePaise: Number((inv as any).advance_paise ?? 0),
+      guestChargesPaise: Number((inv as any).guest_charges_paise ?? 0),
+      cancellationChargesPaise: Number((inv as any).cancellation_charges_paise ?? 0),
+      totalReceiptPaise: Number((inv as any).total_receipt_paise ?? inv.total_paise ?? 0),
       totalInWords: ((inv as any).total_in_words ?? (inv as any).amount_in_words),
       paymentMode: inv.payment_mode || "Cash",
       hotelName: getVal("hotel_name", "Hotel Coastal View Manage by Ani's"),
@@ -5172,38 +5172,61 @@ export class MemoryDbClient {
     const summaryItems: GstInvoiceSummaryItem[] = invoices.map(inv => {
       let roomTaxable = 0;
       let foodTaxable = 0;
+      let foodTaxRecorded = 0;
+      let hasExplicitFoodTax = false;
+      const itemsList = typeof inv.items === "string"
+        ? (() => { try { return JSON.parse(inv.items); } catch { return []; } })()
+        : (inv.items || []);
 
-      if (inv.items && inv.items.length > 0) {
-        for (const it of inv.items) {
-          const desc = (it.description || "").toLowerCase();
-          const amt = it.amountPaise || (it as any).amount_paise || (it.ratePaise ? it.ratePaise * it.quantity : 0);
-          if (desc.includes("room") || desc.includes("deluxe") || desc.includes("suite") || desc.includes("accommodation") || desc.includes("driver")) {
+      if (itemsList.length > 0) {
+        for (const it of itemsList) {
+          const desc = String(it.description || "").toLowerCase();
+          const amt = Number(it.amountPaise ?? (it as any).amount_paise ?? (it.ratePaise ? Number(it.ratePaise) * Number(it.quantity || 1) : 0)) || 0;
+          const isFood =
+            it.sacCode === "996331" ||
+            desc.includes("restaurant") ||
+            desc.includes("dining") ||
+            desc.includes("meal plan") ||
+            desc.includes("food");
+          if (!isFood && (it.sacCode === "996311" || desc.includes("room") || desc.includes("deluxe") || desc.includes("suite") || desc.includes("accommodation") || desc.includes("driver") || desc.includes("extra bed") || desc.includes("check-in") || desc.includes("check-out"))) {
             roomTaxable += amt;
           } else {
             foodTaxable += amt;
+            if (typeof it.cgstPaise === "number" || typeof it.sgstPaise === "number") {
+              hasExplicitFoodTax = true;
+              foodTaxRecorded += Number(it.cgstPaise || 0) + Number(it.sgstPaise || 0) + Number(it.igstPaise || 0);
+            }
           }
         }
       }
       if (roomTaxable === 0 && foodTaxable === 0) {
-        roomTaxable = inv.subtotal_paise || 0;
+        roomTaxable = Number(inv.subtotal_paise || 0);
       }
 
-      const foodGst = Math.round((foodTaxable * 5) / 100);
-      const recordedTaxTotal = (inv.cgst_paise || 0) + (inv.sgst_paise || 0) + (inv.igst_paise || 0);
-      const nonFoodItems = (inv.items || []).filter(
-        (it: any) => !String(it.description || "").includes("Restaurant") && !String(it.description || "").includes("Dining")
+      const foodGst = hasExplicitFoodTax ? foodTaxRecorded : Math.round((foodTaxable * 5) / 100);
+      const recordedTaxTotal =
+        Number(inv.cgst_paise || 0) +
+        Number(inv.sgst_paise || 0) +
+        Number(inv.igst_paise || 0);
+      const nonFoodItems = itemsList.filter(
+        (it: any) => it.sacCode !== "996331" && !String(it.description || "").toLowerCase().includes("restaurant") && !String(it.description || "").toLowerCase().includes("dining") && !String(it.description || "").toLowerCase().includes("meal plan")
       );
-      const itemRateSample = nonFoodItems.find((it: any) => typeof it.taxRatePercent === "number")?.taxRatePercent;
+      const rawRate = nonFoodItems.find((it: any) => it.taxRatePercent !== undefined && it.taxRatePercent !== null)?.taxRatePercent;
+      const itemRateSample = rawRate !== undefined ? Number(rawRate) : undefined;
       const roomGst = recordedTaxTotal > 0
         ? Math.max(0, recordedTaxTotal - foodGst)
         : Math.round((roomTaxable * (itemRateSample ?? (roomTaxable > 700000 ? 18 : 5))) / 100);
-      const accommodationGstPercent = itemRateSample !== undefined
+      const accommodationGstPercent = itemRateSample !== undefined && !Number.isNaN(itemRateSample)
         ? itemRateSample
         : (roomTaxable > 0 ? Math.round((roomGst / roomTaxable) * 100) : 5);
       const totalTaxable = roomTaxable + foodTaxable;
-      const totalGst = roomGst + foodGst;
-      const cgst = Math.round(totalGst / 2);
-      const sgst = totalGst - cgst;
+      const totalGst = recordedTaxTotal > 0 ? recordedTaxTotal : (roomGst + foodGst);
+      const cgst = Number(inv.cgst_paise || 0) > 0 || Number(inv.sgst_paise || 0) > 0
+        ? Number(inv.cgst_paise || 0)
+        : Math.round(totalGst / 2);
+      const sgst = Number(inv.cgst_paise || 0) > 0 || Number(inv.sgst_paise || 0) > 0
+        ? Number(inv.sgst_paise || 0)
+        : (totalGst - cgst);
 
       return {
         invoiceId: inv.id || "",

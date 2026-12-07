@@ -717,7 +717,7 @@ export const ReportsPage: React.FC = () => {
                         <th className="p-2.5">Date</th>
                         <th className="p-2.5">Guest / Company</th>
                         <th className="p-2.5">Room</th>
-                        <th className="p-2.5 text-right">Room (12%)</th>
+                        <th className="p-2.5 text-right">Room Taxable</th>
                         <th className="p-2.5 text-right">Food (5%)</th>
                         <th className="p-2.5 text-right">CGST</th>
                         <th className="p-2.5 text-right">SGST</th>

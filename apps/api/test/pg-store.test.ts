@@ -208,4 +208,56 @@ describe("PostgreSQL Runtime Persistence Store", () => {
 
     await closePostgresRuntimeStore(testDb);
   });
+
+  it("coerces string-encoded BIGINT invoice fields from Postgres without string concatenation in GST reports", async () => {
+    const fakePool = createFakePgPool({
+      invoices: [
+        {
+          id: "inv_pg_str_1",
+          invoice_number: "CV/26-27/000001",
+          financial_year: "26-27",
+          sequence_number: "1",
+          stay_id: "sty_pg_1",
+          customer_name: "SHUBHRANGSU CHOUDHURY",
+          customer_mobile: "9830011111",
+          no_of_pax: "6 Persons",
+          total_rooms: "03 Rooms",
+          invoice_date: "06.12.2026",
+          check_in_date: "04.12.2026",
+          check_out_date: "06.12.2026",
+          nights: "2",
+          items: [
+            { description: "Accommodation Charges — Deluxe", amountPaise: 600000, taxRatePercent: 5, sacCode: "996311" },
+            { description: "Restaurant Dining (Order #1)", amountPaise: 18000, taxRatePercent: 5, sacCode: "996331" }
+          ],
+          subtotal_paise: "618000",
+          cgst_paise: "15450",
+          sgst_paise: "15450",
+          igst_paise: "0",
+          advance_paise: "0",
+          guest_charges_paise: "0",
+          cancellation_charges_paise: "0",
+          total_receipt_paise: "648900",
+          total_in_words: "Rupees Six Thousand Four Hundred Eighty Nine Only",
+          payment_mode: "upi",
+          created_at: "2026-12-06T10:00:00.000Z"
+        }
+      ]
+    });
+
+    setPostgresStorePoolForTest(fakePool);
+    const testDb = new MemoryDbClient(":memory:");
+    await initPostgresRuntimeStore(testDb);
+
+    const report = testDb.getGstComplianceReport("2026-12-01", "2026-12-07");
+    expect(report.invoicesCount).toBe(1);
+    expect(report.totals.accommodationTaxablePaise).toBe(600000);
+    expect(report.totals.foodTaxablePaise).toBe(18000);
+    expect(report.totals.cgstPaise).toBe(15450);
+    expect(report.totals.sgstPaise).toBe(15450);
+    expect(report.totals.totalGstPaise).toBe(30900);
+    expect(report.totals.grandTotalPaise).toBe(648900);
+
+    await closePostgresRuntimeStore(testDb);
+  });
 });

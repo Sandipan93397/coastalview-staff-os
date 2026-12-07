@@ -4,6 +4,9 @@ import type { MemoryDbClient, DatabaseState } from "./client.js";
 
 // Keep DATE (OID 1082) columns as plain YYYY-MM-DD strings without timezone shift
 pg.types.setTypeParser(1082, (val: string) => val);
+// Parse BIGINT (OID 20) and NUMERIC (OID 1700) columns as JS numbers to prevent string concatenation
+pg.types.setTypeParser(20, (val: string) => Number(val));
+pg.types.setTypeParser(1700, (val: string) => Number(val));
 
 let pool: pg.Pool | null = null;
 let testPoolOverride: pg.Pool | null = null;
@@ -267,12 +270,28 @@ async function hydrateFromPostgres(targetDb: MemoryDbClient, client: pg.PoolClie
   }
 
   if (invRes.rows.length > 0) {
-    const pgInvoices = invRes.rows.map((inv: any) => ({
-      ...inv,
-      total_paise: inv.total_paise ?? Number(inv.total_receipt_paise ?? 0),
-      amount_in_words: inv.amount_in_words ?? inv.total_in_words,
-      created_at: toIsoRequired(inv.created_at)
-    }));
+    const pgInvoices = invRes.rows.map((inv: any) => {
+      const parsedItems = typeof inv.items === "string"
+        ? (() => { try { return JSON.parse(inv.items); } catch { return []; } })()
+        : (inv.items || []);
+      return {
+        ...inv,
+        sequence_number: Number(inv.sequence_number ?? 0),
+        nights: Number(inv.nights ?? 0),
+        items: parsedItems,
+        subtotal_paise: Number(inv.subtotal_paise ?? 0),
+        cgst_paise: Number(inv.cgst_paise ?? 0),
+        sgst_paise: Number(inv.sgst_paise ?? 0),
+        igst_paise: Number(inv.igst_paise ?? 0),
+        advance_paise: Number(inv.advance_paise ?? 0),
+        guest_charges_paise: Number(inv.guest_charges_paise ?? 0),
+        cancellation_charges_paise: Number(inv.cancellation_charges_paise ?? 0),
+        total_receipt_paise: Number(inv.total_receipt_paise ?? inv.total_paise ?? 0),
+        total_paise: Number(inv.total_paise ?? inv.total_receipt_paise ?? 0),
+        amount_in_words: inv.amount_in_words ?? inv.total_in_words,
+        created_at: toIsoRequired(inv.created_at)
+      };
+    });
     for (const inv of pgInvoices) syncedInvoiceIds.add(inv.id);
     targetDb.data.invoices = mergeById(targetDb.data.invoices, pgInvoices);
   }
