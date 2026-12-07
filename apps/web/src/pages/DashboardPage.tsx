@@ -905,6 +905,12 @@ export const DashboardPage: React.FC = () => {
               colorHex="#e0607a"
               onClick={() => navigate("/expenses")}
             />
+            <ColourTile
+              title="Invoice Generator"
+              icon="🧾"
+              colorHex="#2563eb"
+              onClick={() => navigate("/invoice-generator")}
+            />
           </div>
         </div>
 

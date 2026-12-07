@@ -43,6 +43,7 @@ import { GroupBookingsPage } from "./pages/GroupBookingsPage";
 import { GroupBookingDetailPage } from "./pages/GroupBookingDetailPage";
 import { PublicRoomingListPage } from "./pages/PublicRoomingListPage";
 import { SystemStatusPage } from "./pages/SystemStatusPage";
+import { InvoiceGeneratorPage } from "./pages/InvoiceGeneratorPage";
 import { SettingsProvider } from "./context/SettingsContext";
 import { RoleName } from "@coastal-view/shared";
 import { OnboardingGate } from "./components/auth/OnboardingGate";
@@ -263,6 +264,16 @@ export const App: React.FC = () => {
               />
               <Route path="/group-rooming/:token" element={<PublicRoomingListPage />} />
               <Route path="/status" element={<SystemStatusPage />} />
+              <Route
+                path="/invoice-generator"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <InvoiceGeneratorPage />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
               <Route
                 path="/reports"
                 element={
