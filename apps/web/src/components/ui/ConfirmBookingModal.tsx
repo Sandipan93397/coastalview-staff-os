@@ -93,13 +93,13 @@ export const ConfirmBookingModal: React.FC<ConfirmBookingModalProps> = ({
   const selectedRoom = rooms.find(r => r.id === selectedRoomId);
   const isDifferentRoomType = selectedRoom && selectedRoom.roomTypeId !== booking.requestedRoomTypeId;
 
-  // Recalculate price with GST (12% if <= 7500/night, 18% if > 7500/night) when room type changes
+  // Recalculate price with GST (5% if <= 7000/night, 18% if > 7000/night) when room type changes
   const computeRecalculatedTotal = (room: PickerRoom | undefined): number => {
     if (!room || room.roomTypeId === booking.requestedRoomTypeId) {
       return booking.quotedTotalPaise;
     }
     const subtotal = room.baseRatePaise * Math.max(1, booking.nights);
-    const gstRate = room.baseRatePaise > 750000 ? 0.18 : 0.12;
+    const gstRate = room.baseRatePaise > 700000 ? 0.18 : 0.05;
     return Math.round(subtotal * (1 + gstRate));
   };
 

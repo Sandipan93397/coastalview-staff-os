@@ -1374,7 +1374,12 @@ export const ReservationsPage: React.FC = () => {
                   const rate = groupRoomConfigs[rid]?.ratePerNightPaise ?? rm?.baseRatePaise ?? 250000;
                   return sum + rate * nights;
                 }, 0);
-                const estGstPaise = Math.round(subtotalPaise * 0.05);
+                const estGstPaise = selectedGroupRoomIds.reduce((sum, rid) => {
+                  const rm = availableRoomsList.find(x => x.id === rid);
+                  const rate = groupRoomConfigs[rid]?.ratePerNightPaise ?? rm?.baseRatePaise ?? 250000;
+                  const roomGstRate = rate > 700000 ? 0.18 : 0.05;
+                  return sum + Math.round(rate * nights * roomGstRate);
+                }, 0);
                 const grandTotalPaise = subtotalPaise + estGstPaise;
                 const balancePaise = Math.max(0, grandTotalPaise - (createForm.advancePaidPaise || 0));
 
@@ -1432,7 +1437,7 @@ export const ReservationsPage: React.FC = () => {
                     </div>
                     <div className="pt-1.5 border-t text-[11px] space-y-0.5 bg-indigo-50/70 p-2 rounded">
                       <div className="flex justify-between"><span>Room Rent Sub-total:</span><span>{formatPaiseToINR(subtotalPaise)}</span></div>
-                      <div className="flex justify-between"><span>Est. GST (5% CGST + SGST):</span><span>{formatPaiseToINR(estGstPaise)}</span></div>
+                      <div className="flex justify-between"><span>Est. GST (&lt;=₹7,000: 5% | &gt;₹7,000: 18%):</span><span>{formatPaiseToINR(estGstPaise)}</span></div>
                       <div className="flex justify-between font-extrabold text-[#14307a] text-xs">
                         <span>Calculated Total:</span>
                         <span>{formatPaiseToINR(grandTotalPaise)}</span>

@@ -247,6 +247,8 @@ export interface CheckinRoomAllocation {
   discountType: "%" | "₹";
   gstInclusive: boolean;
   gstPercent: number;
+  gstRateMode?: "auto" | "5" | "12" | "18" | "0";
+  gstOverridePercent?: number | null;
   checkInDate: string;
   checkOutDate: string;
   checkInTime?: string;
@@ -749,6 +751,9 @@ export interface SettleBillPayload {
   customerEmail?: string;
   saveEmailToGuestProfile?: boolean;
   customerGstin?: string;
+  noOfPax?: string;
+  gstMode?: "auto" | "5" | "12" | "18" | "0";
+  gstOverridePercent?: number | null;
   paymentMode: "cash" | "upi" | "card" | "multi";
   paymentReference?: string;
   advanceDeductedPaise?: number;
@@ -756,6 +761,7 @@ export interface SettleBillPayload {
     description: string;
     ratePaise: number;
     quantity: number;
+    taxRatePercent?: number;
   }[];
 }
 
@@ -2019,6 +2025,7 @@ export interface TeamBoardResponseDTO {
 
 export * from "./group-bookings.js";
 export * from "./group-bookings-v2.js";
+export * from "./tax/gst-rules.js";
 
 
 

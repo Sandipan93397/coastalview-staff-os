@@ -14,6 +14,7 @@ import {
   GroupPurpose,
   GroupRoomLineDTO,
   GroupSource,
+  GstRateMode,
   validateGstin
 } from "@coastal-view/shared";
 import { calculateGroupPricing, getNightsBetween } from "./group-bookings.pricing.js";
@@ -362,6 +363,8 @@ export interface CreateGroupBookingPayload {
     idImagePath?: string;
   };
   billToType: GroupBillToType;
+  gstRateMode?: GstRateMode;
+  gstOverridePercent?: number | null;
   companyId?: string;
   companyPayload?: Partial<CompanyDTO>;
   poNumber?: string;
@@ -607,6 +610,8 @@ export function createGroupBooking(payload: CreateGroupBookingPayload, staffUser
     group_discount_reason: payload.groupDiscountReason || null,
     early_check_in_fee_paise: payload.earlyCheckInFeePaise || 0,
     late_check_out_fee_paise: payload.lateCheckOutFeePaise || 0,
+    gst_rate_mode: payload.gstRateMode || "auto",
+    gst_override_percent: payload.gstOverridePercent ?? null,
     extras_json: payload.extras || [],
     advance_paid_paise: Math.max(0, Math.round(payload.advancePaidPaise || 0)),
     total_advance_paise: Math.max(0, Math.round(payload.advancePaidPaise || 0)),
@@ -833,7 +838,9 @@ function computeSummaryForGroupRecord(group: any, roomLines: GroupRoomLineDTO[],
     companyPlaceOfSupplyCode: company?.place_of_supply_state_code,
     advancePaidPaise: group.advance_paid_paise || 0,
     earlyCheckInFeePaise: group.early_check_in_fee_paise || 0,
-    lateCheckOutFeePaise: group.late_check_out_fee_paise || 0
+    lateCheckOutFeePaise: group.late_check_out_fee_paise || 0,
+    gstRateMode: group.gst_rate_mode || "auto",
+    gstOverridePercent: group.gst_override_percent ?? null
   });
 }
 
@@ -1050,6 +1057,8 @@ export function updateGroupBooking(
       isDriverRoom?: boolean;
       roomNote?: string;
     }>;
+    gstRateMode?: GstRateMode;
+    gstOverridePercent?: number | null;
   },
   staffUserId?: string
 ) {
@@ -1063,6 +1072,8 @@ export function updateGroupBooking(
   if (payload.groupName !== undefined) gb.group_name = payload.groupName;
   if (payload.purpose !== undefined) gb.purpose = payload.purpose;
   if (payload.source !== undefined) gb.source = payload.source;
+  if (payload.gstRateMode !== undefined) gb.gst_rate_mode = payload.gstRateMode;
+  if (payload.gstOverridePercent !== undefined) gb.gst_override_percent = payload.gstOverridePercent;
   if (
     payload.status &&
     ["quotation", "tentative", "confirmed"].includes(payload.status) &&
@@ -1861,6 +1872,8 @@ export function checkOutGroup(
     creditDueDate?: string;
     userRole?: string;
     roomLineIds?: string[]; // optional subset for partial room departure
+    gstRateMode?: GstRateMode;
+    gstOverridePercent?: number | null;
   },
   staffUserId?: string
 ) {
@@ -1876,6 +1889,13 @@ export function checkOutGroup(
 
   if (options.isCreditSale && !["owner", "manager"].includes(String(options.userRole || "").toLowerCase())) {
     throw new Error("Credit sales (UNPAID company credit invoices) are restricted to Owner and Manager only.");
+  }
+
+  if (options.gstRateMode !== undefined) {
+    gb.gst_rate_mode = options.gstRateMode;
+  }
+  if (options.gstOverridePercent !== undefined) {
+    gb.gst_override_percent = options.gstOverridePercent;
   }
 
   const detail = getGroupBookingDetail(groupId);

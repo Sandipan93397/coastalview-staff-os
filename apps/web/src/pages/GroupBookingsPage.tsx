@@ -6,7 +6,9 @@ import {
   GroupPriceSummary,
   GroupPurpose,
   GroupSource,
+  GstRateMode,
   INDIAN_GST_STATES,
+  parseGstOverridePercent,
   validateGstin
 } from "@coastal-view/shared";
 import { Users, Plus, Search, Download, Sparkles, Check, ChevronRight, ChevronLeft, AlertTriangle } from "lucide-react";
@@ -103,6 +105,7 @@ export const GroupBookingsPage: React.FC = () => {
   const [discountReason, setDiscountReason] = useState("");
   const [earlyCheckInFeeRs, setEarlyCheckInFeeRs] = useState(0);
   const [lateCheckOutFeeRs, setLateCheckOutFeeRs] = useState(0);
+  const [gstRateMode, setGstRateMode] = useState<GstRateMode>("auto");
   const [showTaxExplain, setShowTaxExplain] = useState(false);
   const [livePricing, setLivePricing] = useState<GroupPriceSummary | null>(null);
 
@@ -203,7 +206,9 @@ export const GroupBookingsPage: React.FC = () => {
               : companies.find(c => c.id === companyId)?.place_of_supply_state_code || "19",
             advancePaidPaise: Math.round(advanceRs * 100),
             earlyCheckInFeePaise: Math.round(earlyCheckInFeeRs * 100),
-            lateCheckOutFeePaise: Math.round(lateCheckOutFeeRs * 100)
+            lateCheckOutFeePaise: Math.round(lateCheckOutFeeRs * 100),
+            gstRateMode,
+            gstOverridePercent: parseGstOverridePercent(gstRateMode)
           })
         });
         if (res.ok) {
@@ -227,7 +232,8 @@ export const GroupBookingsPage: React.FC = () => {
     compStateCode,
     advanceRs,
     earlyCheckInFeeRs,
-    lateCheckOutFeeRs
+    lateCheckOutFeeRs,
+    gstRateMode
   ]);
 
   const gstinCheck = useMemo(() => {
@@ -364,6 +370,8 @@ export const GroupBookingsPage: React.FC = () => {
         groupDiscountReason: discountReason || undefined,
         earlyCheckInFeePaise: Math.round(earlyCheckInFeeRs * 100),
         lateCheckOutFeePaise: Math.round(lateCheckOutFeeRs * 100),
+        gstRateMode,
+        gstOverridePercent: parseGstOverridePercent(gstRateMode),
         guests: guestLines.length > 0 ? guestLines : undefined,
         advancePaidPaise: Math.round(advanceRs * 100),
         paymentMode,
@@ -868,6 +876,26 @@ export const GroupBookingsPage: React.FC = () => {
                         <label className="font-bold block mb-1">Late Check-out Fee (₹)</label>
                         <input type="number" value={lateCheckOutFeeRs} onChange={e => setLateCheckOutFeeRs(Number(e.target.value))} className="w-full p-2 border rounded" />
                       </div>
+                    </div>
+
+                    <div className="p-2.5 bg-blue-50/60 border border-blue-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-[#14307a] block">Accommodation GST Rate Rule</span>
+                        <span className="text-[11px] text-slate-600">
+                          Auto applies 5% GST (&lt;= ₹7,000/night) and 18% GST (&gt; ₹7,000/night)
+                        </span>
+                      </div>
+                      <select
+                        value={gstRateMode}
+                        onChange={e => setGstRateMode(e.target.value as GstRateMode)}
+                        className="p-2 border rounded-lg bg-white font-semibold"
+                      >
+                        <option value="auto">Auto (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)</option>
+                        <option value="5">5% GST (2.5% + 2.5%)</option>
+                        <option value="18">18% GST (9% + 9%)</option>
+                        <option value="12">12% GST (6% + 6%)</option>
+                        <option value="0">0% Exempt</option>
+                      </select>
                     </div>
 
                     {livePricing && (

@@ -1,5 +1,9 @@
 import React, { useRef, useState } from "react";
-import { formatPaiseToINR } from "@coastal-view/shared";
+import {
+  formatPaiseToINR,
+  buildTaxBreakdownFromInvoice,
+  resolveAccommodationGstRateFromTariff
+} from "@coastal-view/shared";
 import { useSettings } from "../../context/SettingsContext";
 import { Printer, MessageCircle, X, Settings as SettingsIcon, CheckCircle, Download } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -23,6 +27,7 @@ interface BillPreviewModalProps {
     rentPerNightPaise: number;
     nights: number;
     totalPaise: number;
+    gstPercent?: number;
     occupants: string[];
   }[];
   grandTotalPaise: number;
@@ -59,9 +64,37 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
   const balanceDue = Math.max(0, grandTotalPaise - advancePaidPaise);
   const isGRC = documentType === "grc";
 
-  // Calculate GST breakdown
-  const taxPaise = Math.round((grandTotalPaise * 12) / 112); // Standard 12% GST
-  const netRoomRentPaise = grandTotalPaise - taxPaise;
+  // Calculate GST breakdown dynamically from allocation rates (<= ₹7,000: 5% | > ₹7,000: 18%)
+  const mappedBillItems = allocations.map(a => {
+    const rate = typeof a.gstPercent === "number"
+      ? a.gstPercent
+      : resolveAccommodationGstRateFromTariff(a.rentPerNightPaise);
+    const allocTax = rate > 0 ? Math.round((a.totalPaise * rate) / (100 + rate)) : 0;
+    const taxableAmt = Math.max(0, a.totalPaise - allocTax);
+    const half = rate / 2;
+    const cgst = Math.round((taxableAmt * half) / 100);
+    const sgst = allocTax - cgst;
+    return {
+      description: `Room ${a.roomNumber} (${a.roomType || "Standard"})`,
+      subtitle: `${a.nights} Night(s)`,
+      ratePaise: a.rentPerNightPaise,
+      quantity: Math.max(1, a.nights || 1),
+      amountPaise: taxableAmt,
+      taxRatePercent: rate,
+      cgstPaise: cgst,
+      sgstPaise: sgst
+    };
+  });
+  const computedTaxBreakdown = buildTaxBreakdownFromInvoice(mappedBillItems, {
+    subtotalPaise: grandTotalPaise,
+    cgstPaise: 0,
+    sgstPaise: 0
+  });
+  const taxPaise = computedTaxBreakdown.reduce((sum, tb) => sum + tb.totalTaxPaise, 0);
+  const netRoomRentPaise = Math.max(0, grandTotalPaise - taxPaise);
+  const gstLabelRates = computedTaxBreakdown.length > 0
+    ? computedTaxBreakdown.map(tb => `${tb.ratePercent}%`).join(" / ")
+    : "5%";
 
   const handleWhatsApp = () => {
     const text = encodeURIComponent(
@@ -110,26 +143,9 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
           roomsCount: allocations.length,
           roomsBreakdown: allocations.map(a => `Room ${a.roomNumber}`).join(", ")
         },
-        items: allocations.map(a => ({
-          description: `Room ${a.roomNumber} (${a.roomType || "Standard"})`,
-          subtitle: `${a.nights} Night(s)`,
-          ratePaise: a.rentPerNightPaise,
-          quantity: Math.max(1, a.nights || 1),
-          amountPaise: a.totalPaise,
-          taxRatePercent: 12
-        })),
+        items: mappedBillItems,
         subtotalPaise: netRoomRentPaise,
-        taxBreakdown: [
-          {
-            ratePercent: 12,
-            cgstPercent: 6,
-            sgstPercent: 6,
-            cgstPaise: Math.round(taxPaise / 2),
-            sgstPaise: taxPaise - Math.round(taxPaise / 2),
-            taxableAmountPaise: netRoomRentPaise,
-            totalTaxPaise: taxPaise
-          }
-        ],
+        taxBreakdown: computedTaxBreakdown,
         advancePaise: advancePaidPaise,
         totalReceiptPaise: grandTotalPaise,
         paymentMode,
@@ -378,7 +394,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
                   <span className="font-mono">{formatPaiseToINR(netRoomRentPaise)}</span>
                 </div>
                 <div className="flex justify-between text-neutral-600 text-[11px]">
-                  <span>GST Tax (12%):</span>
+                  <span>GST Tax ({gstLabelRates}):</span>
                   <span className="font-mono">{formatPaiseToINR(taxPaise)}</span>
                 </div>
                 <div className="flex justify-between text-neutral-600 text-[11px] border-t border-neutral-200 pt-0.5">

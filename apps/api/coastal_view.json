@@ -1615,11 +1615,11 @@
       "id": "tax_room_slab1",
       "category": "room_accommodation",
       "slab_min_paise": 0,
-      "slab_max_paise": 750000,
+      "slab_max_paise": 700000,
       "rate_percent": 5,
       "effective_from": "2024-01-01T00:00:00.000Z",
       "effective_to": null,
-      "notes": "5% GST for room tariffs <= ₹7,500 [CONFIRM WITH CA]"
+      "notes": "5% GST for room tariffs <= ₹7,000 [CONFIRM WITH CA]"
     },
     {
       "id": "tax_food_gst",
@@ -1630,6 +1630,16 @@
       "effective_from": "2024-01-01T00:00:00.000Z",
       "effective_to": null,
       "notes": "5% GST on Restaurant Services [CONFIRM WITH CA]"
+    },
+    {
+      "id": "tax_room_slab2",
+      "category": "room_accommodation",
+      "slab_min_paise": 700001,
+      "slab_max_paise": 0,
+      "rate_percent": 18,
+      "effective_from": "2024-01-01T00:00:00.000Z",
+      "effective_to": null,
+      "notes": "18% GST for room tariffs > ₹7,000 [CONFIRM WITH CA]"
     }
   ],
   "guests": [
@@ -4915,22 +4925,22 @@
     {
       "id": "slab_standard_5",
       "from_amount_paise": 0,
-      "to_amount_paise": 750000,
+      "to_amount_paise": 700000,
       "rate_percent": 5,
       "is_exempt": false,
       "effective_from": "2024-01-01T00:00:00.000Z",
       "effective_to": null,
-      "notes": "5% GST hospitality slab for tariffs <= ₹7,500/night [CONFIRM WITH CA]"
+      "notes": "5% GST hospitality slab for tariffs <= ₹7,000/night [CONFIRM WITH CA]"
     },
     {
       "id": "slab_higher_18",
-      "from_amount_paise": 750001,
+      "from_amount_paise": 700001,
       "to_amount_paise": null,
       "rate_percent": 18,
       "is_exempt": false,
       "effective_from": "2024-01-01T00:00:00.000Z",
       "effective_to": null,
-      "notes": "18% GST slab for tariffs > ₹7,500/night [CONFIRM WITH CA]"
+      "notes": "18% GST slab for tariffs > ₹7,000/night [CONFIRM WITH CA]"
     }
   ],
   "servicesCatalogue": [

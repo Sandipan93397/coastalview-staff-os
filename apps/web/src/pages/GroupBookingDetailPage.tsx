@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { GstRateMode, parseGstOverridePercent } from "@coastal-view/shared";
 import {
   ArrowLeft,
   Check,
@@ -100,6 +101,8 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [checkoutPayRef, setCheckoutPayRef] = useState("");
   const [checkoutIsCredit, setCheckoutIsCredit] = useState(false);
   const [checkoutDueDate, setCheckoutDueDate] = useState("");
+  const [checkoutGstRateMode, setCheckoutGstRateMode] = useState<GstRateMode>("auto");
+  const [checkoutPreviewPricing, setCheckoutPreviewPricing] = useState<any | null>(null);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
 
   // Document / Invoice Preview Modal State
@@ -298,6 +301,55 @@ export const GroupBookingDetailPage: React.FC = () => {
     }
   };
 
+  const refreshCheckoutPreview = async (mode: GstRateMode) => {
+    if (!detail?.group) return;
+    setCheckoutGstRateMode(mode);
+    try {
+      const res = await fetch("/api/v1/group-bookings/price-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rooms: (detail.rooms || [])
+            .filter((r: any) => !["cancelled", "checked_out"].includes(r.status))
+            .map((r: any) => ({
+              id: r.id,
+              roomId: r.room_id,
+              roomNumber: r.room_number,
+              roomTypeId: r.room_type_id,
+              roomTypeName: r.room_type_name,
+              isDriverRoom: r.is_driver_room,
+              checkInAt: r.check_in_at,
+              checkOutAt: r.check_out_at,
+              adultsCount: r.adults_count,
+              childrenCount: r.children_count,
+              extraBed: r.extra_bed,
+              extraBedChargePaise: r.extra_bed_charge_paise,
+              mealPlan: r.meal_plan,
+              mealPlanChargePaise: r.meal_plan_charge_paise,
+              standardRatePaise: r.standard_rate_paise,
+              appliedRatePaise: r.applied_rate_paise,
+              discountPaise: r.discount_paise
+            })),
+          extras: detail.group.extras_json || [],
+          groupDiscountType: detail.group.group_discount_type,
+          groupDiscountValue: detail.group.group_discount_value,
+          groupDiscountScope: detail.group.group_discount_scope,
+          billToType: detail.group.bill_to_type,
+          companyPlaceOfSupplyCode: detail.company?.place_of_supply_state_code,
+          advancePaidPaise: detail.group.advance_paid_paise || 0,
+          earlyCheckInFeePaise: detail.group.early_check_in_fee_paise || 0,
+          lateCheckOutFeePaise: detail.group.late_check_out_fee_paise || 0,
+          gstRateMode: mode,
+          gstOverridePercent: parseGstOverridePercent(mode)
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCheckoutPreviewPricing(data.summary);
+      }
+    } catch { }
+  };
+
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!detail?.group?.id) return;
@@ -311,7 +363,9 @@ export const GroupBookingDetailPage: React.FC = () => {
           paymentMode: checkoutPayMode,
           paymentReference: checkoutPayRef.trim() || undefined,
           isCreditSale: checkoutIsCredit,
-          creditDueDate: checkoutIsCredit && checkoutDueDate ? checkoutDueDate : undefined
+          creditDueDate: checkoutIsCredit && checkoutDueDate ? checkoutDueDate : undefined,
+          gstRateMode: checkoutGstRateMode,
+          gstOverridePercent: parseGstOverridePercent(checkoutGstRateMode)
         },
         "Group checked out & GST Invoice issued."
       );
@@ -392,6 +446,8 @@ export const GroupBookingDetailPage: React.FC = () => {
                 setCheckoutPayMode(payMode);
                 setCheckoutIsCredit(isCreditSale);
                 setCheckoutDueDate((group.check_out_at || "").slice(0, 10));
+                setCheckoutGstRateMode(((group as any).gst_rate_mode as GstRateMode) || "auto");
+                setCheckoutPreviewPricing(null);
                 setCheckoutModalOpen(true);
               }}
               className="px-3 py-2 text-xs font-bold rounded-lg bg-amber-600 hover:bg-amber-700 text-white"
@@ -507,7 +563,30 @@ export const GroupBookingDetailPage: React.FC = () => {
                 {group.notes && <div className="text-[#6b7468]"><strong>Notes:</strong> {group.notes}</div>}
               </div>
               <div className="space-y-2">
-                <h3 className="font-bold text-sm text-[#14307a]">Tax Breakdown</h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-bold text-sm text-[#14307a]">Tax Breakdown</h3>
+                  {!["checked_out", "cancelled"].includes(group.status) && (
+                    <select
+                      value={(group as any).gst_rate_mode || "auto"}
+                      onChange={e => {
+                        const val = e.target.value as GstRateMode;
+                        runAction(
+                          `/api/v1/group-bookings/${group.id}`,
+                          { gstRateMode: val, gstOverridePercent: parseGstOverridePercent(val) },
+                          "Accommodation GST rule updated.",
+                          "PATCH"
+                        );
+                      }}
+                      className="px-2 py-1 border rounded text-[11px] bg-white font-semibold text-[#14307a]"
+                    >
+                      <option value="auto">Auto (&lt;=₹7,000: 5% | &gt;₹7,000: 18%)</option>
+                      <option value="5">5% GST</option>
+                      <option value="18">18% GST</option>
+                      <option value="12">12% GST</option>
+                      <option value="0">0% Exempt</option>
+                    </select>
+                  )}
+                </div>
                 {pricing.rateSummaries.map((rs: any) => (
                   <div key={rs.ratePercent} className="flex justify-between border-b pb-1">
                     <span>GST @ {rs.ratePercent}% (Taxable {fmtRs(rs.taxablePaise)})</span>
@@ -1702,20 +1781,37 @@ export const GroupBookingDetailPage: React.FC = () => {
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-[#475569]">GST ({pricing.isInterState ? "IGST" : "CGST + SGST"})</span>
+                  <span className="text-[#475569]">
+                    GST ({(checkoutPreviewPricing || pricing).isInterState ? "IGST" : "CGST + SGST"})
+                  </span>
                   <span className="font-semibold">
-                    {fmtRs((pricing.cgstPaise || 0) + (pricing.sgstPaise || 0) + (pricing.igstPaise || 0))}
+                    {fmtRs(((checkoutPreviewPricing || pricing).cgstPaise || 0) + ((checkoutPreviewPricing || pricing).sgstPaise || 0) + ((checkoutPreviewPricing || pricing).igstPaise || 0))}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#475569]">Less Advance Paid</span>
-                  <span className="font-semibold">-{fmtRs(pricing.advancePaidPaise)}</span>
+                  <span className="font-semibold">-{fmtRs((checkoutPreviewPricing || pricing).advancePaidPaise)}</span>
                 </div>
                 <div className="pt-1.5 border-t border-[#d4c8b2] flex justify-between text-sm font-bold text-[#14307a]">
                   <span>Balance Due at Check-Out</span>
-                  <span>{fmtRs(pricing.balanceDuePaise)}</span>
+                  <span>{fmtRs((checkoutPreviewPricing || pricing).balanceDuePaise)}</span>
                 </div>
               </div>
+
+              <label className="block space-y-1">
+                <span className="font-bold text-slate-700">Accommodation GST Rule (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)</span>
+                <select
+                  value={checkoutGstRateMode}
+                  onChange={e => refreshCheckoutPreview(e.target.value as GstRateMode)}
+                  className="w-full p-2 border rounded-lg bg-white font-semibold"
+                >
+                  <option value="auto">Auto (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)</option>
+                  <option value="5">5% GST (2.5% CGST + 2.5% SGST)</option>
+                  <option value="18">18% GST (9% CGST + 9% SGST)</option>
+                  <option value="12">12% GST (6% CGST + 6% SGST)</option>
+                  <option value="0">0% Exempt</option>
+                </select>
+              </label>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block space-y-1">

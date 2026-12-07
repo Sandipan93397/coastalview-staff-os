@@ -1,5 +1,12 @@
 import React, { useState, useEffect } from "react";
-import { formatPaiseToINR, InvoiceDTO } from "@coastal-view/shared";
+import {
+  formatPaiseToINR,
+  InvoiceDTO,
+  GstRateMode,
+  parseGstOverridePercent,
+  resolveAccommodationGstRateFromTariff,
+  splitGstAmount
+} from "@coastal-view/shared";
 import { X, Receipt, Plus, Trash2, CheckCircle2, AlertCircle } from "lucide-react";
 import { Button } from "./Button";
 
@@ -26,6 +33,12 @@ interface FolioData {
   foodOrders: any[];
   foodTotalPaise: number;
   extraFolio: any[];
+  perNightRatePaise?: number;
+  roomGstPercent?: number;
+  foodGstPercent?: number;
+  accommodationTaxablePaise?: number;
+  gstMode?: GstRateMode;
+  gstOverridePercent?: number | null;
   subtotalPaise: number;
   cgstPaise: number;
   sgstPaise: number;
@@ -64,6 +77,7 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
   const [customerGstin, setCustomerGstin] = useState<string>("");
   const [noOfPax, setNoOfPax] = useState<string>("");
   const [paymentMode, setPaymentMode] = useState<"cash" | "upi" | "card" | "multi">("cash");
+  const [gstMode, setGstMode] = useState<GstRateMode>("auto");
   const [paymentReference, setPaymentReference] = useState<string>("");
   const [advanceDeducted, setAdvanceDeducted] = useState<number>(0);
 
@@ -116,6 +130,7 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
       setCustomerName(data.guestName);
       setCustomerMobile(data.guestMobile);
       setAdvanceDeducted(Math.floor(data.advancePaidPaise / 100));
+      setGstMode((data.gstMode as GstRateMode) || "auto");
       setNoOfPax("1 Person");
     } catch (err: any) {
       setError(err.message);
@@ -151,9 +166,31 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
     0
   );
 
+  const perNightRatePaise = folio?.perNightRatePaise ??
+    Math.round((folio?.roomChargesPaise || 0) / Math.max(1, folio?.nights || 1));
+  const roomGstPercent = resolveAccommodationGstRateFromTariff(perNightRatePaise, gstMode);
+  const foodGstPercent = folio?.foodGstPercent ?? 5;
+  const foodSubtotalPaise = folio?.foodTotalPaise || 0;
+  const accommodationSubtotalPaise = Math.max(0, (folio?.subtotalPaise || 0) - foodSubtotalPaise) + extraSubtotalPaise;
+
   const totalSubtotalPaise = (folio?.subtotalPaise || 0) + extraSubtotalPaise;
-  const calculatedCgstPaise = Math.round(totalSubtotalPaise * 0.025);
-  const calculatedSgstPaise = Math.round(totalSubtotalPaise * 0.025);
+  const taxGroups = roomGstPercent === foodGstPercent || foodSubtotalPaise === 0
+    ? {
+        room: splitGstAmount(totalSubtotalPaise, roomGstPercent),
+        food: { cgstPaise: 0, sgstPaise: 0 }
+      }
+    : {
+        room: splitGstAmount(accommodationSubtotalPaise, roomGstPercent),
+        food: splitGstAmount(foodSubtotalPaise, foodGstPercent)
+      };
+  const calculatedCgstPaise = taxGroups.room.cgstPaise + taxGroups.food.cgstPaise;
+  const calculatedSgstPaise = taxGroups.room.sgstPaise + taxGroups.food.sgstPaise;
+  const cgstLabel = foodSubtotalPaise > 0 && roomGstPercent !== foodGstPercent
+    ? `CGST (${roomGstPercent / 2}% Room + ${foodGstPercent / 2}% Food):`
+    : `CGST @ ${roomGstPercent / 2}%:`;
+  const sgstLabel = foodSubtotalPaise > 0 && roomGstPercent !== foodGstPercent
+    ? `SGST (${roomGstPercent / 2}% Room + ${foodGstPercent / 2}% Food):`
+    : `SGST @ ${roomGstPercent / 2}%:`;
   const totalWithGstPaise = totalSubtotalPaise + calculatedCgstPaise + calculatedSgstPaise;
   const advanceDeductedPaise = Math.round(advanceDeducted * 100);
   const finalBalanceDuePaise = Math.max(0, totalWithGstPaise - advanceDeductedPaise);
@@ -172,6 +209,8 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
         saveEmailToGuestProfile: saveEmailToProfile,
         customerGstin: customerGstin.trim() || undefined,
         noOfPax: noOfPax.trim() || undefined,
+        gstMode,
+        gstOverridePercent: parseGstOverridePercent(gstMode),
         paymentMode,
         paymentReference: paymentReference.trim() || undefined,
         advanceDeductedPaise,
@@ -451,11 +490,11 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
                   <span>{formatPaiseToINR(totalSubtotalPaise)}</span>
                 </div>
                 <div className="flex justify-between text-gray-600">
-                  <span>CGST @ 2.5%:</span>
+                  <span>{cgstLabel}</span>
                   <span>{formatPaiseToINR(calculatedCgstPaise)}</span>
                 </div>
                 <div className="flex justify-between text-gray-600">
-                  <span>SGST @ 2.5%:</span>
+                  <span>{sgstLabel}</span>
                   <span>{formatPaiseToINR(calculatedSgstPaise)}</span>
                 </div>
                 <div className="flex justify-between text-amber-700">
@@ -501,6 +540,27 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
                   <Plus className="w-3.5 h-3.5" /> Add
                 </Button>
               </div>
+            </div>
+
+            {/* GST Rule Override */}
+            <div className="text-xs bg-blue-50/50 border border-blue-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-semibold text-[#004b87] block">Accommodation GST Rate</span>
+                <span className="text-[11px] text-gray-600">
+                  Tariff: {formatPaiseToINR(perNightRatePaise)}/night (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)
+                </span>
+              </div>
+              <select
+                value={gstMode}
+                onChange={(e) => setGstMode(e.target.value as GstRateMode)}
+                className="px-2.5 py-1.5 border border-gray-300 rounded font-semibold bg-white focus:ring-1 focus:ring-[#004b87]"
+              >
+                <option value="auto">Auto ({perNightRatePaise > 700000 ? "18%" : "5%"})</option>
+                <option value="5">5% GST (2.5% + 2.5%)</option>
+                <option value="18">18% GST (9% + 9%)</option>
+                <option value="12">12% GST (6% + 6%)</option>
+                <option value="0">0% Exempt</option>
+              </select>
             </div>
 
             {/* Payment Details */}

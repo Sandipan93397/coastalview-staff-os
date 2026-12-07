@@ -6,6 +6,7 @@ import {
   renderInvoiceA4Html,
   renderInvoiceA5Html,
   renderInvoice80mmHtml,
+  buildTaxBreakdownFromInvoice,
   InvoiceDTO
 } from "@coastal-view/shared";
 import { Printer, Download, MessageCircle, Mail, X, FileText, Smartphone } from "lucide-react";
@@ -44,6 +45,14 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
   }, [initialFormat, isOpen]);
 
   if (!isOpen || !invoice) return null;
+
+  const computedTaxBreakdown = buildTaxBreakdownFromInvoice(invoice.items, {
+    subtotalPaise: invoice.subtotalPaise,
+    cgstPaise: invoice.cgstPaise,
+    sgstPaise: invoice.sgstPaise,
+    igstPaise: invoice.igstPaise
+  });
+  const fallbackRate = computedTaxBreakdown[0]?.ratePercent ?? 5;
 
   // Build PrintInvoiceData from InvoiceDTO and Settings
   const printData: PrintInvoiceData = {
@@ -86,21 +95,11 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       ratePaise: it.ratePaise,
       quantity: it.quantity,
       amountPaise: it.amountPaise,
-      taxRatePercent: it.taxRatePercent || 5,
+      taxRatePercent: typeof it.taxRatePercent === "number" ? it.taxRatePercent : fallbackRate,
       sacCode: it.sacCode
     })),
     subtotalPaise: invoice.subtotalPaise,
-    taxBreakdown: (invoice.cgstPaise > 0 || invoice.sgstPaise > 0) ? [
-      {
-        ratePercent: 5,
-        cgstPercent: 2.5,
-        sgstPercent: 2.5,
-        cgstPaise: invoice.cgstPaise,
-        sgstPaise: invoice.sgstPaise,
-        taxableAmountPaise: invoice.subtotalPaise,
-        totalTaxPaise: invoice.cgstPaise + invoice.sgstPaise
-      }
-    ] : [],
+    taxBreakdown: computedTaxBreakdown,
     guestChargesPaise: invoice.guestChargesPaise,
     cancellationChargesPaise: invoice.cancellationChargesPaise,
     advancePaise: invoice.advancePaise,

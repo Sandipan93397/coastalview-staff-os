@@ -189,7 +189,7 @@ export function previewStayExtension(
     subtotalPaise: gstResult.subtotalTaxablePaise,
     taxPaise,
     totalExtraPaise,
-    appliedTaxRatePct: gstResult.lines[0]?.ratePercent ?? 12,
+    appliedTaxRatePct: gstResult.lines[0]?.ratePercent ?? 5,
     currentFolioBalancePaise,
     newFolioBalancePaise: currentFolioBalancePaise + totalExtraPaise
   };
@@ -627,7 +627,7 @@ export function executeRoomMove(
       tax_category: "accommodation",
       quantity: remainingNights,
       unit_rate_paise: newRate - oldRate,
-      tax_percent: gstRes.lines[0]?.ratePercent ?? 12,
+      tax_percent: gstRes.lines[0]?.ratePercent ?? 5,
       tax_paise: diffSubtotalPaise > 0 ? gstRes.totalTaxPaise : -gstRes.totalTaxPaise,
       total_paise: signedTotal,
       created_at: nowIso

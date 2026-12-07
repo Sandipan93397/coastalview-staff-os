@@ -11,7 +11,10 @@ import {
   RoomDTO,
   CheckinRoomAllocation,
   formatPaiseToINR,
-  calculateAgeFromDob
+  calculateAgeFromDob,
+  GstRateMode,
+  resolveAccommodationGstRateFromTariff,
+  parseGstOverridePercent
 } from "@coastal-view/shared";
 import {
   Search,
@@ -73,6 +76,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
   const [hourlyDiscount, setHourlyDiscount] = useState<number>(0);
   const [hourlyDiscountType, setHourlyDiscountType] = useState<"%" | "₹">("₹");
   const [hourlyGstInclusive, setHourlyGstInclusive] = useState<boolean>(false);
+  const [hourlyGstRateMode, setHourlyGstRateMode] = useState<GstRateMode>("auto");
   const [hourlyPriceReason, setHourlyPriceReason] = useState<string>("");
 
   useEffect(() => {
@@ -198,7 +202,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
         discount: 0,
         discountType: "%",
         gstInclusive: true,
-        gstPercent: 12,
+        gstPercent: resolveAccommodationGstRateFromTariff(room.baseRatePaise),
+        gstRateMode: "auto",
         checkInDate: leadGuestData?.inDate || today,
         checkOutDate: leadGuestData?.outDate || tomorrow,
         bedChargePaise: 0,
@@ -693,7 +698,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
           ? Math.round((baseTariff * hourlyDiscount) / 100)
           : Math.round(hourlyDiscount * 100);
       const netTariff = Math.max(0, baseTariff - discountPaise);
-      const gstPercent = netTariff > 750000 ? 12 : 5;
+      const gstPercent = resolveAccommodationGstRateFromTariff(netTariff, hourlyGstRateMode);
       const gstPaise = hourlyGstInclusive
         ? Math.round((netTariff * gstPercent) / (100 + gstPercent))
         : Math.round((netTariff * gstPercent) / 100);
@@ -774,7 +779,13 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
     setAllocations(prev =>
       prev.map(a =>
         a.roomId === rateOverrideTargetRoomId
-          ? { ...a, rentPerNightPaise: newPaise }
+          ? {
+              ...a,
+              rentPerNightPaise: newPaise,
+              gstPercent: (a as any).gstRateMode && (a as any).gstRateMode !== "auto"
+                ? a.gstPercent
+                : resolveAccommodationGstRateFromTariff(newPaise)
+            }
           : a
       )
     );
@@ -900,7 +911,9 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
             discount: hourlyDiscount,
             discountType: hourlyDiscountType,
             gstInclusive: hourlyGstInclusive,
-            gstPercent: manualAmountPaise > 750000 ? 12 : 5,
+            gstPercent: resolveAccommodationGstRateFromTariff(manualAmountPaise, hourlyGstRateMode),
+            gstRateMode: hourlyGstRateMode,
+            gstOverridePercent: parseGstOverridePercent(hourlyGstRateMode),
             priceReason: hourlyPriceReason
           }))
         : allocations;
@@ -1322,7 +1335,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                       return sug ? `Suggested for ${hourlyDurationHours}h: ₹${Math.round(sug.pricePaise / 100)}` : `Per hr: ₹${hourlyPerHourRupees}`;
                     })()}
                   </span>
-                  <span>GST: {hourlyManualRupees * 100 > 750000 ? "12%" : "5%"} ({hourlyGstInclusive ? "Incl." : "Excl."})</span>
+                  <span>GST: {resolveAccommodationGstRateFromTariff(hourlyManualRupees * 100, hourlyGstRateMode)}% ({hourlyGstInclusive ? "Incl." : "Excl."})</span>
                 </div>
               </div>
             </div>
@@ -1355,6 +1368,17 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                 >
                   {hourlyGstInclusive ? "Inclusive" : "Exclusive"}
                 </button>
+                <select
+                  value={hourlyGstRateMode}
+                  onChange={(e) => setHourlyGstRateMode(e.target.value as GstRateMode)}
+                  className="px-2 py-1 rounded border border-[#bfd2ff] bg-white font-semibold text-[#14307a]"
+                >
+                  <option value="auto">Auto (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)</option>
+                  <option value="5">5% GST</option>
+                  <option value="18">18% GST</option>
+                  <option value="12">12% GST</option>
+                  <option value="0">0% Exempt</option>
+                </select>
               </div>
               <div>
                 <input
@@ -1381,14 +1405,38 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                 </span>
               </div>
 
-              <Button
-                variant="muted"
-                size="sm"
-                onClick={() => handleOpenRateOverride(allocations[0].roomId, allocations[0].rentPerNightPaise)}
-                className="text-xs flex items-center gap-1 font-semibold text-[#14307a]"
-              >
-                <Lock size={12} /> Override Tariff (Manager Reason Required)
-              </Button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  value={(allocations[0] as any).gstRateMode || "auto"}
+                  onChange={(e) => {
+                    const mode = e.target.value as GstRateMode;
+                    const overridePct = parseGstOverridePercent(mode);
+                    setAllocations(prev =>
+                      prev.map(a => ({
+                        ...a,
+                        gstRateMode: mode,
+                        gstOverridePercent: overridePct,
+                        gstPercent: resolveAccommodationGstRateFromTariff(a.rentPerNightPaise, mode)
+                      }))
+                    );
+                  }}
+                  className="text-xs px-2.5 py-1.5 rounded-lg border border-[#e1d8c6] bg-white font-semibold text-[#14307a]"
+                >
+                  <option value="auto">GST: Auto (&lt;=₹7,000: 5% | &gt;₹7,000: 18%)</option>
+                  <option value="5">GST: 5%</option>
+                  <option value="18">GST: 18%</option>
+                  <option value="12">GST: 12%</option>
+                  <option value="0">GST: 0% Exempt</option>
+                </select>
+                <Button
+                  variant="muted"
+                  size="sm"
+                  onClick={() => handleOpenRateOverride(allocations[0].roomId, allocations[0].rentPerNightPaise)}
+                  className="text-xs flex items-center gap-1 font-semibold text-[#14307a]"
+                >
+                  <Lock size={12} /> Override Tariff (Manager Reason Required)
+                </Button>
+              </div>
             </div>
           )
         )}
@@ -1893,7 +1941,9 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                 <b className="text-sm font-mono text-neutral-900">{formatPaiseToINR(groupTotals.rent)}</b>
               </div>
               <div className="bg-[#f3ece0]/40 p-2.5 rounded-xl border border-[#e1d8c6]">
-                <span className="text-[#6b7468] block">GST (12%):</span>
+                <span className="text-[#6b7468] block">
+                  GST ({allocations.length > 0 ? Array.from(new Set(allocations.map(a => `${a.gstPercent}%`))).join(" / ") : "5%"}):
+                </span>
                 <b className="text-sm font-mono text-neutral-900">{formatPaiseToINR(groupTotals.gst)}</b>
               </div>
               <div className="bg-[#f3ece0]/40 p-2.5 rounded-xl border border-[#e1d8c6]">
@@ -2375,6 +2425,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
             rentPerNightPaise: a.rentPerNightPaise,
             nights: c.nights,
             totalPaise: c.total,
+            gstPercent: a.gstPercent,
             occupants: a.guests.map(g => g.name).filter(Boolean)
           };
         })}

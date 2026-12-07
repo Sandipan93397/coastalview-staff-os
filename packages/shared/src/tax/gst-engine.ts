@@ -24,7 +24,7 @@ export interface GstTaxCategory {
 export interface AccommodationSlabRule {
   id: string;
   from_amount_paise: number; // e.g. 0
-  to_amount_paise: number | null; // e.g. 750000 or null for above
+  to_amount_paise: number | null; // e.g. 700000 or null for above
   rate_percent: number; // e.g. 5% or 12%
   is_exempt: boolean;
   effective_from: string; // ISO String

@@ -319,7 +319,7 @@ async function hydrateFromPostgres(targetDb: MemoryDbClient, client: pg.PoolClie
     if (rrRes.rows.length > 0) {
       targetDb.data.reservationRooms = rrRes.rows.map((rr: any) => ({
         ...rr,
-        gst_rate_percent: Number(rr.gst_rate_percent ?? 12),
+        gst_rate_percent: Number(rr.gst_rate_percent ?? 5),
         created_at: toIsoRequired(rr.created_at)
       }));
     }
@@ -689,7 +689,7 @@ async function syncRelationalTables(
           String(rr.check_in_date).slice(0, 10),
           String(rr.check_out_date).slice(0, 10),
           Math.round(Number(rr.rate_per_night_paise ?? 0)),
-          Number(rr.gst_rate_percent ?? 12),
+          Number(rr.gst_rate_percent ?? 5),
           rr.status || "confirmed",
           toIsoRequired(rr.created_at)
         ]

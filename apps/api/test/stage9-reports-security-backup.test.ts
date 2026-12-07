@@ -82,7 +82,7 @@ describe("Stage 9: Reports, Backups, Security Hardening & VPS Verification Tests
 
     const inv = report.invoices.find((i: any) => i.invoiceNumber === testInvoiceNumber);
     expect(inv).toBeDefined();
-    expect(inv.accommodationGstPercent).toBe(12);
+    expect(inv.accommodationGstPercent).toBe(5);
     expect(inv.foodGstPercent).toBe(5);
     expect(inv.totalGstPaise).toBe(inv.cgstPaise + inv.sgstPaise);
     expect(inv.totalInvoicePaise).toBe(inv.totalTaxablePaise + inv.totalGstPaise);

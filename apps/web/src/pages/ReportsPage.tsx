@@ -664,12 +664,12 @@ export const ReportsPage: React.FC = () => {
               <div className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div className="bg-[#eff6ff] p-3.5 rounded-xl border border-blue-200">
-                    <b className="text-xs uppercase text-blue-900 block mb-1">Accommodation (12% GST)</b>
+                    <b className="text-xs uppercase text-blue-900 block mb-1">Accommodation (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18% GST)</b>
                     <div className="text-lg font-bold font-mono text-blue-950">
                       {formatPaiseToINR(gstReport.totals.accommodationTaxablePaise)}
                     </div>
                     <div className="text-[11px] text-blue-700 mt-1">
-                      GST: {formatPaiseToINR(gstReport.totals.accommodationGstPaise)} (CGST 6% + SGST 6%)
+                      GST: {formatPaiseToINR(gstReport.totals.accommodationGstPaise)} (CGST + SGST)
                     </div>
                   </div>
 

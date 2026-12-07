@@ -88,8 +88,8 @@ reportsRouter.get("/gst-compliance/export-csv", (req: Request, res: Response) =>
     "Customer GSTIN",
     "Room No",
     "Accommodation Taxable (INR)",
-    "Accommodation CGST 6% (INR)",
-    "Accommodation SGST 6% (INR)",
+    "Accommodation CGST (INR)",
+    "Accommodation SGST (INR)",
     "Restaurant Food Taxable (INR)",
     "Restaurant Food CGST 2.5% (INR)",
     "Restaurant Food SGST 2.5% (INR)",
@@ -185,7 +185,7 @@ reportsRouter.get("/gst-compliance/export-pdf", async (req: Request, res: Respon
     <table>
       <thead><tr><th>Category / Slab</th><th class="num">Taxable Value</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">Total GST</th></tr></thead>
       <tbody>
-        <tr><td>Accommodation (12% GST)</td><td class="num">${fmtRs(report.totals.accommodationTaxablePaise)}</td><td class="num">${fmtRs(Math.round(report.totals.accommodationGstPaise / 2))}</td><td class="num">${fmtRs(Math.round(report.totals.accommodationGstPaise / 2))}</td><td class="num">${fmtRs(report.totals.accommodationGstPaise)}</td></tr>
+        <tr><td>Accommodation (<= ₹7,000: 5% | > ₹7,000: 18% GST)</td><td class="num">${fmtRs(report.totals.accommodationTaxablePaise)}</td><td class="num">${fmtRs(Math.round(report.totals.accommodationGstPaise / 2))}</td><td class="num">${fmtRs(Math.round(report.totals.accommodationGstPaise / 2))}</td><td class="num">${fmtRs(report.totals.accommodationGstPaise)}</td></tr>
         <tr><td>Restaurant Food (5% GST)</td><td class="num">${fmtRs(report.totals.foodTaxablePaise)}</td><td class="num">${fmtRs(Math.round(report.totals.foodGstPaise / 2))}</td><td class="num">${fmtRs(Math.round(report.totals.foodGstPaise / 2))}</td><td class="num">${fmtRs(report.totals.foodGstPaise)}</td></tr>
         <tr class="tot"><td>TOTALS</td><td class="num">${fmtRs(report.totals.totalTaxablePaise)}</td><td class="num">${fmtRs(report.totals.cgstPaise)}</td><td class="num">${fmtRs(report.totals.sgstPaise)}</td><td class="num">${fmtRs(report.totals.totalGstPaise)}</td></tr>
       </tbody>

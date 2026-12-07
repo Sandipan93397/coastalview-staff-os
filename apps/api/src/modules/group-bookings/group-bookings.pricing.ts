@@ -6,7 +6,9 @@ import {
   GroupPriceBreakdownLine,
   GroupPriceSummary,
   GroupTaxRateSummary,
+  GstRateMode,
   INDIAN_GST_STATES,
+  parseGstOverridePercent,
   TaxLineInput
 } from "@coastal-view/shared";
 import { db } from "../../db/client.js";
@@ -51,6 +53,8 @@ export interface GroupPricingParams {
   earlyCheckInFeePaise?: number;
   lateCheckOutFeePaise?: number;
   gstMode?: "exclusive" | "inclusive";
+  gstRateMode?: GstRateMode;
+  gstOverridePercent?: number | null;
 }
 
 export function getNightsBetween(checkInAt: string, checkOutAt: string): number {
@@ -88,6 +92,7 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
     Boolean(INDIAN_GST_STATES[params.companyPlaceOfSupplyCode!]);
 
   const isInclusive = params.gstMode === "inclusive";
+  const explicitGroupOverride = parseGstOverridePercent(params.gstRateMode, params.gstOverridePercent);
 
   // 1. Compute base per-room room revenue before group-level discount/flat_total
   const roomEntries = params.rooms.map(r => {
@@ -168,9 +173,11 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
   }> = [];
 
   for (const r of effectiveRoomTotals) {
-    let itemOverridePercent: number | null = null;
-    let slabLabel = `Tariff ₹${(r.effectivePerNight / 100).toFixed(0)}/night`;
-    if (r.input.isDriverRoom) {
+    let itemOverridePercent: number | null = explicitGroupOverride;
+    let slabLabel = explicitGroupOverride !== null
+      ? `Manual GST (${explicitGroupOverride}%)`
+      : `Tariff ₹${(r.effectivePerNight / 100).toFixed(0)}/night`;
+    if (explicitGroupOverride === null && r.input.isDriverRoom) {
       if (driverTaxMode === "exempt") {
         itemOverridePercent = 0;
         slabLabel = "Driver Room Exempt (CA Setting)";
@@ -215,6 +222,7 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
         unitPricePaise: bedCharge,
         quantity: r.nights,
         isInclusive,
+        itemOverridePercent: explicitGroupOverride,
         declaredTariffPerRoomPerNightPaise: r.effectivePerNight
       });
       explanationMeta.push({
@@ -267,6 +275,7 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
       unitPricePaise: fee,
       quantity: 1,
       isInclusive,
+      itemOverridePercent: explicitGroupOverride,
       declaredTariffPerRoomPerNightPaise: fee
     });
     explanationMeta.push({
@@ -287,6 +296,7 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
       unitPricePaise: fee,
       quantity: 1,
       isInclusive,
+      itemOverridePercent: explicitGroupOverride,
       declaredTariffPerRoomPerNightPaise: fee
     });
     explanationMeta.push({
@@ -305,7 +315,8 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
       categoryId: extra.categoryId || "extra_services",
       unitPricePaise: Math.round(extra.unitPricePaise),
       quantity: Math.round(extra.quantity),
-      isInclusive
+      isInclusive,
+      itemOverridePercent: extra.categoryId === "restaurant_food" ? null : explicitGroupOverride
     });
     explanationMeta.push({
       roomLineId: extra.roomLineId,

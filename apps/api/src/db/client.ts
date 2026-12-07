@@ -81,7 +81,10 @@ import {
   MoveBookingPayload,
   RoomAvailabilityCheckResult,
   HourlyStaySettingsDTO,
-  HourlyStayReportDTO
+  HourlyStayReportDTO,
+  GstRateMode,
+  parseGstOverridePercent,
+  splitGstAmount
 } from "@coastal-view/shared";
 import type {
   InventoryCategoryRecord,
@@ -1510,6 +1513,39 @@ export class MemoryDbClient {
       }
     }
     this.migrateStaysToTimeWindows();
+    this.migrateTaxSlabsTo7000();
+  }
+
+  public migrateTaxSlabsTo7000(): void {
+    const rates = this.data.taxRates || [];
+    const t1 = rates.find(r => r.id === "tax_room_slab1");
+    if (t1 && t1.slab_max_paise === 750000) {
+      t1.slab_max_paise = 700000;
+      t1.notes = "5% GST for room tariffs <= ₹7,000 [CONFIRM WITH CA]";
+    }
+    if (rates.length > 0 && !rates.some(r => r.id === "tax_room_slab2")) {
+      rates.push({
+        id: "tax_room_slab2",
+        category: "room_accommodation",
+        slab_min_paise: 700001,
+        slab_max_paise: 0,
+        rate_percent: 18,
+        effective_from: "2024-01-01T00:00:00.000Z",
+        effective_to: null,
+        notes: "18% GST for room tariffs > ₹7,000 [CONFIRM WITH CA]"
+      });
+    }
+    const slabs = (this.data as any).accommodationSlabs || [];
+    const s5 = slabs.find((s: any) => s.id === "slab_standard_5");
+    if (s5 && s5.to_amount_paise === 750000) {
+      s5.to_amount_paise = 700000;
+      s5.notes = "5% GST hospitality slab for tariffs <= ₹7,000/night [CONFIRM WITH CA]";
+    }
+    const s18 = slabs.find((s: any) => s.id === "slab_higher_18");
+    if (s18 && s18.from_amount_paise === 750001) {
+      s18.from_amount_paise = 700001;
+      s18.notes = "18% GST slab for tariffs > ₹7,000/night [CONFIRM WITH CA]";
+    }
   }
 
   public migrateStaysToTimeWindows(): void {
@@ -2384,12 +2420,27 @@ export class MemoryDbClient {
     }
   }
   getEffectiveTaxRate(category: string, amountPaise: number): number {
+    if (["room_accommodation", "accommodation", "driver_room", "hourly_stay"].includes(category)) {
+      const slabs = this.getAccommodationSlabs().filter(
+        s => !s.effective_to && !(s.from_amount_paise === 0 && s.to_amount_paise === 0)
+      );
+      const slabMatch = slabs.find(
+        s => amountPaise >= s.from_amount_paise && (s.to_amount_paise === null || amountPaise <= s.to_amount_paise)
+      );
+      if (slabMatch) {
+        return slabMatch.rate_percent;
+      }
+    }
     const rate = this.data.taxRates.find(r =>
       r.category === category &&
       amountPaise >= r.slab_min_paise &&
       (r.slab_max_paise === 0 || amountPaise <= r.slab_max_paise)
     );
-    return rate ? rate.rate_percent : 5;
+    if (rate) return rate.rate_percent;
+    if (["room_accommodation", "accommodation", "driver_room", "hourly_stay"].includes(category)) {
+      return amountPaise > 700000 ? 18 : 5;
+    }
+    return 5;
   }
 
   // Guests
@@ -2813,6 +2864,8 @@ export class MemoryDbClient {
         discount_type: alloc.discountType as any,
         gst_inclusive: alloc.gstInclusive,
         gst_percent: effectiveGstPercent,
+        gst_rate_mode: (alloc as any).gstRateMode || "auto",
+        gst_override_percent: (alloc as any).gstOverridePercent ?? null,
         check_in_date: alloc.checkInDate,
         check_out_date: alloc.checkOutDate,
         check_in_at: expectedCheckInIso,
@@ -3955,9 +4008,23 @@ export class MemoryDbClient {
     const extraFolioPaise = extraFolio.reduce((sum, f) => sum + f.total_paise, 0);
 
     const subtotalPaise = roomChargesPaise + bedChargesPaise + otherChargesPaise + foodTotalPaise + extraFolioPaise;
+    const perNightRatePaise = isHourly
+      ? (roomRatePaise || 0)
+      : ((stay as any).rent_per_night_paise ?? stay.rate_paise ?? 0);
+    const stayGstRateMode: GstRateMode = ((stay as any).gst_rate_mode as GstRateMode) || "auto";
+    const explicitStayGst = stayGstRateMode !== "auto"
+      ? parseGstOverridePercent(stayGstRateMode, (stay as any).gst_override_percent)
+      : null;
+    const roomGstPercent = explicitStayGst !== null
+      ? explicitStayGst
+      : this.getEffectiveTaxRate(isHourly ? "hourly_stay" : "room_accommodation", perNightRatePaise);
+    const foodGstPercent = this.getEffectiveTaxRate("restaurant_food", foodTotalPaise || 100);
+    const accommodationTaxablePaise = roomChargesPaise + bedChargesPaise + otherChargesPaise + extraFolioPaise;
+    const roomTaxSplit = splitGstAmount(accommodationTaxablePaise, roomGstPercent);
+    const foodTaxSplit = splitGstAmount(foodTotalPaise, foodGstPercent);
 
-    let cgstPaise = Math.round(subtotalPaise * 0.025);
-    let sgstPaise = Math.round(subtotalPaise * 0.025);
+    let cgstPaise = roomTaxSplit.cgstPaise + foodTaxSplit.cgstPaise;
+    let sgstPaise = roomTaxSplit.sgstPaise + foodTaxSplit.sgstPaise;
     if (isHourly) {
       const taxRes = computeGstTaxes(
         [{
@@ -4001,6 +4068,12 @@ export class MemoryDbClient {
       foodOrders,
       foodTotalPaise,
       extraFolio,
+      perNightRatePaise,
+      roomGstPercent,
+      foodGstPercent,
+      accommodationTaxablePaise,
+      gstMode: stayGstRateMode,
+      gstOverridePercent: explicitStayGst,
       subtotalPaise,
       cgstPaise,
       sgstPaise,
@@ -4087,7 +4160,8 @@ export class MemoryDbClient {
         subtext: `01 ${roomTypeName}${extraBedNote} × ${nights} Night (${checkInFormatted} to ${checkOutFormatted})`,
         ratePaise: ((stay as any).rent_per_night_paise ?? stay.rate_paise ?? 0),
         quantity: nights,
-        amountPaise: ((stay as any).rent_per_night_paise ?? stay.rate_paise ?? 0) * nights
+        amountPaise: ((stay as any).rent_per_night_paise ?? stay.rate_paise ?? 0) * nights,
+        sacCode: "996311"
       });
     }
 
@@ -4146,9 +4220,60 @@ export class MemoryDbClient {
     // Subtotal
     const subtotalPaise = items.reduce((sum, item) => sum + item.amountPaise, 0);
 
-    // GST @ 2.5% CGST + 2.5% SGST (Standard 5% hospitality slab)
-    const cgstPaise = Math.round(subtotalPaise * 0.025);
-    const sgstPaise = Math.round(subtotalPaise * 0.025);
+    // Dynamic GST: <= ₹7,000/night -> 5% (2.5% + 2.5%), > ₹7,000/night -> 18% (9% + 9%), or manual override
+    const perNightTariffPaise = stay.stay_type === "hourly"
+      ? ((stay as any).manual_total_paise ?? stay.rate_paise ?? (items[0]?.amountPaise || 0))
+      : ((stay as any).rent_per_night_paise ?? stay.rate_paise ?? 0);
+    const autoRoomGstRate = this.getEffectiveTaxRate(
+      stay.stay_type === "hourly" ? "hourly_stay" : "room_accommodation",
+      perNightTariffPaise
+    );
+    const payloadOverride = parseGstOverridePercent(payload.gstMode, payload.gstOverridePercent);
+    const stayOverride =
+      payload.gstMode !== "auto" &&
+      payloadOverride === null &&
+      (stay as any).gst_rate_mode &&
+      (stay as any).gst_rate_mode !== "auto"
+        ? parseGstOverridePercent((stay as any).gst_rate_mode, (stay as any).gst_override_percent)
+        : null;
+    const effectiveOverrideRate = payload.gstMode === "auto" ? null : (payloadOverride ?? stayOverride);
+    const roomGstRate = effectiveOverrideRate !== null ? effectiveOverrideRate : autoRoomGstRate;
+    const foodGstRate = this.getEffectiveTaxRate("restaurant_food", 100);
+
+    const rateBuckets = new Map<number, number>();
+    for (const it of items) {
+      const isFood = typeof it.description === "string" && it.description.startsWith("Restaurant Dining (Order #");
+      const matchedExtra = (payload.extraCharges || []).find(
+        ec => ec.description === it.description && ec.ratePaise === it.ratePaise && ec.quantity === it.quantity
+      );
+      let itemRate: number;
+      if (matchedExtra && typeof matchedExtra.taxRatePercent === "number") {
+        itemRate = matchedExtra.taxRatePercent;
+      } else if (isFood) {
+        itemRate = typeof (it as any).taxRatePercent === "number" ? (it as any).taxRatePercent : foodGstRate;
+      } else if (effectiveOverrideRate !== null) {
+        itemRate = effectiveOverrideRate;
+      } else if (typeof (it as any).taxRatePercent === "number") {
+        itemRate = (it as any).taxRatePercent;
+      } else {
+        itemRate = roomGstRate;
+      }
+      (it as any).sacCode = (it as any).sacCode || (isFood ? "996331" : "996311");
+      (it as any).taxRatePercent = itemRate;
+      const lineSplit = splitGstAmount(it.amountPaise, itemRate);
+      (it as any).cgstPaise = lineSplit.cgstPaise;
+      (it as any).sgstPaise = lineSplit.sgstPaise;
+      (it as any).igstPaise = lineSplit.igstPaise;
+      rateBuckets.set(itemRate, (rateBuckets.get(itemRate) || 0) + it.amountPaise);
+    }
+
+    let cgstPaise = 0;
+    let sgstPaise = 0;
+    for (const [ratePct, taxableAmt] of rateBuckets.entries()) {
+      const bucketSplit = splitGstAmount(taxableAmt, ratePct);
+      cgstPaise += bucketSplit.cgstPaise;
+      sgstPaise += bucketSplit.sgstPaise;
+    }
     const igstPaise = 0;
 
     const guestChargesPaise = 0;
@@ -4821,8 +4946,18 @@ export class MemoryDbClient {
         roomTaxable = inv.subtotal_paise || 0;
       }
 
-      const roomGst = Math.round((roomTaxable * 12) / 100);
       const foodGst = Math.round((foodTaxable * 5) / 100);
+      const recordedTaxTotal = (inv.cgst_paise || 0) + (inv.sgst_paise || 0) + (inv.igst_paise || 0);
+      const nonFoodItems = (inv.items || []).filter(
+        (it: any) => !String(it.description || "").includes("Restaurant") && !String(it.description || "").includes("Dining")
+      );
+      const itemRateSample = nonFoodItems.find((it: any) => typeof it.taxRatePercent === "number")?.taxRatePercent;
+      const roomGst = recordedTaxTotal > 0
+        ? Math.max(0, recordedTaxTotal - foodGst)
+        : Math.round((roomTaxable * (itemRateSample ?? (roomTaxable > 700000 ? 18 : 5))) / 100);
+      const accommodationGstPercent = itemRateSample !== undefined
+        ? itemRateSample
+        : (roomTaxable > 0 ? Math.round((roomGst / roomTaxable) * 100) : 5);
       const totalTaxable = roomTaxable + foodTaxable;
       const totalGst = roomGst + foodGst;
       const cgst = Math.round(totalGst / 2);
@@ -4836,7 +4971,7 @@ export class MemoryDbClient {
         customerGstin: inv.customer_gstin || null,
         roomNumber: inv.total_rooms || "101",
         accommodationTaxablePaise: roomTaxable,
-        accommodationGstPercent: 12,
+        accommodationGstPercent,
         accommodationGstPaise: roomGst,
         foodTaxablePaise: foodTaxable,
         foodGstPercent: 5,
@@ -5005,10 +5140,13 @@ export class MemoryDbClient {
     const voidsDiscounts = this.getVoidsAndDiscountsReport(dateStr, dateStr);
     const restaurant = this.getDailySalesSummary(dateStr);
 
+    const accRatePercent = gst.totals.accommodationTaxablePaise > 0
+      ? Math.round((gst.totals.accommodationGstPaise / gst.totals.accommodationTaxablePaise) * 100)
+      : 5;
     const gstByRate = [
       {
-        label: "Accommodation (12% GST)",
-        ratePercent: 12,
+        label: `Accommodation (${accRatePercent}% GST)`,
+        ratePercent: accRatePercent,
         taxablePaise: gst.totals.accommodationTaxablePaise,
         cgstPaise: Math.round(gst.totals.accommodationGstPaise / 2),
         sgstPaise: Math.round(gst.totals.accommodationGstPaise / 2),
@@ -8874,7 +9012,7 @@ export class MemoryDbClient {
         tax_category: "late_checkout",
         quantity: 1,
         unit_rate_paise: feePaise,
-        tax_percent: stay.gst_percent || 12,
+        tax_percent: stay.gst_percent ?? this.getEffectiveTaxRate("room_accommodation", feePaise),
         total_paise: feePaise,
         created_at: new Date().toISOString()
       });
