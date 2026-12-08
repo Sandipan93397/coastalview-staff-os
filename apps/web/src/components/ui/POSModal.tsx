@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { Dialog } from "./Dialog";
 import { Button } from "./Button";
 import { MenuItemDTO, RoomDTO, formatPaiseToINR } from "@coastal-view/shared";
-import { Printer, CheckCircle } from "lucide-react";
+import { Printer, CheckCircle, Search, X } from "lucide-react";
 
 interface POSModalProps {
   isOpen: boolean;
@@ -22,6 +22,7 @@ export const POSModal: React.FC<POSModalProps> = ({
   const [categories, setCategories] = useState<{ id: string; name: string }[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItemDTO[]>([]);
   const [activeCategory, setActiveCategory] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [occupiedRooms, setOccupiedRooms] = useState<RoomDTO[]>([]);
   const [tablesList, setTablesList] = useState<{ id: string; tableNumber: string; section?: string; status: string }[]>([]);
   const [targetMode, setTargetMode] = useState<"dine_in" | "room" | "takeaway">(
@@ -44,7 +45,10 @@ export const POSModal: React.FC<POSModalProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setSearchQuery("");
+      return;
+    }
 
     // Load Menu
     fetch("/api/v1/orders/menu")
@@ -181,9 +185,16 @@ export const POSModal: React.FC<POSModalProps> = ({
     }
   };
 
-  const filteredItems = activeCategory === "all"
-    ? menuItems
-    : menuItems.filter(m => m.categoryId === activeCategory);
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const filteredItems = menuItems.filter(m => {
+    const matchesCategory = activeCategory === "all" || m.categoryId === activeCategory;
+    if (!matchesCategory) return false;
+    if (!trimmedQuery) return true;
+    return (
+      m.name.toLowerCase().includes(trimmedQuery) ||
+      (m.categoryName || "").toLowerCase().includes(trimmedQuery)
+    );
+  });
 
   return (
     <Dialog
@@ -282,6 +293,28 @@ export const POSModal: React.FC<POSModalProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {/* Menu Items (2 cols) */}
           <div className="lg:col-span-2 space-y-3">
+            {/* Search Bar */}
+            <div className="relative">
+              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#6b7468]" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search dish or category (e.g. chicken, hilsa, roti, mocktail)..."
+                className="w-full pl-9 pr-8 py-2 text-xs bg-white border border-[#e1d8c6] rounded-xl focus:outline-hidden focus:ring-2 focus:ring-[#14307a]/25 focus:border-[#14307a] text-[#1b2a22]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear menu search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6b7468] hover:text-[#1b2a22] p-0.5 rounded cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+
             {/* Category Tabs */}
             <div className="flex gap-1.5 flex-wrap">
               <button
@@ -348,6 +381,20 @@ export const POSModal: React.FC<POSModalProps> = ({
                   </div>
                 </button>
               ))}
+              {filteredItems.length === 0 && (
+                <div className="col-span-2 sm:col-span-3 py-8 text-center text-xs text-[#6b7468] bg-[#f3ece0]/30 rounded-xl border border-dashed border-[#e1d8c6]">
+                  <div>No menu items match{trimmedQuery ? ` "${searchQuery.trim()}"` : ""}.</div>
+                  {activeCategory !== "all" && trimmedQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveCategory("all")}
+                      className="mt-2 px-3 py-1 rounded-lg bg-[#14307a] text-white font-semibold text-[11px] cursor-pointer"
+                    >
+                      Search in All Items
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
