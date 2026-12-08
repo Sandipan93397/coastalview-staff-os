@@ -366,6 +366,32 @@ export const InventoryPage: React.FC = () => {
     loadAll();
   };
 
+  const handleDeleteRecipe = async (recipeId: string, dishLabel: string) => {
+    if (!window.confirm(`Remove recipe for "${dishLabel}"?`)) return;
+    const res = await fetch(`/api/v1/inventory/recipes/${recipeId}`, { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return setError(data.error || "Failed to remove recipe");
+    setEditingDishKey(null);
+    showToast(`Removed recipe for ${dishLabel}`);
+    loadAll();
+  };
+
+  const handleClearAllRecipes = async () => {
+    if (
+      !window.confirm(
+        `Remove all ${recipes.length} recipe(s)? Dishes will no longer auto sell out until you create recipes manually.`
+      )
+    ) {
+      return;
+    }
+    const res = await fetch("/api/v1/inventory/recipes", { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return setError(data.error || "Failed to remove recipes");
+    setEditingDishKey(null);
+    showToast(`Removed ${data.deletedCount ?? recipes.length} recipe(s)`);
+    loadAll();
+  };
+
   const handleStartCount = async () => {
     const res = await fetch("/api/v1/inventory/counts", {
       method: "POST",
@@ -904,6 +930,15 @@ export const InventoryPage: React.FC = () => {
                               {isEditing ? "Cancel" : d.hasRecipe ? "Edit Recipe" : "Set Recipe"}
                             </Button>
                           )}
+                          {isManagerOrOwner && existingRecipe && (
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              onClick={() => handleDeleteRecipe(existingRecipe.id, d.dishName || existingRecipe.name)}
+                            >
+                              Remove
+                            </Button>
+                          )}
                         </div>
                       </div>
 
@@ -1297,7 +1332,14 @@ export const InventoryPage: React.FC = () => {
           <Card className="p-3 space-y-2">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <h2 className="text-sm font-bold text-[#14307a]">Active Recipes ({recipes.length})</h2>
-              <a href="/api/v1/inventory/recipes/csv-export" className="text-xs font-semibold text-[#14307a] underline">Export CSV</a>
+              <div className="flex items-center gap-2">
+                <a href="/api/v1/inventory/recipes/csv-export" className="text-xs font-semibold text-[#14307a] underline">Export CSV</a>
+                {recipes.length > 0 && (
+                  <Button size="sm" variant="destructive" onClick={handleClearAllRecipes}>
+                    Remove All Recipes
+                  </Button>
+                )}
+              </div>
             </div>
             {recipes.map(r => (
               <div key={r.id} className="border border-[#e1d8c6] rounded-lg p-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1307,9 +1349,18 @@ export const InventoryPage: React.FC = () => {
                     {r.lines.map((l: any) => `${l.ingredientName}: ${l.quantity_base} ${l.baseUnit}`).join(" · ")}
                   </div>
                 </div>
-                <div className="text-right">
-                  <div>Cost: {formatPaiseToINR(r.costPerPortionPaise)} · Price: {formatPaiseToINR(r.sellingPricePaise)}</div>
-                  <div className="font-semibold text-emerald-700">Margin: {formatPaiseToINR(r.marginPaise)} ({r.foodCostPct}% FC)</div>
+                <div className="flex items-center gap-3 justify-between sm:justify-end">
+                  <div className="text-right">
+                    <div>Cost: {formatPaiseToINR(r.costPerPortionPaise)} · Price: {formatPaiseToINR(r.sellingPricePaise)}</div>
+                    <div className="font-semibold text-emerald-700">Margin: {formatPaiseToINR(r.marginPaise)} ({r.foodCostPct}% FC)</div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => handleDeleteRecipe(r.id, r.name)}
+                  >
+                    Delete
+                  </Button>
                 </div>
               </div>
             ))}

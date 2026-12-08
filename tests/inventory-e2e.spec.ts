@@ -17,7 +17,7 @@ test.beforeAll(async () => {
   process.env.NODE_ENV = "test";
   db.reset();
   await seedDatabase(db, { forceSeedUsers: true });
-  ensureInventorySeeded(db);
+  ensureInventorySeeded(db, { seedWorkedExample: true });
 
   for (const email of ["owner@coastalview.local", "manager@coastalview.local"]) {
     const u = db.findUserByEmail(email);

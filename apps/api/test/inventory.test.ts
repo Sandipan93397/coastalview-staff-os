@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, vi, afterEach } from "vitest";
 import request from "supertest";
 import { app } from "../src/app.js";
-import { db } from "../src/db/client.js";
+import { db, MemoryDbClient } from "../src/db/client.js";
 import { seedDatabase } from "../src/db/seed.js";
 import { ensureInventorySeeded } from "../src/modules/inventory/inventory.seed.js";
 import {
@@ -45,7 +45,7 @@ describe("Inventory Management (Recipe-Based Stock & Automatic Sold-Out)", () =>
   beforeAll(async () => {
     db.reset();
     await seedDatabase(db, { forceSeedUsers: true });
-    ensureInventorySeeded(db);
+    ensureInventorySeeded(db, { seedWorkedExample: true });
 
     // Ensure cook@coastalview.local is marked lead_cook = true and cook2 is regular cook
     const leadCookUser = db.findUserByEmail("cook@coastalview.local");
@@ -113,7 +113,7 @@ describe("Inventory Management (Recipe-Based Stock & Automatic Sold-Out)", () =>
     db.data.recipes = [];
     db.data.recipeVersions = [];
     db.data.recipeLines = [];
-    ensureInventorySeeded(db);
+    ensureInventorySeeded(db, { seedWorkedExample: true });
 
     chickenId = db.data.inventoryItems!.find(i => i.code === "ing-chicken-raw")!.id;
     paneerId = db.data.inventoryItems!.find(i => i.code === "ing-paneer")!.id;
@@ -459,6 +459,130 @@ describe("Inventory Management (Recipe-Based Stock & Automatic Sold-Out)", () =>
       // Owner & Manager -> 200 on all
       expect((await request(app).get("/api/v1/inventory/reports").set("Cookie", ownerCookie)).status).toBe(200);
       expect((await request(app).get("/api/v1/inventory/reports").set("Cookie", managerCookie)).status).toBe(200);
+    });
+  });
+
+  describe("6. Recipe Deletion & Manual-Only Seeding", () => {
+    it("allows manager/owner to delete single or all recipes, blocks other roles, and skips auto-seeding when disabled", async () => {
+      // Ensure we have at least 2 recipes with 0 stock -> both auto-sold-out
+      db.data.stockLedger = [];
+      db.data.stockReservations = [];
+      await request(app)
+        .post("/api/v1/inventory/recipes")
+        .set("Cookie", managerCookie)
+        .send({ menuItemId: chilliChickenMenuId, lines: [{ inventoryItemId: chickenId, quantity: 250, unit: "g" }] });
+      await request(app)
+        .post("/api/v1/inventory/recipes")
+        .set("Cookie", managerCookie)
+        .send({ menuItemId: chickenFriedRiceId, lines: [{ inventoryItemId: chickenId, quantity: 250, unit: "g" }] });
+
+      const recipesBefore = await request(app).get("/api/v1/inventory/recipes").set("Cookie", managerCookie);
+      expect(recipesBefore.status).toBe(200);
+      expect(recipesBefore.body.recipes.length).toBeGreaterThanOrEqual(2);
+      const frRecipe = recipesBefore.body.recipes.find((r: any) => r.menu_item_id === chickenFriedRiceId);
+      expect(frRecipe).toBeDefined();
+
+      // Non-manager/owner blocked (even lead cook)
+      const freshLeadCookCookie = await loginAs("cook@coastalview.local", "Staff@123456");
+      expect((await request(app).delete(`/api/v1/inventory/recipes/${frRecipe.id}`).set("Cookie", freshLeadCookCookie)).status).toBe(403);
+      expect((await request(app).delete("/api/v1/inventory/recipes").set("Cookie", waiterCookie)).status).toBe(403);
+
+      // 404 on unknown recipe ID
+      expect((await request(app).delete("/api/v1/inventory/recipes/non_existent_id").set("Cookie", managerCookie)).status).toBe(404);
+
+      // Delete single recipe
+      const delOne = await request(app).delete(`/api/v1/inventory/recipes/${frRecipe.id}`).set("Cookie", managerCookie);
+      expect(delOne.status).toBe(200);
+      expect(delOne.body.deletedId).toBe(frRecipe.id);
+
+      const menuAfterOne = await request(app).get("/api/v1/orders/menu").set("Cookie", waiterCookie);
+      const frAfterOne = menuAfterOne.body.items.find((m: any) => m.id === chickenFriedRiceId);
+      expect(frAfterOne.hasRecipe).toBe(false);
+      expect(frAfterOne.isSoldOut).toBe(false);
+
+      // Clear all remaining recipes
+      const delAll = await request(app).delete("/api/v1/inventory/recipes").set("Cookie", ownerCookie);
+      expect(delAll.status).toBe(200);
+      expect(delAll.body.deletedCount).toBeGreaterThanOrEqual(1);
+      expect(db.data.recipes?.length).toBe(0);
+      expect(db.data.recipeVersions?.length).toBe(0);
+      expect(db.data.recipeLines?.length).toBe(0);
+
+      // ensureInventorySeeded with default options does not re-create recipes
+      ensureInventorySeeded(db);
+      expect(db.data.recipes?.length).toBe(0);
+
+      const menuAfterAll = await request(app).get("/api/v1/orders/menu").set("Cookie", waiterCookie);
+      const chilliAfterAll = menuAfterAll.body.items.find((m: any) => m.id === chilliChickenMenuId);
+      expect(chilliAfterAll.hasRecipe).toBe(false);
+      expect(chilliAfterAll.isSoldOut).toBe(false);
+    });
+
+    it("clears pre-existing recipes once outside test mode and preserves recipes created manually later", async () => {
+      const isolatedDb = new MemoryDbClient(":memory:");
+      isolatedDb.data.recipes = [
+        {
+          id: "rec_old_seed",
+          menu_item_id: "item_dry_chilly_chicken_6_pc",
+          variant_id: null,
+          option_id: null,
+          name: "CHILLI CHICKEN",
+          is_sub_recipe: false,
+          is_active: true,
+          needs_confirm: true,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        }
+      ];
+      isolatedDb.data.recipeVersions = [
+        {
+          id: "recv_old_1",
+          recipe_id: "rec_old_seed",
+          version_number: 1,
+          effective_from: new Date().toISOString(),
+          created_by: "system-seed",
+          created_at: new Date().toISOString()
+        }
+      ];
+      isolatedDb.data.recipeLines = [
+        {
+          id: "recl_old_1",
+          recipe_version_id: "recv_old_1",
+          inventory_item_id: "ing_chicken",
+          sub_recipe_id: null,
+          quantity_base: 250,
+          unit_label: "g",
+          needs_confirm: true
+        }
+      ];
+
+      const prevEnv = process.env.NODE_ENV;
+      try {
+        process.env.NODE_ENV = "development";
+        await seedDatabase(isolatedDb);
+        expect(isolatedDb.data.recipes?.length).toBe(0);
+        expect(isolatedDb.data.recipeVersions?.length).toBe(0);
+        expect(isolatedDb.data.recipeLines?.length).toBe(0);
+
+        // Manually created recipe after first startup survives subsequent restarts
+        isolatedDb.data.recipes!.push({
+          id: "rec_manual_1",
+          menu_item_id: "item_mutton_curry_kasa_4_pc",
+          variant_id: null,
+          option_id: null,
+          name: "Mutton Curry Kasa (4 pc.)",
+          is_sub_recipe: false,
+          is_active: true,
+          needs_confirm: false,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        });
+        await seedDatabase(isolatedDb);
+        expect(isolatedDb.data.recipes?.length).toBe(1);
+        expect(isolatedDb.data.recipes?.[0].id).toBe("rec_manual_1");
+      } finally {
+        process.env.NODE_ENV = prevEnv;
+      }
     });
   });
 });

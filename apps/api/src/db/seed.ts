@@ -637,5 +637,24 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     }
   }
 
+  // 14. One-time clear of initial/auto-seeded recipes outside test mode so staff can create recipes manually
+  const RECIPES_CLEARED_KEY = "inventory_recipes_cleared_manual_2026_12_08";
+  if (process.env.NODE_ENV !== "test" && !customDb.getSetting(RECIPES_CLEARED_KEY)) {
+    const clearedCount = (customDb.data.recipes || []).length;
+    customDb.data.recipes = [];
+    customDb.data.recipeVersions = [];
+    customDb.data.recipeLines = [];
+    customDb.insertSetting({
+      key: RECIPES_CLEARED_KEY,
+      value: JSON.stringify(true),
+      category: "inventory",
+      description: "One-time clear of initial recipes so recipes are created manually",
+      updated_at: now
+    });
+    if (clearedCount > 0) {
+      console.log(`Cleared ${clearedCount} initial/auto-seeded recipe(s) so recipes can be created manually.`);
+    }
+  }
+
   console.log("Database seeded: 16 rooms, 2 floors, room types, CA tax slabs, sample stays, F&B menu, tables, shifts.");
 }

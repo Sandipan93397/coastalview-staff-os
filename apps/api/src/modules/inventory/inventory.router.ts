@@ -448,6 +448,82 @@ inventoryRouter.post("/recipes/csv-import", requireInventoryManage, (req: Reques
   res.json({ dryRun: false, importedRecipes: groups.size, importedLines: parsed.length, errors: [] });
 });
 
+/** Removes the specified recipes along with their versions and ingredient/sub-recipe lines. */
+function deleteRecipesByIds(targetRecipeIds: Set<string>): number {
+  const existing = db.data.recipes || [];
+  if (targetRecipeIds.size === 0 || existing.length === 0) return 0;
+
+  const removedIds = new Set<string>();
+  db.data.recipes = existing.filter(r => {
+    if (targetRecipeIds.has(r.id)) {
+      removedIds.add(r.id);
+      return false;
+    }
+    return true;
+  });
+
+  if (removedIds.size === 0) return 0;
+
+  const removedVersionIds = new Set<string>();
+  db.data.recipeVersions = (db.data.recipeVersions || []).filter(v => {
+    if (removedIds.has(v.recipe_id)) {
+      removedVersionIds.add(v.id);
+      return false;
+    }
+    return true;
+  });
+
+  db.data.recipeLines = (db.data.recipeLines || []).filter(
+    l => !removedVersionIds.has(l.recipe_version_id) && !(l.sub_recipe_id && removedIds.has(l.sub_recipe_id))
+  );
+
+  return removedIds.size;
+}
+
+inventoryRouter.delete("/recipes", requireInventoryManage, (req: Request, res: Response) => {
+  ensureInventorySeeded(db);
+  const allIds = new Set((db.data.recipes || []).map(r => r.id));
+  const deletedCount = deleteRecipesByIds(allIds);
+
+  if (deletedCount > 0) {
+    logAudit({
+      userId: req.user?.id,
+      action: "inventory:recipes_cleared_all",
+      entityType: "recipe",
+      entityId: "all",
+      afterState: { deletedCount },
+      ipAddress: req.ip
+    });
+    reconcileInventoryAlerts(db);
+    db.save();
+  }
+
+  res.json({ success: true, deletedCount });
+});
+
+inventoryRouter.delete("/recipes/:id", requireInventoryManage, (req: Request, res: Response) => {
+  ensureInventorySeeded(db);
+  const recipeId = String(req.params.id);
+  const target = (db.data.recipes || []).find(r => r.id === recipeId);
+  if (!target) {
+    return res.status(404).json({ error: "Recipe not found." });
+  }
+
+  deleteRecipesByIds(new Set([recipeId]));
+  logAudit({
+    userId: req.user?.id,
+    action: "inventory:recipe_deleted",
+    entityType: "recipe",
+    entityId: recipeId,
+    beforeState: { menuItemId: target.menu_item_id, name: target.name },
+    ipAddress: req.ip
+  });
+  reconcileInventoryAlerts(db);
+  db.save();
+
+  res.json({ success: true, deletedId: recipeId });
+});
+
 // 5. Purchases & Suppliers
 inventoryRouter.get("/suppliers", requireInventoryManage, (_req: Request, res: Response) => {
   ensureInventorySeeded(db);

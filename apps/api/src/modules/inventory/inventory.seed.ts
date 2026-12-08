@@ -121,7 +121,10 @@ const STARTER_ITEMS: StarterItemSpec[] = [
   { code: "room-toothbrush-kit", name: "Toothbrush Kit", categoryKey: "room_consumables", stockUnit: "piece", baseUnit: "piece" }
 ];
 
-export function ensureInventorySeeded(customDb: LocalJsonDb): void {
+export function ensureInventorySeeded(
+  customDb: LocalJsonDb,
+  options?: { seedWorkedExample?: boolean }
+): void {
   const d = customDb.data;
   if (!d.inventoryCategories) d.inventoryCategories = [];
   if (!d.inventoryItems) d.inventoryItems = [];
@@ -201,9 +204,11 @@ export function ensureInventorySeeded(customDb: LocalJsonDb): void {
     }
   }
 
-  // 3. Seed Worked Example ONLY (marked CONFIRM): Chilli Chicken -> 250 g Chicken (raw)
+  // 3. Seed Worked Example ONLY when explicitly requested so menus
+  // stay available until staff manually configure recipes.
+  const shouldSeedWorkedExample = Boolean(options?.seedWorkedExample);
   const chickenItem = itemByCode.get("ing-chicken-raw");
-  if (chickenItem && d.menuItems && d.menuItems.length > 0) {
+  if (shouldSeedWorkedExample && chickenItem && d.menuItems && d.menuItems.length > 0) {
     const chilliTargets = d.menuItems.filter(
       m =>
         !m.is_deleted &&
