@@ -427,137 +427,278 @@ reportsRouter.post("/backups/restore", (req: Request, res: Response) => {
   }
 });
 
+function memberVaultUrls(memberId: string, memberDocs: any[]): { cropped: string | null; original: string | null } {
+  const docs = memberDocs.filter((d: any) => d.member_id === memberId);
+  if (docs.length === 0) return { cropped: null, original: null };
+  const frontDoc = docs.find((d: any) => String(d.doc_type || "").includes("front")) || docs[0];
+  const backDoc = docs.find((d: any) => d.id !== frontDoc?.id);
+  const toVaultKey = (doc: any) =>
+    doc?.storage_key ? `group-members/${String(doc.storage_key).replace(/\\/g, "/")}` : null;
+  const cropped = toVaultKey(frontDoc);
+  const original = toVaultKey(backDoc) || cropped;
+  return { cropped, original };
+}
+
+function normGuestName(val: string | null | undefined): string {
+  return String(val || "").trim().toLowerCase();
+}
+
 function resolveStayGuestDetails(stay: any, includeFullId = false) {
   const guests = db.getGuests();
   const occupants = db.data.stayOccupants || [];
   const stayOccs = occupants.filter(o => o.stay_id === stay.id);
 
-  let guestDetails = stayOccs.map(occ => {
-    const g = guests.find(gst => gst.id === occ.guest_id);
+  const groupRoom = (db.data.groupRooms || []).find(
+    (r: any) =>
+      r.stay_id === stay.id ||
+      (stay.group_booking_id &&
+        r.group_booking_id === stay.group_booking_id &&
+        (r.room_id === stay.room_id || String(r.room_number) === String(stay.room_number)))
+  );
+  const groupId = stay.group_booking_id || groupRoom?.group_booking_id || null;
+  const gb = groupId ? (db.data.groupBookings || []).find((g: any) => g.id === groupId) as any : undefined;
+
+  const allGroupMembers = groupId
+    ? (db.data.groupMembers || []).filter((m: any) => m.group_booking_id === groupId)
+    : [];
+  const roomMembers = allGroupMembers.filter(
+    (m: any) =>
+      (groupRoom && m.group_room_id === groupRoom.id) ||
+      (stay.room_id && m.room_id === stay.room_id) ||
+      (stay.room_number && m.room_number && String(m.room_number) === String(stay.room_number))
+  );
+  const memberDocs = db.data.memberDocuments || [];
+
+  const allGroupGuests = groupId
+    ? (db.data.groupGuests || []).filter((gg: any) => gg.group_booking_id === groupId)
+    : [];
+  const roomGroupGuests = allGroupGuests.filter(
+    (gg: any) =>
+      (groupRoom && gg.group_room_id === groupRoom.id) ||
+      (gg.room_number && stay.room_number && String(gg.room_number) === String(stay.room_number))
+  );
+
+  const onlineBooking = stay.reservation_id
+    ? (db.data.onlineBookingRequests || []).find((ob: any) => ob.assigned_reservation_id === stay.reservation_id)
+    : undefined;
+  const obGuests = onlineBooking
+    ? (db.data.bookingGuests || []).filter((bg: any) => bg.booking_request_id === onlineBooking.id)
+    : [];
+  const obDocs = db.data.bookingIdDocuments || [];
+
+  const findMatchingMember = (guestId: string | null | undefined, name: string, mobile?: string | null) => {
+    const cleanName = normGuestName(name);
+    const cleanMobile = mobile && mobile !== "N/A" ? String(mobile).trim() : "";
+    const matchIn = (list: any[]) =>
+      list.find(
+        m =>
+          (guestId && m.guest_id === guestId) ||
+          (cleanMobile && m.mobile && String(m.mobile).trim() === cleanMobile && normGuestName(m.full_name) === cleanName) ||
+          (cleanName && normGuestName(m.full_name) === cleanName)
+      );
+    return matchIn(roomMembers) || matchIn(allGroupMembers);
+  };
+
+  const findMatchingGroupGuest = (guestId: string | null | undefined, name: string, mobile?: string | null) => {
+    const cleanName = normGuestName(name);
+    const cleanMobile = mobile && mobile !== "N/A" ? String(mobile).trim() : "";
+    const matchIn = (list: any[]) =>
+      list.find(
+        gg =>
+          (guestId && gg.guest_id === guestId) ||
+          (cleanMobile && gg.mobile && String(gg.mobile).trim() === cleanMobile && normGuestName(gg.full_name) === cleanName) ||
+          (cleanName && normGuestName(gg.full_name) === cleanName)
+      );
+    return matchIn(roomGroupGuests) || matchIn(allGroupGuests);
+  };
+
+  const findMatchingOnlineDoc = (name: string) => {
+    if (obGuests.length === 0) return null;
+    const cleanName = normGuestName(name);
+    const bg = obGuests.find((x: any) => normGuestName(x.name) === cleanName) || (obGuests.length === 1 ? obGuests[0] : null);
+    if (!bg) return null;
+    const doc = obDocs.find((d: any) => d.booking_guest_id === bg.id);
+    return { bg, doc };
+  };
+
+  const buildUnifiedEntry = (opts: {
+    guest?: any;
+    member?: any;
+    groupGuest?: any;
+    role: string;
+    occDob?: string | null;
+    occIsUnder18?: boolean;
+  }) => {
+    const { guest, member, groupGuest, role, occDob, occIsUnder18 } = opts;
+    const name = guest?.full_name || member?.full_name || groupGuest?.full_name || "Guest";
+    const mobile = guest?.mobile || member?.mobile || groupGuest?.mobile || "N/A";
+    const obMatch = findMatchingOnlineDoc(name);
+    const bg = obMatch?.bg;
+    const obDoc = obMatch?.doc;
+    const mVault = member ? memberVaultUrls(member.id, memberDocs) : { cropped: null, original: null };
+
+    const encrypted =
+      guest?.id_number_encrypted ||
+      member?.id_number_encrypted ||
+      groupGuest?.id_number_encrypted ||
+      obDoc?.id_number_encrypted ||
+      null;
+    const maskedRaw =
+      guest?.id_number_masked ||
+      member?.id_number_masked ||
+      groupGuest?.id_number_masked ||
+      obDoc?.id_number_masked ||
+      null;
+    const idNumberFull = includeFullId ? decryptIdNumber(encrypted) : null;
+    const idNumberMasked = maskedRaw || (encrypted ? "••••••••" : "N/A");
+
+    const rawIdType =
+      (guest?.id_type && guest.id_type !== "N/A" ? guest.id_type : null) ||
+      (member?.id_type && member.id_type !== "N/A" ? member.id_type : null) ||
+      (groupGuest?.id_type && groupGuest.id_type !== "N/A" ? groupGuest.id_type : null) ||
+      (obDoc?.id_type && obDoc.id_type !== "N/A" ? obDoc.id_type : null);
+    const idType = rawIdType || (idNumberFull || (idNumberMasked && idNumberMasked !== "N/A") ? "ID Document" : "N/A");
+
+    const dob = occDob || guest?.dob || member?.dob || groupGuest?.dob || bg?.date_of_birth || null;
+    const age = guest?.age ?? member?.age ?? groupGuest?.age ?? bg?.age ?? null;
+    const gender = guest?.gender || member?.gender || bg?.gender || "Not Specified";
+    const nationality = guest?.nationality || member?.nationality || groupGuest?.nationality || bg?.nationality || "Indian";
+
+    const idPhotoCroppedUrl =
+      guest?.id_photo_cropped_url ||
+      mVault.cropped ||
+      obDoc?.vault_cropped_key ||
+      groupGuest?.id_image_path ||
+      null;
+    const idPhotoOriginalUrl =
+      guest?.id_photo_original_url ||
+      mVault.original ||
+      obDoc?.vault_original_key ||
+      idPhotoCroppedUrl;
+
     return {
-      guestId: occ.guest_id,
-      name: g?.full_name || "Unknown",
-      mobile: g?.mobile || "N/A",
-      dob: occ.dob || g?.dob || null,
-      age: g?.age || null,
-      gender: g?.gender || "Not Specified",
-      nationality: g?.nationality || "Indian",
-      idType: g?.id_type || "N/A",
-      idNumberMasked: g?.id_number_masked || (g?.id_number_encrypted ? "••••••••" : "N/A"),
-      idNumberFull: includeFullId ? decryptIdNumber(g?.id_number_encrypted) : null,
-      idPhotoCroppedUrl: g?.id_photo_cropped_url || null,
-      idPhotoOriginalUrl: g?.id_photo_original_url || null,
-      role: occ.role || "Guest",
-      isUnder18: occ.is_under_18
+      guestId: guest?.id || member?.guest_id || member?.id || groupGuest?.guest_id || groupGuest?.id || null,
+      name,
+      mobile,
+      dob,
+      age,
+      gender,
+      nationality,
+      idType,
+      idNumberMasked,
+      idNumberFull,
+      idPhotoCroppedUrl,
+      idPhotoOriginalUrl,
+      role,
+      isUnder18:
+        occIsUnder18 !== undefined
+          ? occIsUnder18
+          : member
+          ? Boolean(member.is_under_18 || member.guest_category === "child")
+          : groupGuest
+          ? Boolean(groupGuest.guest_category === "child")
+          : age !== null && age !== undefined
+          ? Number(age) < 18
+          : false
     };
+  };
+
+  const guestDetails: any[] = stayOccs.map(occ => {
+    const g = guests.find(gst => gst.id === occ.guest_id);
+    const name = g?.full_name || "Unknown";
+    const mobile = g?.mobile || null;
+    return buildUnifiedEntry({
+      guest: g,
+      member: findMatchingMember(occ.guest_id, name, mobile),
+      groupGuest: findMatchingGroupGuest(occ.guest_id, name, mobile),
+      role: occ.role || "Guest",
+      occDob: occ.dob || null,
+      occIsUnder18: occ.is_under_18
+    });
   });
 
   // Fallback 1: direct stay.guest_id
   if (guestDetails.length === 0 && stay.guest_id) {
     const g = guests.find(gst => gst.id === stay.guest_id);
     if (g) {
-      guestDetails.push({
-        guestId: g.id,
-        name: g.full_name || "Guest",
-        mobile: g.mobile || "N/A",
-        dob: g.dob || null,
-        age: g.age || null,
-        gender: g.gender || "Not Specified",
-        nationality: g.nationality || "Indian",
-        idType: g.id_type || "N/A",
-        idNumberMasked: g.id_number_masked || (g.id_number_encrypted ? "••••••••" : "N/A"),
-        idNumberFull: includeFullId ? decryptIdNumber(g.id_number_encrypted) : null,
-        idPhotoCroppedUrl: g.id_photo_cropped_url || null,
-        idPhotoOriginalUrl: g.id_photo_original_url || null,
-        role: "Lead",
-        isUnder18: g.age !== null && g.age !== undefined ? Number(g.age) < 18 : false
-      });
+      guestDetails.push(
+        buildUnifiedEntry({
+          guest: g,
+          member: findMatchingMember(g.id, g.full_name, g.mobile),
+          groupGuest: findMatchingGroupGuest(g.id, g.full_name, g.mobile),
+          role: "Lead"
+        })
+      );
     }
   }
 
-  // Fallback 2: Group Booking stays (groupMembers + memberDocuments, groupGuests, or lead guest)
-  if (guestDetails.length === 0) {
-    const groupRoom = (db.data.groupRooms || []).find((r: any) => r.stay_id === stay.id);
-    const groupId = stay.group_booking_id || groupRoom?.group_booking_id;
-    if (groupId) {
-      const gb = (db.data.groupBookings || []).find((g: any) => g.id === groupId) as any;
-      const roomMembers = (db.data.groupMembers || []).filter(
-        (m: any) =>
-          m.group_booking_id === groupId &&
-          (m.room_id === stay.room_id || String(m.room_number) === String(stay.room_number))
-      );
+  // Merge room-assigned Group Members & Rooming List guests (even if stayOccupants already existed)
+  if (groupId) {
+    const seenKeys = new Set(
+      guestDetails.map(d => (d.guestId ? `id:${d.guestId}` : `name:${normGuestName(d.name)}`))
+    );
+    const seenNames = new Set(guestDetails.map(d => normGuestName(d.name)));
 
-      if (roomMembers.length > 0) {
-        const memberDocs = db.data.memberDocuments || [];
-        guestDetails = roomMembers.map((m: any, idx: number) => {
-          const docs = memberDocs.filter((d: any) => d.member_id === m.id);
-          const frontDoc = docs.find((d: any) => String(d.doc_type || "").includes("front")) || docs[0];
-          const backDoc = docs.find((d: any) => d.id !== frontDoc?.id);
-          const toVaultKey = (doc: any) =>
-            doc?.storage_key ? `group-members/${String(doc.storage_key).replace(/\\/g, "/")}` : null;
-          return {
-            guestId: m.guest_id || m.id,
-            name: m.full_name || "Guest",
-            mobile: m.mobile || "N/A",
-            dob: m.dob || null,
-            age: m.age || null,
-            gender: m.gender || "Not Specified",
-            nationality: m.nationality || "Indian",
-            idType: m.id_type || "N/A",
-            idNumberMasked: m.id_number_masked || "N/A",
-            idNumberFull: includeFullId ? decryptIdNumber(m.id_number_encrypted) : null,
-            idPhotoCroppedUrl: toVaultKey(frontDoc),
-            idPhotoOriginalUrl: toVaultKey(backDoc) || toVaultKey(frontDoc),
-            role: idx === 0 ? "Lead" : "Guest",
-            isUnder18: Boolean(m.is_under_18 || m.guest_category === "child")
-          };
-        });
-      } else {
-        const roomGuests = (db.data.groupGuests || []).filter(
-          (gg: any) =>
-            gg.group_booking_id === groupId &&
-            ((groupRoom && gg.group_room_id === groupRoom.id) || gg.is_lead)
-        );
-        if (roomGuests.length > 0) {
-          guestDetails = roomGuests.map((gg: any) => {
-            const g = gg.guest_id ? guests.find(gst => gst.id === gg.guest_id) : null;
-            return {
-              guestId: gg.guest_id || gg.id,
-              name: g?.full_name || gg.full_name || "Guest",
-              mobile: g?.mobile || gg.mobile || "N/A",
-              dob: g?.dob || null,
-              age: gg.age || g?.age || null,
-              gender: g?.gender || "Not Specified",
-              nationality: gg.nationality || g?.nationality || "Indian",
-              idType: gg.id_type || g?.id_type || "N/A",
-              idNumberMasked: gg.id_number_masked || g?.id_number_masked || "N/A",
-              idNumberFull: includeFullId ? decryptIdNumber(gg.id_number_encrypted || g?.id_number_encrypted) : null,
-              idPhotoCroppedUrl: g?.id_photo_cropped_url || null,
-              idPhotoOriginalUrl: g?.id_photo_original_url || null,
-              role: gg.is_lead ? "Lead" : "Guest",
-              isUnder18: Boolean(gg.guest_category === "child")
-            };
-          });
-        } else if (gb?.lead_guest_id) {
-          const g = guests.find(gst => gst.id === gb.lead_guest_id);
-          if (g) {
-            guestDetails.push({
-              guestId: g.id,
-              name: g.full_name || "Guest",
-              mobile: g.mobile || "N/A",
-              dob: g.dob || null,
-              age: g.age || null,
-              gender: g.gender || "Not Specified",
-              nationality: g.nationality || "Indian",
-              idType: g.id_type || "N/A",
-              idNumberMasked: g.id_number_masked || (g.id_number_encrypted ? "••••••••" : "N/A"),
-              idNumberFull: includeFullId ? decryptIdNumber(g.id_number_encrypted) : null,
-              idPhotoCroppedUrl: g.id_photo_cropped_url || null,
-              idPhotoOriginalUrl: g.id_photo_original_url || null,
-              role: "Lead",
-              isUnder18: g.age !== null && g.age !== undefined ? Number(g.age) < 18 : false
-            });
-          }
+    for (const m of roomMembers) {
+      const mKey = m.guest_id ? `id:${m.guest_id}` : `name:${normGuestName(m.full_name)}`;
+      const mName = normGuestName(m.full_name);
+      if (seenKeys.has(mKey) || (mName && seenNames.has(mName))) continue;
+      const g = m.guest_id ? guests.find(gst => gst.id === m.guest_id) : undefined;
+      guestDetails.push(
+        buildUnifiedEntry({
+          guest: g,
+          member: m,
+          groupGuest: findMatchingGroupGuest(m.guest_id, m.full_name, m.mobile),
+          role: m.is_lead || guestDetails.length === 0 ? "Lead" : "Guest"
+        })
+      );
+      seenKeys.add(mKey);
+      if (mName) seenNames.add(mName);
+    }
+
+    for (const gg of roomGroupGuests) {
+      const ggKey = gg.guest_id ? `id:${gg.guest_id}` : `name:${normGuestName(gg.full_name)}`;
+      const ggName = normGuestName(gg.full_name);
+      if (seenKeys.has(ggKey) || (ggName && seenNames.has(ggName))) continue;
+      const g = gg.guest_id ? guests.find(gst => gst.id === gg.guest_id) : undefined;
+      guestDetails.push(
+        buildUnifiedEntry({
+          guest: g,
+          member: findMatchingMember(gg.guest_id, gg.full_name, gg.mobile),
+          groupGuest: gg,
+          role: gg.is_lead || guestDetails.length === 0 ? "Lead" : "Guest"
+        })
+      );
+      seenKeys.add(ggKey);
+      if (ggName) seenNames.add(ggName);
+    }
+
+    // Fallback 2: group lead guest if stay had no stayOccupants and no room members/guests
+    if (guestDetails.length === 0) {
+      const leadGuests = allGroupGuests.filter((gg: any) => gg.is_lead);
+      if (leadGuests.length > 0) {
+        for (const gg of leadGuests) {
+          const g = gg.guest_id ? guests.find(gst => gst.id === gg.guest_id) : undefined;
+          guestDetails.push(
+            buildUnifiedEntry({
+              guest: g,
+              member: findMatchingMember(gg.guest_id, gg.full_name, gg.mobile),
+              groupGuest: gg,
+              role: "Lead"
+            })
+          );
+        }
+      } else if (gb?.lead_guest_id) {
+        const g = guests.find(gst => gst.id === gb.lead_guest_id);
+        if (g) {
+          guestDetails.push(
+            buildUnifiedEntry({
+              guest: g,
+              member: findMatchingMember(g.id, g.full_name, g.mobile),
+              groupGuest: findMatchingGroupGuest(g.id, g.full_name, g.mobile),
+              role: "Lead"
+            })
+          );
         }
       }
     }

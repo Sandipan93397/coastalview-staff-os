@@ -651,7 +651,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                   sex: p.sex || guestItem.sex,
                   nationality: p.nationality || guestItem.nationality,
                   idType: p.idType || guestItem.idType,
-                  idNumber: p.idNumberMasked || p.idNumber || guestItem.idNumber,
+                  idNumber: p.idNumber || p.idNumberMasked || guestItem.idNumber,
                   idPhotoUrl: scan.croppedImageData,
                   idPhotoCroppedUrl: scan.croppedImageData,
                   idPhotoOriginalUrl: scan.imageData,

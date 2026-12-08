@@ -6,6 +6,8 @@ import { app } from "../src/app.js";
 import { db } from "../src/db/client.js";
 import { seedDatabase } from "../src/db/seed.js";
 import { createEncryptedBackup, restoreEncryptedBackup } from "../src/services/backup.service.js";
+import { createGroupBooking, checkInGroup } from "../src/modules/group-bookings/group-bookings.service.js";
+import { upsertGroupMember, uploadMemberDocument } from "../src/modules/group-bookings/group-members.service.js";
 
 describe("Stage 9: Reports, Backups, Security Hardening & VPS Verification Tests", () => {
   let managerCookie: string[];
@@ -206,5 +208,172 @@ describe("Stage 9: Reports, Backups, Security Hardening & VPS Verification Tests
 
     expect(traversalRes.status).toBe(403);
     expect(traversalRes.body.error).toContain("Access denied");
+  });
+
+  it("9. Guest Register merges Group Members/Documents & updates returning guest IDs without overwriting with masked values", async () => {
+    const mgrRes = await request(app)
+      .post("/api/v1/auth/login")
+      .send({ email: "manager@coastalview.local", password: "Manager@123456" });
+    expect(mgrRes.status).toBe(200);
+    const actualManagerCookie = mgrRes.headers["set-cookie"];
+
+    // 1. Existing guest without ID (like created via reservation) gets updated when Group Booking supplies ID
+    db.insertGuest({
+      id: "gst_dipanjan_no_id",
+      full_name: "Dipanjan Das",
+      mobile: "8585086393",
+      visits_count: 1,
+      created_at: new Date().toISOString()
+    });
+    const freeRooms = db.getRooms().filter(r => r.status === "available");
+    expect(freeRooms.length).toBeGreaterThanOrEqual(4);
+
+    const grp1 = createGroupBooking({
+      saveMode: "confirmed",
+      leadGuest: {
+        fullName: "Dipanjan Das",
+        mobile: "8585086393",
+        idType: "Voter ID",
+        idNumber: "PRB1024488"
+      },
+      billToType: "lead_guest",
+      purpose: "leisure",
+      source: "phone",
+      checkInAt: "2026-12-10T12:00:00+05:30",
+      checkOutAt: "2026-12-11T09:30:00+05:30",
+      rooms: [{ roomId: freeRooms[0].id }]
+    });
+    checkInGroup(grp1.group.id, { skipIdReason: "Desk check-in" });
+
+    // 2. Group checked in WITHOUT lead ID, then member ID + photo added in Members tab
+    const grp2 = createGroupBooking({
+      saveMode: "confirmed",
+      leadGuest: { fullName: "Susmita Basak", mobile: "7003599287" },
+      billToType: "lead_guest",
+      purpose: "leisure",
+      source: "phone",
+      checkInAt: "2026-12-10T12:00:00+05:30",
+      checkOutAt: "2026-12-11T09:30:00+05:30",
+      rooms: [{ roomId: freeRooms[1].id }]
+    });
+    const checkedGrp2 = checkInGroup(grp2.group.id, { skipIdReason: "Pending desk" });
+    const grp2StayId = checkedGrp2.rooms[0].stay_id;
+
+    const mbr = upsertGroupMember(grp2.group.id, {
+      full_name: "Susmita Companion",
+      group_room_id: checkedGrp2.rooms[0].id,
+      id_type: "Passport",
+      idNumber: "P9988776"
+    });
+    const validJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString("base64");
+    uploadMemberDocument(grp2.group.id, mbr.id, {
+      docType: "id_front",
+      mimeType: "image/jpeg",
+      contentBase64: validJpg
+    });
+
+    // 3. Returning guest checked in via Front Desk Check-in updates ID and ignores masked placeholder on re-checkin
+    db.insertGuest({
+      id: "gst_returning_checkin",
+      full_name: "Arjun Bose",
+      mobile: "9830099988",
+      visits_count: 1,
+      created_at: new Date().toISOString()
+    });
+    const checkin1 = db.completeCheckin(
+      [
+        {
+          roomId: freeRooms[2].id,
+          roomNumber: freeRooms[2].room_number,
+          rentPerNightPaise: 250000,
+          discount: 0,
+          discountType: "%",
+          gstInclusive: false,
+          gstPercent: 5,
+          checkInDate: "2026-12-12",
+          checkOutDate: "2026-12-13",
+          bedChargePaise: 0,
+          bedChargeMode: "fixed",
+          otherChargePaise: 0,
+          otherChargeMode: "fixed",
+          guests: [
+            {
+              role: "Lead",
+              name: "Arjun Bose",
+              mobile: "9830099988",
+              sex: "Male",
+              nationality: "Indian",
+              idType: "Driving License",
+              idNumber: "DL-WB-99887766",
+              idPhotoUrl: "ID-Vault/stays/2026-12-12/arjun_crop.jpg"
+            }
+          ]
+        }
+      ],
+      0,
+      "Cash"
+    );
+    // Simulate re-checkin with masked string (as if auto-filled from search-guest)
+    db.completeCheckin(
+      [
+        {
+          roomId: freeRooms[3].id,
+          roomNumber: freeRooms[3].room_number,
+          rentPerNightPaise: 250000,
+          discount: 0,
+          discountType: "%",
+          gstInclusive: false,
+          gstPercent: 5,
+          checkInDate: "2026-12-14",
+          checkOutDate: "2026-12-15",
+          bedChargePaise: 0,
+          bedChargeMode: "fixed",
+          otherChargePaise: 0,
+          otherChargeMode: "fixed",
+          guests: [
+            {
+              role: "Lead",
+              name: "Arjun Bose",
+              mobile: "9830099988",
+              sex: "Male",
+              nationality: "Indian",
+              idType: "Driving License",
+              idNumber: "••••••••7766"
+            }
+          ]
+        }
+      ],
+      0,
+      "Cash"
+    );
+
+    const regRes = await request(app)
+      .get("/api/v1/reports/guest-register")
+      .set("Cookie", actualManagerCookie);
+    expect(regRes.status).toBe(200);
+
+    const grp1Row = regRes.body.register.find((r: any) => r.roomNumber === freeRooms[0].room_number);
+    expect(grp1Row.occupants[0].idType).toBe("Voter ID");
+    expect(grp1Row.occupants[0].idNumberFull).toBe("PRB1024488");
+
+    const grp2Row = regRes.body.register.find((r: any) => r.stayId === grp2StayId);
+    const companion = grp2Row.occupants.find((o: any) => o.name === "Susmita Companion");
+    expect(companion).toBeDefined();
+    expect(companion.idType).toBe("Passport");
+    expect(companion.idNumberFull).toBe("P9988776");
+    expect(companion.idPhotoCroppedUrl).toContain("group-members/");
+
+    const vaultImgRes = await request(app)
+      .get("/api/v1/reports/vault-image")
+      .set("Cookie", actualManagerCookie)
+      .query({ fileKey: companion.idPhotoCroppedUrl });
+    expect(vaultImgRes.status).toBe(200);
+    expect(vaultImgRes.headers["content-type"]).toContain("image/jpeg");
+
+    fs.rmSync(path.resolve(process.cwd(), "vault", "group-members", grp2.group.id), { recursive: true, force: true });
+
+    const arjunRow = regRes.body.register.find((r: any) => r.stayId === checkin1.stayIds[0]);
+    expect(arjunRow.occupants[0].idType).toBe("Driving License");
+    expect(arjunRow.occupants[0].idNumberFull).toBe("DL-WB-99887766");
   });
 });

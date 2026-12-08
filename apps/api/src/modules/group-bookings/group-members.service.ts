@@ -123,12 +123,42 @@ export function upsertGroupMember(
     }
   }
 
+  const assignedRoom = payload.group_room_id
+    ? (db.data.groupRooms || []).find((r: any) => r.id === payload.group_room_id && r.group_booking_id === groupId)
+    : undefined;
+
+  const syncLinkedGuest = (memberObj: any) => {
+    const cleanId = payload.idNumber?.trim();
+    if (!cleanId) return;
+    let linkedGuest = memberObj.guest_id
+      ? db.findGuestById(memberObj.guest_id)
+      : memberObj.is_lead && gb.lead_guest_id
+      ? db.findGuestById(gb.lead_guest_id)
+      : undefined;
+    if (!linkedGuest && memberObj.mobile) {
+      linkedGuest = db.getGuests().find(
+        g => g.mobile === String(memberObj.mobile).trim() && g.full_name.trim().toLowerCase() === memberObj.full_name.trim().toLowerCase()
+      );
+    }
+    if (linkedGuest) {
+      memberObj.guest_id = linkedGuest.id;
+      linkedGuest.id_type = memberObj.id_type || linkedGuest.id_type || "ID Document";
+      linkedGuest.id_number_masked = memberObj.id_number_masked;
+      linkedGuest.id_number_encrypted = memberObj.id_number_encrypted;
+      if (memberObj.dob && !linkedGuest.dob) linkedGuest.dob = memberObj.dob;
+      if (memberObj.age !== null && memberObj.age !== undefined && linkedGuest.age == null) linkedGuest.age = memberObj.age;
+      if (memberObj.gender && !linkedGuest.gender) linkedGuest.gender = memberObj.gender;
+    }
+  };
+
   const now = new Date().toISOString();
   if (payload.id) {
     const existing = (db.data.groupMembers || []).find((m: any) => m.id === payload.id && m.group_booking_id === groupId);
     if (!existing) throw new Error("Member not found.");
     Object.assign(existing, {
       ...payload,
+      room_id: assignedRoom?.room_id ?? existing.room_id ?? null,
+      room_number: assignedRoom?.room_number ?? existing.room_number ?? null,
       age: computedAge,
       id_number_masked: masked || existing.id_number_masked,
       id_number_encrypted: payload.idNumber ? encryptId(payload.idNumber) : existing.id_number_encrypted,
@@ -137,6 +167,7 @@ export function upsertGroupMember(
       duplicate_warning: duplicateWarning ?? existing.duplicate_warning,
       updated_at: now
     });
+    syncLinkedGuest(existing);
     db.save();
     return existing;
   }
@@ -145,7 +176,9 @@ export function upsertGroupMember(
     id: "gmbr_" + crypto.randomUUID(),
     group_booking_id: groupId,
     group_room_id: payload.group_room_id || null,
-    guest_id: null,
+    room_id: assignedRoom?.room_id || null,
+    room_number: assignedRoom?.room_number || null,
+    guest_id: payload.is_lead ? (gb.lead_guest_id || null) : null,
     full_name: payload.full_name.trim(),
     mobile: payload.mobile || null,
     email: payload.email || null,
@@ -172,6 +205,7 @@ export function upsertGroupMember(
     created_at: now,
     updated_at: now
   };
+  syncLinkedGuest(member);
   db.data.groupMembers!.push(member);
   db.save();
   logAudit({ userId: staffUserId, action: "group_member:upserted", entityType: "group_booking", entityId: groupId, reason: `Saved member ${member.full_name}` });

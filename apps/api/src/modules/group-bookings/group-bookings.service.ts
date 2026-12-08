@@ -442,6 +442,7 @@ function resolveOrCreateLeadGuest(lead: CreateGroupBookingPayload["leadGuest"]):
     throw new Error("A minor (< 18) can never be the Lead Guest.");
   }
   let guest = lead.id ? db.findGuestById(lead.id) : db.getGuests().find(g => g.mobile === lead.mobile.trim());
+  const trimmedId = lead.idNumber?.trim() || "";
   if (!guest) {
     guest = {
       id: "gst_" + crypto.randomUUID(),
@@ -451,9 +452,9 @@ function resolveOrCreateLeadGuest(lead: CreateGroupBookingPayload["leadGuest"]):
       address: lead.address || null,
       age: lead.age ?? null,
       dob: lead.dob || null,
-      id_type: lead.idType || null,
-      id_number_masked: maskIdNumber(lead.idNumber),
-      id_number_encrypted: encryptSensitiveField(lead.idNumber),
+      id_type: trimmedId ? (lead.idType || "ID Document") : null,
+      id_number_masked: maskIdNumber(trimmedId),
+      id_number_encrypted: encryptSensitiveField(trimmedId),
       visits_count: 1,
       created_at: new Date().toISOString()
     } as any;
@@ -462,6 +463,16 @@ function resolveOrCreateLeadGuest(lead: CreateGroupBookingPayload["leadGuest"]):
     guest.full_name = lead.fullName.trim();
     if (lead.email !== undefined) guest.email = lead.email || null;
     if (lead.address !== undefined) (guest as any).address = lead.address || null;
+    if (lead.age !== undefined && lead.age !== null) guest.age = lead.age;
+    if (lead.dob) guest.dob = lead.dob;
+    if (trimmedId) {
+      guest.id_type = lead.idType || guest.id_type || "ID Document";
+      guest.id_number_masked = maskIdNumber(trimmedId);
+      guest.id_number_encrypted = encryptSensitiveField(trimmedId);
+    } else if (lead.idType && !guest.id_type && guest.id_number_masked) {
+      guest.id_type = lead.idType;
+    }
+    db.save();
   }
   return guest!;
 }
@@ -1676,8 +1687,34 @@ export function checkInGroup(
     } as any);
 
     // Sync stayOccupants so police register & room folio lookups work uniformly
+    const roomMembers = (db.data.groupMembers || []).filter(
+      (m: any) =>
+        m.group_booking_id === groupId &&
+        (m.group_room_id === roomLine.id || m.room_id === room.id || String(m.room_number) === String(room.room_number))
+    );
     for (const gg of effectiveGuests) {
-      const gidToLink = gg.guest_id || gb.lead_guest_id;
+      let gidToLink = gg.guest_id;
+      if (!gidToLink && gg.id_number_encrypted) {
+        // Ensure a rooming-list guest with an ID gets a linked guest record
+        const createdOccGuest: any = {
+          id: "gst_" + crypto.randomUUID(),
+          full_name: gg.full_name,
+          mobile: gg.mobile || "",
+          dob: gg.dob || null,
+          age: gg.age ?? null,
+          nationality: gg.nationality || "Indian",
+          id_type: gg.id_type || "ID Document",
+          id_number_masked: gg.id_number_masked || null,
+          id_number_encrypted: gg.id_number_encrypted,
+          is_under_18: gg.guest_category === "child" || (gg.age !== null && gg.age !== undefined && Number(gg.age) < 18),
+          visits_count: 1,
+          created_at: now
+        };
+        db.insertGuest(createdOccGuest);
+        gg.guest_id = createdOccGuest.id;
+        gidToLink = createdOccGuest.id;
+      }
+      gidToLink = gidToLink || gb.lead_guest_id;
       if (gidToLink) {
         db.data.stayOccupants.push({
           id: "occ_" + crypto.randomUUID(),
@@ -1691,12 +1728,18 @@ export function checkInGroup(
     }
 
     // Sync v2 groupMembers assigned to this room
-    for (const m of (db.data.groupMembers || []) as any[]) {
-      if (
-        m.group_booking_id === groupId &&
-        (m.room_id === room.id || String(m.room_number) === String(room.room_number)) &&
-        m.arrival_status !== "checked_in"
-      ) {
+    for (const m of roomMembers as any[]) {
+      if (m.guest_id && !db.data.stayOccupants.some(o => o.stay_id === stayId && o.guest_id === m.guest_id)) {
+        db.data.stayOccupants.push({
+          id: "occ_" + crypto.randomUUID(),
+          stay_id: stayId,
+          guest_id: m.guest_id,
+          role: m.is_lead ? "Lead" : "Guest",
+          is_under_18: Boolean(m.is_under_18 || m.guest_category === "child"),
+          created_at: now
+        } as any);
+      }
+      if (m.arrival_status !== "checked_in") {
         m.arrival_status = "checked_in";
         m.checked_in_at = now;
       }

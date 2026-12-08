@@ -2567,6 +2567,40 @@ export class MemoryDbClient {
   // Guests
   getGuests(): GuestRecord[] { return [...this.data.guests]; }
   findGuestById(id: string): GuestRecord | undefined { return this.data.guests.find(g => g.id === id); }
+  private isMaskedIdPlaceholder(raw: string): boolean {
+    return /^(?:[•*]+|X{3,})[A-Za-z0-9-]{0,4}$/.test(raw.trim());
+  }
+
+  private syncGuestIdentityFromInput(guest: GuestRecord, input: any, computedAge: number | null) {
+    if (input.dob) guest.dob = input.dob;
+    if (computedAge !== null && computedAge !== undefined) {
+      guest.age = computedAge;
+      guest.is_under_18 = computedAge < 18;
+    }
+    if (input.sex) guest.gender = input.sex;
+    if (input.nationality) guest.nationality = input.nationality;
+    if (input.linkedAdultGuestName) guest.linked_adult_guest_name = input.linkedAdultGuestName;
+
+    const rawId = typeof input.idNumber === "string" ? input.idNumber.trim() : "";
+    if (rawId && !this.isMaskedIdPlaceholder(rawId)) {
+      guest.id_type = input.idType || guest.id_type || "ID Document";
+      guest.id_number_encrypted = `enc_${rawId}`;
+      guest.id_number_masked = rawId.slice(-4).padStart(rawId.length, "•");
+    } else {
+      if (rawId && !guest.id_number_masked) {
+        guest.id_number_masked = rawId;
+      }
+      if (input.idType && (!guest.id_type || guest.id_type === "ID Document")) {
+        guest.id_type = input.idType;
+      }
+    }
+
+    const croppedUrl = input.idPhotoCroppedUrl || input.idPhotoUrl || null;
+    const originalUrl = input.idPhotoOriginalUrl || null;
+    if (croppedUrl) guest.id_photo_cropped_url = croppedUrl;
+    if (originalUrl) guest.id_photo_original_url = originalUrl;
+  }
+
   findGuestByMobile(mobile: string): GuestRecord | undefined { return this.data.guests.find(g => g.mobile === mobile); }
   findGuestByMobileAndName(mobile: string, name: string): GuestRecord | undefined {
     const cleanMobile = mobile.trim();
@@ -2881,7 +2915,7 @@ export class MemoryDbClient {
       ? calculateAgeFromDob(firstLead.dob, firstAlloc.checkInDate)
       : (firstLead.age ? Number(firstLead.age) : null);
 
-    let primaryGuest = this.findGuestByMobileAndName(firstLead.mobile, firstLead.name);
+    let primaryGuest = firstLead.mobile?.trim() ? this.findGuestByMobileAndName(firstLead.mobile, firstLead.name) : undefined;
     if (!primaryGuest) {
       primaryGuest = {
         id: "gst_" + crypto.randomUUID(),
@@ -2891,21 +2925,21 @@ export class MemoryDbClient {
         age: firstLeadAge,
         gender: firstLead.sex,
         nationality: firstLead.nationality,
-        id_type: firstLead.idType || "ID Document",
-        id_number_encrypted: firstLead.idNumber ? `enc_${firstLead.idNumber}` : null,
-        id_number_masked: firstLead.idNumber ? firstLead.idNumber.slice(-4).padStart(firstLead.idNumber.length, "•") : null,
-        id_photo_cropped_url: (firstLead as any).idPhotoCroppedUrl || firstLead.idPhotoUrl || null,
-        id_photo_original_url: (firstLead as any).idPhotoOriginalUrl || null,
+        id_type: firstLead.idNumber ? (firstLead.idType || "ID Document") : (firstLead.idType || null),
+        id_number_encrypted: null,
+        id_number_masked: null,
+        id_photo_cropped_url: null,
+        id_photo_original_url: null,
         is_under_18: firstLeadAge !== null ? firstLeadAge < 18 : false,
         linked_adult_guest_name: firstLead.linkedAdultGuestName || null,
         visits_count: 1,
         created_at: now
       };
+      this.syncGuestIdentityFromInput(primaryGuest, firstLead, firstLeadAge);
       this.insertGuest(primaryGuest);
     } else {
       primaryGuest.visits_count += 1;
-      if (firstLead.dob) primaryGuest.dob = firstLead.dob;
-      if (firstLeadAge !== null) primaryGuest.age = firstLeadAge;
+      this.syncGuestIdentityFromInput(primaryGuest, firstLead, firstLeadAge);
       this.save();
     }
 
@@ -3055,7 +3089,9 @@ export class MemoryDbClient {
           : (occupant.age ? Number(occupant.age) : null);
         const isMinor = occAge !== null ? occAge < 18 : false;
 
-        let occGuest = this.findGuestByMobileAndName(occupant.mobile, occupant.name);
+        let occGuest = occupant.mobile?.trim()
+          ? this.findGuestByMobileAndName(occupant.mobile, occupant.name)
+          : undefined;
         if (!occGuest) {
           occGuest = {
             id: "gst_" + crypto.randomUUID(),
@@ -3065,17 +3101,21 @@ export class MemoryDbClient {
             age: occAge,
             gender: occupant.sex,
             nationality: occupant.nationality,
-            id_type: occupant.idType || "ID Document",
-            id_number_encrypted: occupant.idNumber ? `enc_${occupant.idNumber}` : null,
-            id_number_masked: occupant.idNumber ? occupant.idNumber.slice(-4).padStart(occupant.idNumber.length, "•") : null,
-            id_photo_cropped_url: (occupant as any).idPhotoCroppedUrl || occupant.idPhotoUrl || null,
-            id_photo_original_url: (occupant as any).idPhotoOriginalUrl || null,
+            id_type: occupant.idNumber ? (occupant.idType || "ID Document") : (occupant.idType || null),
+            id_number_encrypted: null,
+            id_number_masked: null,
+            id_photo_cropped_url: null,
+            id_photo_original_url: null,
             is_under_18: isMinor,
             linked_adult_guest_name: occupant.linkedAdultGuestName || null,
             visits_count: 1,
             created_at: now
           };
+          this.syncGuestIdentityFromInput(occGuest, occupant, occAge);
           this.insertGuest(occGuest);
+        } else {
+          this.syncGuestIdentityFromInput(occGuest, occupant, occAge);
+          this.save();
         }
 
         this.data.stayOccupants.push({
