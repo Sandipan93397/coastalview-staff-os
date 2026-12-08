@@ -429,6 +429,75 @@ onlineBookingsRouter.post("/ota/import", requireAuth, requirePermission(Permissi
   }
 });
 
+// 2.3e Automatic OTA Email/Webhook Intake (e.g., Google Apps Script forwarding Goibibo/MMT emails)
+onlineBookingsRouter.post("/ota/webhook", (req: Request, res: Response) => {
+  const expectedSecret = process.env.OTA_WEBHOOK_SECRET;
+  if (expectedSecret) {
+    const provided = req.headers["x-ota-secret"] || req.query.secret || req.body?.secret;
+    if (provided !== expectedSecret) {
+      return res.status(401).json({ success: false, error: "Invalid OTA webhook secret." });
+    }
+  }
+
+  const { rawText, subject = "", source } = req.body || {};
+  const combined = `${subject}\n${rawText || ""}`.trim();
+  if (!combined) {
+    return res.status(400).json({ success: false, error: "rawText or subject is required." });
+  }
+
+  const roomTypes = db.getRoomTypes().map(rt => ({ id: rt.id, name: rt.name }));
+  const parsed = parseOtaBookingText(combined, roomTypes);
+  const cleanSource =
+    source && ["goibibo", "makemytrip", "ota"].includes(String(source)) ? String(source) : parsed.source;
+
+  try {
+    const booking = db.createOnlineBookingRequest(
+      {
+        externalReference: parsed.externalReference,
+        source: cleanSource as any,
+        roomTypeId: parsed.roomTypeId,
+        checkInDate: parsed.checkInDate,
+        checkOutDate: parsed.checkOutDate,
+        guestName: parsed.guestName || `${cleanSource.toUpperCase()} Guest (${parsed.externalReference})`,
+        guestPhone: parsed.guestPhone || "0000000000",
+        guestEmail: parsed.guestEmail || undefined,
+        adults: parsed.adults,
+        children: parsed.children,
+        roomsCount: parsed.roomsCount,
+        specialRequests: parsed.notes,
+        payment:
+          parsed.amountRupees > 0
+            ? {
+                gatewayReference: parsed.externalReference,
+                amountPaise: parsed.amountRupees * 100,
+                paymentMode: cleanSource.toUpperCase(),
+                verified: false
+              }
+            : null
+      },
+      `ota:${cleanSource}:${parsed.externalReference}`
+    );
+
+    logAudit({
+      userId: "sys_ota_webhook",
+      action: "online_booking:ota_webhook",
+      entityType: "online_booking",
+      entityId: booking.bookingReference,
+      afterState: booking,
+      reason: `Auto-imported ${cleanSource.toUpperCase()} email booking (${parsed.externalReference})`,
+      ipAddress: req.ip
+    });
+
+    return res.status((booking as any).isIdempotentReplay ? 200 : 201).json({
+      success: true,
+      booking,
+      isDuplicate: Boolean((booking as any).isIdempotentReplay)
+    });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err.message || "Failed to process OTA webhook." });
+  }
+});
+
 // 2.4 Get Booking Details for Review Screen (3 Panels)
 onlineBookingsRouter.get("/:id", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_VIEW), (req: Request, res: Response) => {
   const targetId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
