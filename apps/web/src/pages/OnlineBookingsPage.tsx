@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
+import { Dialog } from "../components/ui/Dialog";
 import { ConfirmBookingModal, PendingBookingForConfirm } from "../components/ui/ConfirmBookingModal";
 import { CancelBookingModal } from "../components/ui/CancelBookingModal";
 import { PostActionSummaryModal } from "../components/ui/PostActionSummaryModal";
@@ -19,7 +20,9 @@ import {
   ArrowRight,
   RefreshCw,
   CheckCircle2,
-  XCircle
+  XCircle,
+  DownloadCloud,
+  Sparkles
 } from "lucide-react";
 
 export const OnlineBookingsPage: React.FC = () => {
@@ -55,6 +58,123 @@ export const OnlineBookingsPage: React.FC = () => {
     summary: "",
     alerts: []
   });
+
+  // Goibibo / MakeMyTrip OTA Import Modal
+  const [otaModalOpen, setOtaModalOpen] = useState(false);
+  const [otaRawText, setOtaRawText] = useState("");
+  const [otaParsing, setOtaParsing] = useState(false);
+  const [otaImporting, setOtaImporting] = useState(false);
+  const [otaError, setOtaError] = useState<string | null>(null);
+  const [otaRoomTypes, setOtaRoomTypes] = useState<Array<{ id: string; name: string }>>([
+    { id: "rt_sea_view", name: "Sea View Room" },
+    { id: "rt_deluxe", name: "Deluxe Room" },
+    { id: "rt_driver", name: "Driver Room" }
+  ]);
+  const [otaForm, setOtaForm] = useState({
+    source: "goibibo" as "goibibo" | "makemytrip" | "ota",
+    externalReference: "",
+    guestName: "",
+    guestPhone: "",
+    guestEmail: "",
+    checkInDate: new Date().toISOString().slice(0, 10),
+    checkOutDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+    roomTypeId: "rt_sea_view",
+    adults: 2,
+    children: 0,
+    roomsCount: 1,
+    amountRupees: 0,
+    paymentStatus: "pay_at_hotel" as "pay_at_hotel" | "prepaid",
+    specialRequests: ""
+  });
+
+  const openOtaImporter = async () => {
+    setOtaError(null);
+    setOtaModalOpen(true);
+    try {
+      const res = await fetch("/api/v1/online-bookings/ota/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rawText: "" })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.roomTypes) && data.roomTypes.length > 0) {
+          setOtaRoomTypes(data.roomTypes);
+          setOtaForm(prev => ({ ...prev, roomTypeId: prev.roomTypeId || data.roomTypes[0].id }));
+        }
+      }
+    } catch {}
+  };
+
+  const handleParseOtaText = async () => {
+    if (!otaRawText.trim()) return;
+    setOtaParsing(true);
+    setOtaError(null);
+    try {
+      const res = await fetch("/api/v1/online-bookings/ota/parse", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rawText: otaRawText })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to parse OTA text");
+      if (Array.isArray(data.roomTypes) && data.roomTypes.length > 0) {
+        setOtaRoomTypes(data.roomTypes);
+      }
+      const p = data.parsed;
+      if (p) {
+        setOtaForm(prev => ({
+          ...prev,
+          source: p.source || "goibibo",
+          externalReference: p.externalReference || prev.externalReference,
+          guestName: p.guestName || prev.guestName,
+          guestPhone: p.guestPhone || prev.guestPhone,
+          guestEmail: p.guestEmail || prev.guestEmail,
+          checkInDate: p.checkInDate || prev.checkInDate,
+          checkOutDate: p.checkOutDate || prev.checkOutDate,
+          roomTypeId: p.roomTypeId || prev.roomTypeId,
+          adults: p.adults || 2,
+          children: p.children || 0,
+          roomsCount: p.roomsCount || 1,
+          amountRupees: p.amountRupees || 0,
+          specialRequests: p.notes || prev.specialRequests
+        }));
+      }
+    } catch (err: any) {
+      setOtaError(err.message || "Could not parse text");
+    } finally {
+      setOtaParsing(false);
+    }
+  };
+
+  const handleImportOtaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOtaImporting(true);
+    setOtaError(null);
+    try {
+      const res = await fetch("/api/v1/online-bookings/ota/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(otaForm)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to import booking");
+      setOtaModalOpen(false);
+      setOtaRawText("");
+      await loadData();
+      setSummaryModal({
+        open: true,
+        summary: data.isDuplicate
+          ? `Booking ${otaForm.externalReference} was already imported earlier (${data.booking?.bookingReference || ""}).`
+          : `Goibibo / OTA booking ${data.booking?.bookingReference || ""} imported for ${otaForm.guestName}! You can now review and assign a room.`,
+        alerts: []
+      });
+    } catch (err: any) {
+      setOtaError(err.message || "Failed to import booking");
+    } finally {
+      setOtaImporting(false);
+    }
+  };
 
   const loadData = async () => {
     try {
@@ -162,7 +282,15 @@ export const OnlineBookingsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={openOtaImporter}
+            className="text-xs flex items-center gap-1.5 min-h-[34px]"
+          >
+            <DownloadCloud size={14} /> Import Goibibo / MMT
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -242,6 +370,9 @@ export const OnlineBookingsPage: React.FC = () => {
             className="px-2.5 py-1.5 border border-[#e1d8c6] rounded-lg bg-white text-xs font-semibold focus:outline-hidden"
           >
             <option value="all">All Sources</option>
+            <option value="goibibo">Goibibo</option>
+            <option value="makemytrip">MakeMyTrip</option>
+            <option value="ota">Other OTA</option>
             <option value="website">Website Online</option>
             <option value="phone">Phone Booking</option>
             <option value="manual">Manual Entry</option>
@@ -487,6 +618,189 @@ export const OnlineBookingsPage: React.FC = () => {
         alerts={summaryModal.alerts}
         onClose={() => setSummaryModal(prev => ({ ...prev, open: false }))}
       />
+
+      {/* Goibibo / MakeMyTrip Booking Importer Modal */}
+      <Dialog
+        isOpen={otaModalOpen}
+        onClose={() => setOtaModalOpen(false)}
+        title="📥 Import Goibibo / MakeMyTrip Booking"
+      >
+        <form onSubmit={handleImportOtaSubmit} className="space-y-3 max-h-[75vh] overflow-y-auto pr-1">
+          <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl space-y-2">
+            <div className="text-xs font-bold text-[#14307a] flex items-center gap-1.5">
+              <Sparkles size={14} /> Smart Paste (Goibibo / MMT Email, SMS or Extranet Text)
+            </div>
+            <textarea
+              rows={3}
+              value={otaRawText}
+              onChange={e => setOtaRawText(e.target.value)}
+              placeholder="Paste Goibibo / MakeMyTrip confirmation email or booking details here..."
+              className="w-full p-2 text-xs border border-blue-200 rounded-lg bg-white"
+            />
+            <div className="flex justify-end">
+              <Button type="button" size="sm" variant="secondary" onClick={handleParseOtaText} disabled={otaParsing}>
+                {otaParsing ? "Extracting..." : "Auto-Extract Details"}
+              </Button>
+            </div>
+          </div>
+
+          {otaError && (
+            <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs font-semibold">
+              {otaError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Channel *</label>
+              <select
+                value={otaForm.source}
+                onChange={e => setOtaForm({ ...otaForm, source: e.target.value as any })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white font-semibold"
+              >
+                <option value="goibibo">Goibibo</option>
+                <option value="makemytrip">MakeMyTrip (MMT)</option>
+                <option value="ota">Other OTA</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Goibibo / MMT Booking ID *</label>
+              <input
+                type="text"
+                required
+                placeholder="e.g. GH12345678 / NH..."
+                value={otaForm.externalReference}
+                onChange={e => setOtaForm({ ...otaForm, externalReference: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Guest Name *</label>
+              <input
+                type="text"
+                required
+                value={otaForm.guestName}
+                onChange={e => setOtaForm({ ...otaForm, guestName: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Guest Mobile *</label>
+              <input
+                type="tel"
+                required
+                value={otaForm.guestPhone}
+                onChange={e => setOtaForm({ ...otaForm, guestPhone: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Check-In *</label>
+              <input
+                type="date"
+                required
+                value={otaForm.checkInDate}
+                onChange={e => setOtaForm({ ...otaForm, checkInDate: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Check-Out *</label>
+              <input
+                type="date"
+                required
+                value={otaForm.checkOutDate}
+                onChange={e => setOtaForm({ ...otaForm, checkOutDate: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Room Type *</label>
+              <select
+                value={otaForm.roomTypeId}
+                onChange={e => setOtaForm({ ...otaForm, roomTypeId: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+              >
+                {otaRoomTypes.map(rt => (
+                  <option key={rt.id} value={rt.id}>
+                    {rt.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Rooms</label>
+              <input
+                type="number"
+                min={1}
+                value={otaForm.roomsCount}
+                onChange={e => setOtaForm({ ...otaForm, roomsCount: Math.max(1, Number(e.target.value) || 1) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Adults</label>
+              <input
+                type="number"
+                min={1}
+                value={otaForm.adults}
+                onChange={e => setOtaForm({ ...otaForm, adults: Math.max(1, Number(e.target.value) || 1) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Amount (₹)</label>
+              <input
+                type="number"
+                min={0}
+                value={otaForm.amountRupees}
+                onChange={e => setOtaForm({ ...otaForm, amountRupees: Math.max(0, Number(e.target.value) || 0) })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-gray-700 block mb-1">Payment</label>
+              <select
+                value={otaForm.paymentStatus}
+                onChange={e => setOtaForm({ ...otaForm, paymentStatus: e.target.value as any })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+              >
+                <option value="pay_at_hotel">Pay at Hotel</option>
+                <option value="prepaid">Prepaid on OTA</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-bold text-gray-700 block mb-1">Notes / Meal Plan</label>
+            <input
+              type="text"
+              value={otaForm.specialRequests}
+              onChange={e => setOtaForm({ ...otaForm, specialRequests: e.target.value })}
+              placeholder="e.g. Breakfast included, Goibibo prepaid"
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="muted" onClick={() => setOtaModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={otaImporting}>
+              {otaImporting ? "Importing..." : "Import Booking"}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 };

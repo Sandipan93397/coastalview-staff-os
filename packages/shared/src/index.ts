@@ -1250,7 +1250,7 @@ export const OnlineBookingStatusEnum = z.enum([
 ]);
 export type OnlineBookingStatus = z.infer<typeof OnlineBookingStatusEnum>;
 
-export type OnlineBookingSource = "website" | "phone" | "manual";
+export type OnlineBookingSource = "website" | "phone" | "manual" | "goibibo" | "makemytrip" | "ota";
 export type OnlineBookingPaymentStatus = "pay_at_hotel" | "advance_paid" | "fully_paid" | "refund_pending" | "refunded";
 export type BookingGuestRole = "Lead" | "Adult" | "Child";
 export type BookingGuestIdStatus = "missing" | "uploaded" | "verified" | "rejected";

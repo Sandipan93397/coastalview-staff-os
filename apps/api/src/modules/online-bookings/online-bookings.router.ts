@@ -4,6 +4,7 @@ import { db } from "../../db/client.js";
 import { requireAuth, requirePermission } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
+import { parseOtaBookingText } from "./ota-parser.js";
 import {
   PermissionCode,
   OnlineBookingStatus,
@@ -340,6 +341,91 @@ onlineBookingsRouter.post("/intake", (req: Request, res: Response) => {
       success: false,
       error: err.message || "Failed to process website booking request."
     });
+  }
+});
+
+// 2.3c Parse Goibibo / MakeMyTrip / OTA confirmation text
+onlineBookingsRouter.post("/ota/parse", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+  const { rawText } = req.body || {};
+  const roomTypes = db.getRoomTypes().map(rt => ({ id: rt.id, name: rt.name }));
+  const parsed = parseOtaBookingText(String(rawText || ""), roomTypes);
+  res.json({ success: true, parsed, roomTypes });
+});
+
+// 2.3d Import Goibibo / MakeMyTrip / OTA booking into Online Bookings Inbox
+onlineBookingsRouter.post("/ota/import", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+  const {
+    source = "goibibo",
+    externalReference,
+    roomTypeId,
+    checkInDate,
+    checkOutDate,
+    guestName,
+    guestPhone,
+    guestEmail,
+    adults,
+    children,
+    roomsCount,
+    amountRupees,
+    paymentStatus = "pay_at_hotel",
+    specialRequests
+  } = req.body || {};
+
+  if (!roomTypeId || !checkInDate || !checkOutDate || !guestName || !guestPhone) {
+    return res.status(400).json({
+      error: "Missing required fields (roomTypeId, checkInDate, checkOutDate, guestName, guestPhone)."
+    });
+  }
+
+  const cleanSource = ["goibibo", "makemytrip", "ota"].includes(String(source)) ? String(source) : "goibibo";
+  const extRef = String(externalReference || `${cleanSource.toUpperCase()}-${Date.now()}`).trim();
+  const amtPaise = Math.max(0, Math.round(Number(amountRupees || 0) * 100));
+
+  try {
+    const booking = db.createOnlineBookingRequest(
+      {
+        externalReference: extRef,
+        source: cleanSource as any,
+        roomTypeId,
+        checkInDate,
+        checkOutDate,
+        guestName: String(guestName).trim(),
+        guestPhone: String(guestPhone).trim(),
+        guestEmail: guestEmail ? String(guestEmail).trim() : undefined,
+        adults: Number(adults) || 1,
+        children: Number(children) || 0,
+        roomsCount: Number(roomsCount) || 1,
+        specialRequests: specialRequests ? String(specialRequests).trim() : `Imported from ${cleanSource.toUpperCase()}`,
+        payment:
+          paymentStatus === "prepaid" && amtPaise > 0
+            ? {
+                gatewayReference: extRef,
+                amountPaise: amtPaise,
+                paymentMode: cleanSource.toUpperCase(),
+                verified: true
+              }
+            : null
+      },
+      `ota:${cleanSource}:${extRef}`
+    );
+
+    logAudit({
+      userId: req.user?.id,
+      action: "online_booking:ota_imported",
+      entityType: "online_booking",
+      entityId: booking.bookingReference,
+      afterState: booking,
+      reason: `Imported ${cleanSource.toUpperCase()} booking (${extRef}) for ${guestName}`,
+      ipAddress: req.ip
+    });
+
+    res.status((booking as any).isIdempotentReplay ? 200 : 201).json({
+      success: true,
+      booking,
+      isDuplicate: Boolean((booking as any).isIdempotentReplay)
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || "Failed to import OTA booking." });
   }
 });
 
