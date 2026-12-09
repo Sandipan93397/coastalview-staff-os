@@ -3655,16 +3655,17 @@ export class MemoryDbClient {
     let existingTableOrder: OrderRecord | undefined;
     if (isTableOrder && payload.tableNumber) {
       const tbl = this.getRestaurantTables().find((t: any) => t.table_number === payload.tableNumber);
-      const candidate =
-        (tbl?.current_order_id ? this.findOrderById(tbl.current_order_id) : undefined) ||
-        this.data.orders.find(
-          o =>
-            o.table_number === payload.tableNumber &&
-            !["cancelled", "rejected", "settled"].includes(o.status) &&
-            o.payment_status === "pending"
-        );
-      if (candidate && !["cancelled", "rejected", "settled"].includes(candidate.status) && candidate.payment_status === "pending") {
-        existingTableOrder = candidate;
+      // Only append when the table is currently occupied/busy and has an active current_order_id.
+      // If the table is "free" (e.g. after settlement), ALWAYS start a fresh order/bill.
+      if (tbl && tbl.status !== "free" && tbl.current_order_id) {
+        const candidate = this.findOrderById(tbl.current_order_id);
+        if (
+          candidate &&
+          !["cancelled", "rejected", "settled"].includes(candidate.status) &&
+          candidate.payment_status === "pending"
+        ) {
+          existingTableOrder = candidate;
+        }
       }
     }
 

@@ -283,4 +283,52 @@ describe("Separate Bills by Tax Treatment", () => {
     const totalQty = (billRes.body.items || []).reduce((sum: number, i: any) => sum + Number(i.quantity || 0), 0);
     expect(totalQty).toBe(5);
   });
+
+  it("starts a fresh bill after settlement even if an older orphaned pending order exists on the same table", async () => {
+    const managerAgent = await loginAs("manager@coastalview.local", "Manager@123456");
+    const teaItem = db.getMenuItems()[0];
+    const table = db.getRestaurantTables()[0];
+
+    // 1. Place 4 items & settle
+    const r1 = await managerAgent.post("/api/v1/orders").send({
+      targetType: "table",
+      tableNumber: table.table_number,
+      items: [{ menuItemId: teaItem.id, quantity: 4 }]
+    });
+    expect(r1.status).toBe(201);
+    const firstOrderId = r1.body.order.id;
+
+    // Simulate an older orphaned pending order on the same table (from before fix)
+    db.data.orders.push({
+      id: "ord_stale_orphan_" + Date.now(),
+      order_number: "KOT-STALE-001",
+      source: "waiter",
+      target_type: "table",
+      table_number: table.table_number,
+      status: "placed",
+      payment_status: "pending",
+      subtotal_paise: 10000,
+      tax_paise: 500,
+      total_paise: 10500,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    } as any);
+
+    const settleRes = await managerAgent.post(`/api/v1/orders/${firstOrderId}/settle`).send({ paymentMode: "cash" });
+    expect(settleRes.status).toBe(200);
+
+    // 2. Now table is FREE -> place a brand new order with 1 item
+    const r2 = await managerAgent.post("/api/v1/orders").send({
+      targetType: "table",
+      tableNumber: table.table_number,
+      items: [{ menuItemId: teaItem.id, quantity: 1 }]
+    });
+    expect(r2.status).toBe(201);
+    expect(r2.body.order.id).not.toBe(firstOrderId);
+
+    const billRes = await managerAgent.get(`/api/v1/tables/${encodeURIComponent(table.table_number)}/bill-preview`);
+    expect(billRes.status).toBe(200);
+    const totalQty = (billRes.body.items || []).reduce((sum: number, i: any) => sum + Number(i.quantity || 0), 0);
+    expect(totalQty).toBe(1);
+  });
 });
