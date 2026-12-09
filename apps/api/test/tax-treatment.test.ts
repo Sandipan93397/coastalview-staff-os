@@ -257,4 +257,30 @@ describe("Separate Bills by Tax Treatment", () => {
     expect(rep).toHaveProperty("nilRatedValuePaise");
     expect(rep).toHaveProperty("nonGstValuePaise");
   });
+
+  it("appends Add More Items to the existing table order (2 Tea + 3 Tea = 5 Tea total)", async () => {
+    const managerAgent = await loginAs("manager@coastalview.local", "Manager@123456");
+    const teaItem = db.getMenuItems()[0];
+    const table = db.getRestaurantTables()[0];
+    expect(table).toBeDefined();
+
+    const firstRes = await managerAgent.post("/api/v1/orders").send({
+      targetType: "table",
+      tableNumber: table.table_number,
+      items: [{ menuItemId: teaItem.id, quantity: 2 }]
+    });
+    expect(firstRes.status).toBe(201);
+
+    const secondRes = await managerAgent.post("/api/v1/orders").send({
+      targetType: "table",
+      tableNumber: table.table_number,
+      items: [{ menuItemId: teaItem.id, quantity: 3 }]
+    });
+    expect(secondRes.status).toBe(201);
+
+    const billRes = await managerAgent.get(`/api/v1/tables/${encodeURIComponent(table.table_number)}/bill-preview`);
+    expect(billRes.status).toBe(200);
+    const totalQty = (billRes.body.items || []).reduce((sum: number, i: any) => sum + Number(i.quantity || 0), 0);
+    expect(totalQty).toBe(5);
+  });
 });

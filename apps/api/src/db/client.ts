@@ -3556,7 +3556,7 @@ export class MemoryDbClient {
     payload: CreateOrderPayload,
     staffUserId?: string,
     source: "waiter" | "reception" | "guest_portal" = "waiter"
-  ): { order: OrderRecord; items: OrderItemRecord[]; kot?: KotRecord } {
+  ): { order: OrderRecord; items: OrderItemRecord[]; kot?: KotRecord; isAppended?: boolean } {
     let stay: StayRecord | undefined;
     let room: RoomRecord | undefined;
 
@@ -3646,7 +3646,41 @@ export class MemoryDbClient {
 
     const isPendingApproval = source === "guest_portal" && payload.paymentMethod === "room_bill";
 
-    const orderRecord: OrderRecord = {
+    // Check if this is an active occupied table with an unpaid order -> append items & new KOT to it
+    const isTableOrder =
+      (payload.targetType === "table" || String(payload.targetType) === "dine_in") &&
+      Boolean(payload.tableNumber) &&
+      !isPendingApproval;
+
+    let existingTableOrder: OrderRecord | undefined;
+    if (isTableOrder && payload.tableNumber) {
+      const tbl = this.getRestaurantTables().find((t: any) => t.table_number === payload.tableNumber);
+      const candidate =
+        (tbl?.current_order_id ? this.findOrderById(tbl.current_order_id) : undefined) ||
+        this.data.orders.find(
+          o =>
+            o.table_number === payload.tableNumber &&
+            !["cancelled", "rejected", "settled"].includes(o.status) &&
+            o.payment_status === "pending"
+        );
+      if (candidate && !["cancelled", "rejected", "settled"].includes(candidate.status) && candidate.payment_status === "pending") {
+        existingTableOrder = candidate;
+      }
+    }
+
+    const targetOrderId = existingTableOrder ? existingTableOrder.id : orderId;
+    if (existingTableOrder) {
+      for (const oi of orderItemsToInsert) {
+        oi.order_id = existingTableOrder.id;
+      }
+      existingTableOrder.subtotal_paise = (existingTableOrder.subtotal_paise || 0) + subtotalPaise;
+      existingTableOrder.tax_paise = (existingTableOrder.tax_paise || 0) + taxPaise;
+      existingTableOrder.total_paise = existingTableOrder.subtotal_paise + existingTableOrder.tax_paise;
+      existingTableOrder.updated_at = now;
+      this.data.orderItems.push(...orderItemsToInsert);
+    }
+
+    const orderRecord: OrderRecord = existingTableOrder || {
       id: orderId,
       order_number: orderNumber,
       source,
@@ -3672,8 +3706,10 @@ export class MemoryDbClient {
       updated_at: now
     };
 
-    this.data.orders.push(orderRecord);
-    this.data.orderItems.push(...orderItemsToInsert);
+    if (!existingTableOrder) {
+      this.data.orders.push(orderRecord);
+      this.data.orderItems.push(...orderItemsToInsert);
+    }
 
     // If charged to room and already approved, post to stay folio immediately
     if (payload.targetType === "room" && stay && !isPendingApproval) {
@@ -3681,7 +3717,7 @@ export class MemoryDbClient {
         this.data.folioCharges.push({
           id: "fc_" + crypto.randomUUID(),
           stay_id: stay.id,
-          order_id: orderId,
+          order_id: targetOrderId,
           description: `${oi.item_name} (${orderNumber})`,
           category: "Food",
           quantity: oi.quantity,
@@ -3700,7 +3736,7 @@ export class MemoryDbClient {
       const seq = this.data.kots.length + 1;
       kot = {
         id: "kot_" + crypto.randomUUID(),
-        order_id: orderId,
+        order_id: targetOrderId,
         kot_number: orderNumber,
         sequence: seq,
         target_type: payload.targetType,
@@ -3730,12 +3766,12 @@ export class MemoryDbClient {
     }
 
     // Mark restaurant table as occupied ("busy") when a dine-in / table order is placed
-    if ((payload.targetType === "table" || String(payload.targetType) === "dine_in") && payload.tableNumber && !isPendingApproval) {
-      this.updateTableStatus(payload.tableNumber, "busy", orderId);
+    if (isTableOrder && payload.tableNumber) {
+      this.updateTableStatus(payload.tableNumber, "busy", targetOrderId);
     }
 
     this.save();
-    return { order: orderRecord, items: orderItemsToInsert, kot };
+    return { order: orderRecord, items: orderItemsToInsert, kot, isAppended: Boolean(existingTableOrder) };
   }
 
   findOrderById(id: string): OrderRecord | undefined {
