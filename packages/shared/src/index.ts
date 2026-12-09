@@ -1671,6 +1671,7 @@ export interface LateCheckoutPayload {
 }
 
 export * from "./printing/template-a4.js";
+export * from "./tax/tax-treatment.js";
 
 export interface EarlyCheckoutPayload {
   reason: string;

@@ -2,6 +2,8 @@
  * Types & Data Contracts for Invoice & Document Printing (A4, A5, 80mm)
  */
 
+import type { BillSectionGroup, TaxTreatment } from "../tax/tax-treatment.js";
+
 export type PrintFormat = "a4" | "a5" | "80mm";
 
 export type DocumentType =
@@ -23,6 +25,10 @@ export interface PrintInvoiceItem {
   amountPaise: number;
   taxRatePercent: number;
   sacCode?: string;
+  hsnSacCode?: string;
+  taxTreatment?: TaxTreatment;
+  mrpPaise?: number | null;
+  exemptReason?: string | null;
   category?: "room" | "restaurant" | "service" | "extra";
 }
 
@@ -109,6 +115,15 @@ export interface PrintInvoiceData {
     billSection?: string;
   };
   language?: PrintLanguage;
+  compactMode?: boolean;
+  groupedSections?: BillSectionGroup[];
+  linkedDocumentNumbers?: string[];
+  exemptValuePaise?: number;
+  nilRatedValuePaise?: number;
+  nonGstValuePaise?: number;
+  serviceChargePaise?: number;
+  tipPaise?: number;
+  discountPaise?: number;
 }
 
 // Translations dictionary for bilingual & Hindi printing

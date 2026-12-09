@@ -28,6 +28,11 @@ import {
   RoomStatus,
   CheckinRoomAllocation,
   calculateAgeFromDob,
+  TaxTreatment,
+  TaxTreatmentRuleSettings,
+  DEFAULT_TAX_TREATMENT_SETTINGS,
+  formatGapFreeDocNumber,
+  getIndianFyShort,
   OrderDTO,
   CreateOrderPayload,
   CreateAlarmPayload,
@@ -505,6 +510,9 @@ export interface MenuItemRecord {
   price_paise: number;
   tax_percent: number;
   tax_category_id?: string;
+  tax_treatment?: TaxTreatment | null;
+  mrp_paise?: number | null;
+  exempt_reason?: string | null;
   is_sold_out: boolean;
   prep_time_minutes: number;
   station?: "kitchen" | "bar";
@@ -6413,6 +6421,24 @@ export class MemoryDbClient {
     }
   }
 
+  setSettingValue(key: string, value: unknown): void {
+    const serialized = typeof value === "string" ? value : JSON.stringify(value);
+    const now = new Date().toISOString();
+    const existing = this.getSetting(key);
+    if (existing) {
+      existing.value = serialized;
+      existing.updated_at = now;
+    } else {
+      if (!this.data.systemSettings) this.data.systemSettings = [];
+      this.data.systemSettings.push({
+        key,
+        value: serialized,
+        updated_at: now
+      } as any);
+    }
+    this.save();
+  }
+
   // GST & Tax Engine Settings Helpers
   getGstEngineConfig(): GstEngineConfig {
     return {
@@ -6433,15 +6459,94 @@ export class MemoryDbClient {
     return [...this.data.taxCategories];
   }
 
+  getActiveTaxCategories(): GstTaxCategory[] {
+    return this.getTaxCategories().filter(c => !c.effective_to);
+  }
+
+  getEffectiveTaxCategoryById(id: string): GstTaxCategory | undefined {
+    const active = this.getActiveTaxCategories();
+    return active.find(c => c.id === id) || this.getTaxCategories().find(c => c.id === id);
+  }
+
   insertTaxCategory(cat: GstTaxCategory) {
     if (!this.data.taxCategories) this.data.taxCategories = [];
-    const idx = this.data.taxCategories.findIndex(c => c.id === cat.id);
+    const idx = this.data.taxCategories.findIndex(c => c.id === cat.id && !c.effective_to);
     if (idx >= 0) {
       this.data.taxCategories[idx] = cat;
     } else {
       this.data.taxCategories.push(cat);
     }
     this.save();
+  }
+
+  /**
+   * Closes the currently active row with effective_to and inserts a new effective-dated row
+   * so historical bills never change.
+   */
+  updateTaxCategoryEffectiveDated(cat: GstTaxCategory) {
+    if (!this.data.taxCategories) this.data.taxCategories = [];
+    const now = cat.effective_from || new Date().toISOString();
+    const activeIdx = this.data.taxCategories.findIndex(c => c.id === cat.id && !c.effective_to);
+    if (activeIdx >= 0) {
+      const prev = this.data.taxCategories[activeIdx];
+      this.data.taxCategories[activeIdx] = {
+        ...prev,
+        id: `${prev.id}_hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        effective_to: now
+      };
+    }
+    this.data.taxCategories.push({
+      ...cat,
+      effective_from: now,
+      effective_to: null
+    });
+    this.save();
+  }
+
+  getTaxTreatmentRuleSettings(): TaxTreatmentRuleSettings {
+    const raw = this.getSettingValue<any>("tax_treatment_rules", null);
+    if (!raw) return { ...DEFAULT_TAX_TREATMENT_SETTINGS };
+    const parsed = typeof raw === "string" ? (() => { try { return JSON.parse(raw); } catch { return {}; } })() : raw;
+    return {
+      ...DEFAULT_TAX_TREATMENT_SETTINGS,
+      ...(parsed || {})
+    };
+  }
+
+  getNextSeparateBillNumber(prefix?: string): string {
+    const fy = getIndianFyShort();
+    const key = `separate_bill_seq_${fy}`;
+    const current = Number(this.getSettingValue<number>(key, 0)) || 0;
+    const next = current + 1;
+    this.setSettingValue(key, next);
+    const rules = this.getTaxTreatmentRuleSettings();
+    return formatGapFreeDocNumber(prefix || rules.separateBillSeriesPrefix || "CVG", fy, next);
+  }
+
+  getUnclassifiedTaxItems() {
+    const items = (this.data.menuItems || [])
+      .filter((m: any) => !m.tax_treatment)
+      .map((m: any) => ({ kind: "menu_item" as const, id: m.id, name: m.name, categoryId: m.category_id, pricePaise: m.price_paise }));
+    const variants = (this.data.menuItemVariants || [])
+      .filter((v: any) => !v.tax_treatment)
+      .map((v: any) => ({ kind: "menu_variant" as const, id: v.id, name: v.name, itemId: v.item_id, pricePaise: v.price_paise }));
+    const options = (this.data.menuItemOptions || [])
+      .filter((o: any) => !o.tax_treatment)
+      .map((o: any) => ({ kind: "menu_option" as const, id: o.id, name: o.name, itemId: o.item_id, pricePaise: o.extra_price_paise }));
+    const roomItems = (this.data.roomItems || [])
+      .filter((r: any) => !r.tax_treatment && r.is_chargeable !== false)
+      .map((r: any) => ({ kind: "room_item" as const, id: r.id, name: r.name, pricePaise: r.price_paise }));
+    const services = (this.data.servicesCatalogue || [])
+      .filter((s: any) => !s.tax_treatment)
+      .map((s: any) => ({ kind: "service" as const, id: s.id, name: s.name, pricePaise: s.price_paise }));
+    return {
+      items,
+      variants,
+      options,
+      roomItems,
+      services,
+      totalUnclassified: items.length + variants.length + options.length + roomItems.length + services.length
+    };
   }
 
   updateTaxCategory(id: string, updates: Partial<GstTaxCategory>) {

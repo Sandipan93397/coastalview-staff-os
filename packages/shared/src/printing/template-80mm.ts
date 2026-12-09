@@ -6,6 +6,7 @@
 import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
 import { formatPaiseParts, formatRateInt } from "./template-a4.js";
+import { renderGroupedRows80mm } from "./grouped-sections.js";
 
 export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
   const lang = data.language || "en";
@@ -38,7 +39,10 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
 
   const checkoutTime = data.hotel.checkoutTime || "9:30 A.M.";
 
-  const itemLinesHtml = data.items.map(item => {
+  const itemLinesHtml =
+    data.groupedSections && data.groupedSections.length > 0
+      ? renderGroupedRows80mm(data.groupedSections, Boolean(data.compactMode), data.linkedDocumentNumbers)
+      : data.items.map(item => {
     const rateRs = (item.ratePaise / 100).toFixed(2);
     const amountRs = (item.amountPaise / 100).toFixed(2);
     return `

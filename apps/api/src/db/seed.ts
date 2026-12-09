@@ -284,7 +284,10 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     { id: "laundry", name: "Laundry", sac_code: "998721", default_rate_percent: 18, cgst_percent: 9, sgst_percent: 9, igst_percent: 18, itc_eligible: true, is_exempt: false, effective_from: "2024-01-01T00:00:00.000Z" },
     { id: "extra_bed", name: "Extra bed", sac_code: "996311", default_rate_percent: 5, cgst_percent: 2.5, sgst_percent: 2.5, igst_percent: 5, itc_eligible: true, is_exempt: false, effective_from: "2024-01-01T00:00:00.000Z" },
     { id: "driver_room", name: "Driver room", sac_code: "996311", default_rate_percent: 5, cgst_percent: 2.5, sgst_percent: 2.5, igst_percent: 5, itc_eligible: true, is_exempt: false, effective_from: "2024-01-01T00:00:00.000Z" },
-    { id: "other_services", name: "Other services", sac_code: "999799", default_rate_percent: 18, cgst_percent: 9, sgst_percent: 9, igst_percent: 18, itc_eligible: true, is_exempt: false, effective_from: "2024-01-01T00:00:00.000Z" }
+    { id: "other_services", name: "Other services", sac_code: "999799", default_rate_percent: 18, cgst_percent: 9, sgst_percent: 9, igst_percent: 18, itc_eligible: true, is_exempt: false, effective_from: "2024-01-01T00:00:00.000Z" },
+    { id: "goods_mrp_water", name: "Packaged Water / Goods at MRP [CONFIRM WITH CA]", sac_code: "2201 [CONFIRM WITH CA]", description: "CONFIRM WITH CA: Set GST rate, HSN code, and ITC flag for sealed packaged goods", default_rate_percent: 0, cgst_percent: 0, sgst_percent: 0, igst_percent: 0, itc_eligible: true, is_exempt: false, effective_from: "2024-01-01T00:00:00.000Z" },
+    { id: "exempt_nil", name: "Exempt / Nil-Rated [CONFIRM WITH CA]", sac_code: "EXEMPT [CONFIRM WITH CA]", description: "CONFIRM WITH CA: Plain loose water or exempt items", default_rate_percent: 0, cgst_percent: 0, sgst_percent: 0, igst_percent: 0, itc_eligible: false, is_exempt: true, effective_from: "2024-01-01T00:00:00.000Z" },
+    { id: "non_gst", name: "Non-GST Pass-Through [CONFIRM WITH CA]", sac_code: "NON-GST [CONFIRM WITH CA]", description: "CONFIRM WITH CA: Pass-through amounts (off by default)", default_rate_percent: 0, cgst_percent: 0, sgst_percent: 0, igst_percent: 0, itc_eligible: false, is_exempt: true, effective_from: "2024-01-01T00:00:00.000Z" }
   ];
   for (const cat of categoriesList) {
     customDb.insertTaxCategory(cat);

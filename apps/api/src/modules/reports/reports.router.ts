@@ -5,6 +5,7 @@ import { PermissionCode } from "@coastal-view/shared";
 import { createEncryptedBackup, listBackups, restoreEncryptedBackup } from "../../services/backup.service.js";
 import { logAudit } from "../audit/audit.service.js";
 import { generatePdfFromHtml } from "../printing/pdf-generator.service.js";
+import { buildAccountantTaxTreatmentReport } from "../printing/tax-treatment-bill.service.js";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
@@ -976,4 +977,65 @@ reportsRouter.get("/hourly-stays/export-pdf", async (req: Request, res: Response
   } catch (err: any) {
     res.status(500).json({ error: `Failed to generate Hourly Stays PDF: ${err.message}` });
   }
+});
+
+reportsRouter.get("/tax-treatment-summary", (req: Request, res: Response) => {
+  const role = String((req as any).user?.role || "").toLowerCase();
+  if (!["owner", "manager"].includes(role)) {
+    return res.status(403).json({ error: "Access denied" });
+  }
+  const fromDate = req.query.fromDate as string | undefined;
+  const toDate = req.query.toDate as string | undefined;
+  const report = buildAccountantTaxTreatmentReport(fromDate, toDate);
+  return res.json({ success: true, ...report });
+});
+
+reportsRouter.get("/tax-treatment-summary/export-csv", (req: Request, res: Response) => {
+  const role = String((req as any).user?.role || "").toLowerCase();
+  if (!["owner", "manager"].includes(role)) {
+    return res.status(403).json({ error: "Access denied" });
+  }
+  const fromDate = req.query.fromDate as string | undefined;
+  const toDate = req.query.toDate as string | undefined;
+  const report = buildAccountantTaxTreatmentReport(fromDate, toDate);
+  const rows: string[] = [
+    ["Section", "Treatment / Rate", "Taxable (Rs)", "CGST (Rs)", "SGST (Rs)", "IGST (Rs)", "Total Tax (Rs)"].map(csvCell).join(",")
+  ];
+  for (const t of report.byTreatment) {
+    rows.push(
+      [
+        "By Treatment",
+        t.treatment,
+        (t.taxablePaise / 100).toFixed(2),
+        (t.cgstPaise / 100).toFixed(2),
+        (t.sgstPaise / 100).toFixed(2),
+        (t.igstPaise / 100).toFixed(2),
+        (t.totalTaxPaise / 100).toFixed(2)
+      ]
+        .map(csvCell)
+        .join(",")
+    );
+  }
+  for (const r of report.byRate) {
+    rows.push(
+      [
+        "By Rate",
+        `${r.ratePercent}%`,
+        (r.taxablePaise / 100).toFixed(2),
+        (r.cgstPaise / 100).toFixed(2),
+        (r.sgstPaise / 100).toFixed(2),
+        (r.igstPaise / 100).toFixed(2),
+        (r.totalTaxPaise / 100).toFixed(2)
+      ]
+        .map(csvCell)
+        .join(",")
+    );
+  }
+  rows.push(["Exempt Value", "exempt_nil", (report.exemptValuePaise / 100).toFixed(2), "0.00", "0.00", "0.00", "0.00"].map(csvCell).join(","));
+  rows.push(["Nil-Rated Value", "0% taxable", (report.nilRatedValuePaise / 100).toFixed(2), "0.00", "0.00", "0.00", "0.00"].map(csvCell).join(","));
+  rows.push(["Non-GST Pass-Through", "non_gst_pass_through", (report.nonGstValuePaise / 100).toFixed(2), "0.00", "0.00", "0.00", "0.00"].map(csvCell).join(","));
+
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="Tax_Treatment_Summary_${fromDate || "all"}_to_${toDate || "all"}.csv"`);
+  res.send(CSV_BOM + rows.join("\n"));
 });

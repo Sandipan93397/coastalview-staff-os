@@ -7,6 +7,7 @@ import { useAlarm } from "../context/AlarmContext";
 import { RestaurantMenuSettings } from "../components/settings/RestaurantMenuSettings";
 import { CheckoutRemindersSettingsTab } from "../components/settings/CheckoutRemindersSettingsTab";
 import { RoutingSettingsTab } from "../components/settings/RoutingSettingsTab";
+import { TaxTreatmentWizardTab } from "../components/settings/TaxTreatmentWizardTab";
 import {
   GstTaxCategory,
   AccommodationSlabRule
@@ -870,6 +871,9 @@ export const SettingsPage: React.FC = () => {
                         </table>
                       </div>
                     </div>
+
+                    {/* Menu & Item Tax Treatment Classification Wizard + Separate Bill Switch */}
+                    <TaxTreatmentWizardTab isOwnerOrManager={isOwner || isManager} />
                   </div>
                 )}
 

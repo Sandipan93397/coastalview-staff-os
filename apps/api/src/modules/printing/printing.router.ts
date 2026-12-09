@@ -18,6 +18,10 @@ import {
   storeInvoicePdfInVault
 } from "./pdf-generator.service.js";
 import { mapInvoiceRecordToPrintData } from "./invoice-mapper.js";
+import {
+  attachGroupedSectionsToInvoicePrintData,
+  buildRestaurantBillBundle
+} from "./tax-treatment-bill.service.js";
 
 export const printingRouter = Router();
 
@@ -42,20 +46,61 @@ printingRouter.get("/preview/:id", requireAuth, requireRole(["owner", "manager",
 
     const format = (req.query.format as PrintFormat) || "a4";
     const language = (req.query.lang as PrintLanguage) || "en";
+    const compactMode = req.query.compact === "true";
     const isDuplicate = req.query.duplicate === "true" || ((invoice.reprint_count || 0) > 0);
 
-    const printData = mapInvoiceRecordToPrintData(invoice, { format, language, isDuplicate });
+    const rawPrintData = mapInvoiceRecordToPrintData(invoice, { format, language, isDuplicate });
+    const { printData, taxResult } = attachGroupedSectionsToInvoicePrintData(invoice, rawPrintData, compactMode);
     const html = getHtmlForFormat(printData, format);
 
     return res.json({
       success: true,
       format,
       language,
+      compactMode,
       html,
-      invoice: printData
+      invoice: printData,
+      explanation: taxResult.explanation,
+      warnings: taxResult.warnings
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || "Failed to generate preview" });
+  }
+});
+
+/**
+ * GET /api/v1/printing/restaurant-bill/:orderId
+ * Grouped Restaurant Bill preview (with optional Separate Packaged Goods Bill + How Tax Was Calculated)
+ */
+printingRouter.get("/restaurant-bill/:orderId", requireAuth, requireRole(["owner", "manager", "reception", "waiter"]), (req: Request, res: Response) => {
+  try {
+    const order = db.findOrderById(String(req.params.orderId));
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    const format = (req.query.format as PrintFormat) || "80mm";
+    const language = (req.query.lang as PrintLanguage) || "en";
+    const compactMode = req.query.compact === "true";
+    const requireClassified = req.query.requireClassified === "true";
+
+    const bundle = buildRestaurantBillBundle(order, {
+      compactMode,
+      requireClassified,
+      language
+    });
+
+    return res.json({
+      success: true,
+      format,
+      compactMode,
+      primary: bundle.primary,
+      secondary: bundle.secondary || null,
+      htmlPrimary: getHtmlForFormat(bundle.primary, format),
+      htmlSecondary: bundle.secondary ? getHtmlForFormat(bundle.secondary, format) : null,
+      warnings: bundle.warnings,
+      explanation: bundle.taxResult.explanation
+    });
+  } catch (err: any) {
+    const status = String(err?.message || "").startsWith("UNCLASSIFIED_TAX_ITEM") ? 400 : 500;
+    return res.status(status).json({ error: err.message || "Failed to generate restaurant bill" });
   }
 });
 

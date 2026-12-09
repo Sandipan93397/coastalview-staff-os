@@ -5,6 +5,7 @@
 
 import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
+import { renderGroupedExtrasNotice, renderGroupedRowsTable } from "./grouped-sections.js";
 
 // Helper to format paise as separated Rupees and 2-digit Paise
 export function formatPaiseParts(paise?: number | null): { rs: string; p: string } {
@@ -70,8 +71,11 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
     ? `${t("total_receipt")} (Incl. ${singleRatePercent}% GST)`
     : `${t("total_receipt")} (Incl. GST)`;
 
-  // Generate Room / Service Rows
-  const itemRowsHtml = data.items.map((item, idx) => {
+  // Generate Room / Service Rows (grouped by tax treatment when groupedSections is provided)
+  const itemRowsHtml =
+    data.groupedSections && data.groupedSections.length > 0
+      ? renderGroupedRowsTable(data.groupedSections, gridBorder, lightBlueGridBg, Boolean(data.compactMode), false)
+      : data.items.map((item, idx) => {
     const rateFormatted = formatRateInt(item.ratePaise);
     const qtyFormatted = String(item.quantity).padStart(2, "0");
     const amountParts = formatPaiseParts(item.amountPaise);
@@ -385,6 +389,14 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
 
         <!-- Tax breakdown rows (CGST & SGST per rate) -->
         ${taxRowsHtml}
+
+        ${data.groupedSections && data.groupedSections.length > 0 ? `
+        <tr>
+          <td colspan="5" style="padding: 4px 10px; border-bottom: 1px solid ${gridBorder};">
+            ${renderGroupedExtrasNotice(data)}
+          </td>
+        </tr>
+        ` : ""}
 
         <!-- Composition Note when applicable -->
         ${isCompositionOrUnregistered ? `

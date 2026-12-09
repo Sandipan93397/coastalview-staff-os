@@ -185,6 +185,26 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
           oi.recipe_snapshot = snap.snapshot;
           oi.unit_cost_paise = snap.unitCostPaise;
         }
+        const mItem = db.findMenuItemById(oi.menu_item_id);
+        if (mItem) {
+          const anyOi = oi as any;
+          const treatment = (mItem as any).tax_treatment || "restaurant_service";
+          const catId = mItem.tax_category_id || (
+            treatment === "goods_mrp" ? "goods_mrp_water" : treatment === "exempt_nil" ? "exempt_nil" : "restaurant_food"
+          );
+          const cat = db.getEffectiveTaxCategoryById(catId);
+          anyOi.tax_treatment = treatment;
+          anyOi.tax_category_id = catId;
+          anyOi.hsn_sac_code = cat?.sac_code || "";
+          anyOi.tax_rate_percent =
+            treatment === "exempt_nil" || treatment === "non_gst_pass_through"
+              ? 0
+              : cat
+              ? cat.default_rate_percent
+              : db.getEffectiveTaxRate(catId, oi.unit_price_paise);
+          anyOi.mrp_paise = (mItem as any).mrp_paise ?? null;
+          anyOi.exempt_reason = (mItem as any).exempt_reason ?? null;
+        }
       }
 
       if (orderType === "staff_meal" || orderType === "complimentary") {
@@ -1683,14 +1703,21 @@ ordersRouter.get("/:id/bill-pdf", requireAuth, requireRole(["waiter", "reception
         </div>
       </body></html>`;
 
+  const { buildRestaurantBillBundle } = await import("../printing/tax-treatment-bill.service.js");
+  const { getHtmlForFormat } = await import("../printing/printing.router.js");
   const { generatePdfFromHtml } = await import("../printing/pdf-generator.service.js");
+  const normFmt = format.toLowerCase() === "a5" ? "a5" : format.toLowerCase() === "a4" ? "a4" : "80mm";
+  const bundle = buildRestaurantBillBundle(order, {
+    compactMode: req.query.compact === "true"
+  });
+  const groupedHtml = getHtmlForFormat(bundle.primary, normFmt);
   const pdfOpts =
-    format === "80mm"
+    normFmt === "80mm"
       ? { width: "80mm", height: "297mm" }
-      : format === "A5"
+      : normFmt === "a5"
       ? { format: "A5" as const }
       : { format: "A4" as const };
-  const pdf = await generatePdfFromHtml(html, pdfOpts);
+  const pdf = await generatePdfFromHtml(groupedHtml || html, pdfOpts);
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="bill-${order.order_number}.pdf"`);
   res.send(pdf);

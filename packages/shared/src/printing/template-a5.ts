@@ -6,6 +6,7 @@
 import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
 import { formatPaiseParts, formatRateInt } from "./template-a4.js";
+import { renderGroupedExtrasNotice, renderGroupedRowsTable } from "./grouped-sections.js";
 
 export function renderInvoiceA5Html(data: PrintInvoiceData): string {
   const lang = data.language || "en";
@@ -46,7 +47,10 @@ export function renderInvoiceA5Html(data: PrintInvoiceData): string {
     ? `${t("total_receipt")} (Incl. ${singleRatePercent}% GST)`
     : `${t("total_receipt")} (Incl. GST)`;
 
-  const itemRowsHtml = data.items.map((item) => {
+  const itemRowsHtml =
+    data.groupedSections && data.groupedSections.length > 0
+      ? renderGroupedRowsTable(data.groupedSections, gridBorder, lightBlueGridBg, Boolean(data.compactMode), true)
+      : data.items.map((item) => {
     const rateFormatted = formatRateInt(item.ratePaise);
     const qtyFormatted = String(item.quantity).padStart(2, "0");
     const amountParts = formatPaiseParts(item.amountPaise);
@@ -290,6 +294,14 @@ export function renderInvoiceA5Html(data: PrintInvoiceData): string {
         </tr>
 
         ${taxRowsHtml}
+
+        ${data.groupedSections && data.groupedSections.length > 0 ? `
+        <tr>
+          <td colspan="5" style="padding: 3px 6px; border-bottom: 1px solid ${gridBorder};">
+            ${renderGroupedExtrasNotice(data)}
+          </td>
+        </tr>
+        ` : ""}
 
         <!-- TOTAL RECEIPT -->
         <tr style="background: ${lightBlueTotalBg}; color: ${navyHeading}; font-weight: 700;">

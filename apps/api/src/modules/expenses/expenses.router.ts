@@ -182,6 +182,7 @@ expensesRouter.post("/", (req: Request, res: Response) => {
     vendorName,
     amountPaise,
     gstPaise,
+    itcEligible,
     paymentMode,
     receiptPhoto,
     description
@@ -212,6 +213,10 @@ expensesRouter.post("/", (req: Request, res: Response) => {
       description: description ? String(description) : "",
       createdBy: req.user?.id
     });
+    if (itcEligible !== undefined) {
+      (expense as any).itc_eligible = Boolean(itcEligible);
+      db.save();
+    }
 
     logAudit({
       userId: req.user?.id,

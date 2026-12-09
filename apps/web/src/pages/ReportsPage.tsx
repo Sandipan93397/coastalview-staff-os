@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { StatTile } from "../components/ui/Tiles";
+import { TaxTreatmentReportPanel } from "../components/reports/TaxTreatmentReportPanel";
 import {
   DailyFlashReportDTO,
   GstComplianceReportDTO,
@@ -777,6 +778,7 @@ export const ReportsPage: React.FC = () => {
               </div>
             )}
           </Card>
+          <TaxTreatmentReportPanel fromDate={startDate} toDate={endDate} />
         </div>
       )}
 

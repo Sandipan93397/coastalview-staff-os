@@ -22,6 +22,7 @@ import {
   MenuItemOptionDTO,
   MenuItemModifierDTO,
   MenuNoticeDTO,
+  TaxTreatment,
   formatPaiseToINR
 } from "@coastal-view/shared";
 
@@ -1029,4 +1030,142 @@ menuSettingsRouter.get("/printable.pdf", async (_req: Request, res: Response) =>
     console.error("PDF generation error:", err);
     res.status(500).json({ error: "Failed to generate PDF: " + err.message });
   }
+});
+
+const VALID_TREATMENTS: TaxTreatment[] = [
+  "restaurant_service",
+  "goods_mrp",
+  "exempt_nil",
+  "non_gst_pass_through"
+];
+
+function findTargetRecordsForBulk(categoryId?: string, itemIds?: string[]) {
+  const menuItems = (db.data.menuItems || []).filter((m: any) => {
+    if (Array.isArray(itemIds) && itemIds.length > 0) return itemIds.includes(m.id);
+    if (categoryId) return m.category_id === categoryId;
+    return false;
+  });
+  return menuItems;
+}
+
+menuSettingsRouter.get("/tax-treatments/unclassified", (_req: Request, res: Response) => {
+  res.json(db.getUnclassifiedTaxItems());
+});
+
+menuSettingsRouter.post("/tax-treatments/bulk-preview", (req: Request, res: Response) => {
+  const { categoryId, itemIds, taxTreatment, taxCategoryId, mrpPaise, exemptReason } = req.body || {};
+  if (!VALID_TREATMENTS.includes(taxTreatment)) {
+    return res.status(400).json({ error: "Valid taxTreatment is required." });
+  }
+  const targets = findTargetRecordsForBulk(categoryId, itemIds);
+  const warnings: string[] = [];
+  const preview = targets.map((m: any) => {
+    const mrpWarning =
+      taxTreatment === "goods_mrp" && typeof mrpPaise === "number" && mrpPaise > 0 && m.price_paise > mrpPaise
+        ? `Selling price ₹${(m.price_paise / 100).toFixed(2)} > printed MRP ₹${(mrpPaise / 100).toFixed(2)} (TODO: CONFIRM WITH CA: legal metrology rules)`
+        : null;
+    if (mrpWarning) warnings.push(`${m.name}: ${mrpWarning}`);
+    return {
+      id: m.id,
+      name: m.name,
+      pricePaise: m.price_paise,
+      currentTreatment: m.tax_treatment || null,
+      nextTreatment: taxTreatment,
+      nextCategoryId: taxCategoryId || m.tax_category_id || null,
+      mrpPaise: mrpPaise ?? m.mrp_paise ?? null,
+      exemptReason: exemptReason || null,
+      mrpWarning
+    };
+  });
+  res.json({ count: preview.length, preview, warnings });
+});
+
+menuSettingsRouter.post("/tax-treatments/bulk-apply", (req: Request, res: Response) => {
+  const { categoryId, itemIds, taxTreatment, taxCategoryId, mrpPaise, exemptReason, reason } = req.body || {};
+  if (!VALID_TREATMENTS.includes(taxTreatment)) {
+    return res.status(400).json({ error: "Valid taxTreatment is required." });
+  }
+  if (!reason || String(reason).trim().length < 3) {
+    return res.status(400).json({ error: "A written reason is required to change tax treatments." });
+  }
+  if (taxTreatment === "exempt_nil" && (!exemptReason || !String(exemptReason).trim())) {
+    return res.status(400).json({ error: "An exempt reason is required for exempt/nil-rated items." });
+  }
+
+  const targets = findTargetRecordsForBulk(categoryId, itemIds);
+  const now = new Date().toISOString();
+  const warnings: string[] = [];
+
+  for (const m of targets as any[]) {
+    m.tax_treatment = taxTreatment;
+    if (taxCategoryId) m.tax_category_id = taxCategoryId;
+    if (mrpPaise !== undefined) m.mrp_paise = mrpPaise !== null ? Number(mrpPaise) : null;
+    if (exemptReason !== undefined) m.exempt_reason = exemptReason || null;
+    m.updated_at = now;
+    if (taxTreatment === "goods_mrp" && m.mrp_paise && m.price_paise > m.mrp_paise) {
+      warnings.push(`${m.name}: selling above MRP (TODO: CONFIRM WITH CA: legal metrology rules)`);
+    }
+  }
+  db.save();
+
+  logAudit({
+    userId: req.user?.id,
+    action: "menu:tax_treatment_bulk_updated",
+    entityType: "menu_tax_treatment",
+    entityId: categoryId || "custom_selection",
+    afterState: { count: targets.length, taxTreatment, taxCategoryId, exemptReason },
+    reason: String(reason).trim(),
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, updatedCount: targets.length, warnings });
+});
+
+menuSettingsRouter.patch("/tax-treatments/item", (req: Request, res: Response) => {
+  const { kind = "menu_item", id, taxTreatment, taxCategoryId, mrpPaise, exemptReason, reason } = req.body || {};
+  if (!id || !VALID_TREATMENTS.includes(taxTreatment)) {
+    return res.status(400).json({ error: "Valid id and taxTreatment are required." });
+  }
+  if (!reason || String(reason).trim().length < 3) {
+    return res.status(400).json({ error: "A written reason is required." });
+  }
+  if (taxTreatment === "exempt_nil" && (!exemptReason || !String(exemptReason).trim())) {
+    return res.status(400).json({ error: "An exempt reason is required for exempt/nil-rated items." });
+  }
+
+  let record: any;
+  if (kind === "menu_item") record = (db.data.menuItems || []).find((x: any) => x.id === id);
+  else if (kind === "menu_variant") record = (db.data.menuItemVariants || []).find((x: any) => x.id === id);
+  else if (kind === "menu_option") record = (db.data.menuItemOptions || []).find((x: any) => x.id === id);
+  else if (kind === "room_item") record = (db.data.roomItems || []).find((x: any) => x.id === id);
+  else if (kind === "service") record = (db.data.servicesCatalogue || []).find((x: any) => x.id === id);
+
+  if (!record) return res.status(404).json({ error: "Target item not found." });
+
+  const prev = { tax_treatment: record.tax_treatment, tax_category_id: record.tax_category_id, mrp_paise: record.mrp_paise };
+  record.tax_treatment = taxTreatment;
+  if (taxCategoryId !== undefined) record.tax_category_id = taxCategoryId || undefined;
+  if (mrpPaise !== undefined) record.mrp_paise = mrpPaise !== null ? Number(mrpPaise) : null;
+  if (exemptReason !== undefined) record.exempt_reason = exemptReason || null;
+  record.updated_at = new Date().toISOString();
+  db.save();
+
+  const price = Number(record.price_paise ?? record.extra_price_paise ?? 0);
+  const mrpWarning =
+    taxTreatment === "goods_mrp" && record.mrp_paise && price > record.mrp_paise
+      ? `Selling price ₹${(price / 100).toFixed(2)} exceeds printed MRP ₹${(record.mrp_paise / 100).toFixed(2)} (TODO: CONFIRM WITH CA: legal metrology rules)`
+      : null;
+
+  logAudit({
+    userId: req.user?.id,
+    action: "menu:tax_treatment_updated",
+    entityType: kind,
+    entityId: id,
+    beforeState: prev,
+    afterState: { tax_treatment: record.tax_treatment, tax_category_id: record.tax_category_id, mrp_paise: record.mrp_paise },
+    reason: String(reason).trim(),
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, item: record, mrpWarning });
 });

@@ -418,9 +418,17 @@ settingsRouter.put("/accommodation-slabs", requireAuth, (req: Request, res: Resp
 });
 
 // 6. Tax Categories Management (Owner Only + 2FA + Reason)
+// 6. Tax Categories Management (Owner & Manager + 2FA + Reason + Effective-Dated)
+settingsRouter.get("/tax-categories", requireAuth, checkSettingsAccess, (_req: Request, res: Response) => {
+  res.json({
+    active: db.getActiveTaxCategories(),
+    history: db.getTaxCategories()
+  });
+});
+
 settingsRouter.put("/tax-categories", requireAuth, (req: Request, res: Response) => {
-  if (req.user?.role !== "owner") {
-    return res.status(403).json({ error: "Only the property owner can configure tax categories." });
+  if (!req.user || !["owner", "manager"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Only owner or manager can configure tax categories." });
   }
 
   const { totpCode, reason, categories } = req.body;
@@ -440,12 +448,13 @@ settingsRouter.put("/tax-categories", requireAuth, (req: Request, res: Response)
   }
 
   const now = new Date().toISOString();
+  const prevCategories = db.getActiveTaxCategories();
   for (const c of categories) {
     const rate = Number(c.default_rate_percent || 0);
     const catRecord: GstTaxCategory = {
       id: c.id,
       name: c.name,
-      sac_code: c.sac_code || "999799",
+      sac_code: c.sac_code || "CONFIRM WITH CA",
       description: c.description,
       default_rate_percent: rate,
       cgst_percent: rate / 2,
@@ -457,14 +466,68 @@ settingsRouter.put("/tax-categories", requireAuth, (req: Request, res: Response)
       effective_from: c.effective_from || now,
       effective_to: null
     };
-    db.insertTaxCategory(catRecord);
+    db.updateTaxCategoryEffectiveDated(catRecord);
   }
+
+  logAudit({
+    userId: req.user.id,
+    action: "settings:tax_categories_updated",
+    entityType: "settings",
+    entityId: "tax_categories",
+    beforeState: prevCategories,
+    afterState: db.getActiveTaxCategories(),
+    reason: reason.trim(),
+    ipAddress: req.ip
+  });
 
   res.json({
     success: true,
-    message: "Tax categories updated successfully.",
-    categories: db.getTaxCategories()
+    message: "Tax categories updated (effective-dated; historical bills unchanged).",
+    categories: db.getActiveTaxCategories(),
+    history: db.getTaxCategories()
   });
+});
+
+// 6b. Tax Treatment Rules (Separate Bill, Discounts, Service Charge, Pass-through, Guest Display)
+settingsRouter.get("/tax-treatment-rules", requireAuth, checkSettingsAccess, (_req: Request, res: Response) => {
+  res.json({ rules: db.getTaxTreatmentRuleSettings() });
+});
+
+settingsRouter.put("/tax-treatment-rules", requireAuth, (req: Request, res: Response) => {
+  if (!req.user || !["owner", "manager"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Only owner or manager can update tax treatment rules." });
+  }
+  const { totpCode, reason, rules } = req.body || {};
+  if (!reason || String(reason).trim().length < 5) {
+    return res.status(400).json({ error: "A written reason (min 5 chars) is required." });
+  }
+  const user = db.findUserById(req.user.id);
+  if (!verifyOwnerSettingsTotp(user, totpCode)) {
+    return res.status(401).json({ error: "Valid 2FA TOTP code is required." });
+  }
+  const prev = db.getTaxTreatmentRuleSettings();
+  const next = {
+    ...prev,
+    ...(rules || {})
+  };
+  if (next.separateBillSeriesPrefix) {
+    next.separateBillSeriesPrefix = String(next.separateBillSeriesPrefix)
+      .replace(/[^A-Za-z0-9]/g, "")
+      .slice(0, 4)
+      .toUpperCase() || "CVG";
+  }
+  db.setSettingValue("tax_treatment_rules", next);
+  logAudit({
+    userId: req.user.id,
+    action: "settings:tax_treatment_rules_updated",
+    entityType: "settings",
+    entityId: "tax_treatment_rules",
+    beforeState: prev,
+    afterState: next,
+    reason: String(reason).trim(),
+    ipAddress: req.ip
+  });
+  res.json({ success: true, rules: next });
 });
 
 // 7. Services & Extras Catalogue
