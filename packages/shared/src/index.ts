@@ -414,6 +414,9 @@ export interface MenuItemDTO {
   pricePaise: number;
   taxPercent: number;
   taxCategoryId?: string;
+  taxTreatment?: string | null;
+  mrpPaise?: number | null;
+  exemptReason?: string | null;
   isSoldOut: boolean;
   manualSoldOut?: boolean;
   autoSoldOut?: boolean;

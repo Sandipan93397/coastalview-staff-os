@@ -177,6 +177,13 @@ export const TaxTreatmentWizardTab: React.FC<Props> = ({ isOwnerOrManager }) => 
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to update item");
+      setMenuItems(prev =>
+        prev.map(it =>
+          it.id === itemId
+            ? { ...it, taxTreatment: nextTreatment, tax_treatment: nextTreatment, taxCategoryId }
+            : it
+        )
+      );
       setMsg({
         type: "ok",
         text: data.mrpWarning
@@ -408,12 +415,13 @@ export const TaxTreatmentWizardTab: React.FC<Props> = ({ isOwnerOrManager }) => 
                 .filter((m: any) => !itemSearch.trim() || String(m.name || "").toLowerCase().includes(itemSearch.trim().toLowerCase()))
                 .slice(0, 40)
                 .map((m: any) => {
-                  const cur = m.tax_treatment || "restaurant_service";
+                  const cur = m.taxTreatment || m.tax_treatment || "restaurant_service";
+                  const pricePaise = m.pricePaise ?? m.price_paise ?? 0;
                   const isNonTaxable = cur === "exempt_nil" || cur === "non_gst_pass_through";
                   return (
                     <tr key={m.id} className="border-t bg-white">
                       <td className="p-2 font-semibold">{m.name}</td>
-                      <td className="p-2 font-mono">₹{((m.price_paise || 0) / 100).toFixed(2)}</td>
+                      <td className="p-2 font-mono">₹{(pricePaise / 100).toFixed(2)}</td>
                       <td className="p-2">
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
