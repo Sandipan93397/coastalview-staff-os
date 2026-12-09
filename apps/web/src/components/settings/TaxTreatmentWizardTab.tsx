@@ -29,6 +29,9 @@ export const TaxTreatmentWizardTab: React.FC<Props> = ({ isOwnerOrManager }) => 
   });
 
   // Bulk Wizard state
+  const [menuItems, setMenuItems] = useState<any[]>([]);
+  const [itemSearch, setItemSearch] = useState("");
+  const [itemSavingId, setItemSavingId] = useState<string | null>(null);
   const [selectedMenuCatId, setSelectedMenuCatId] = useState("");
   const [bulkTreatment, setBulkTreatment] = useState("restaurant_service");
   const [bulkTaxCatId, setBulkTaxCatId] = useState("restaurant_food");
@@ -45,9 +48,10 @@ export const TaxTreatmentWizardTab: React.FC<Props> = ({ isOwnerOrManager }) => 
 
   const loadAll = async () => {
     try {
-      const [tcRes, mcRes, uncRes, rRes] = await Promise.all([
+      const [tcRes, mcRes, miRes, uncRes, rRes] = await Promise.all([
         fetch("/api/v1/settings/tax-categories"),
         fetch("/api/v1/settings/menu/categories"),
+        fetch("/api/v1/settings/menu/items"),
         fetch("/api/v1/settings/menu/tax-treatments/unclassified"),
         fetch("/api/v1/settings/tax-treatment-rules")
       ]);
@@ -60,6 +64,10 @@ export const TaxTreatmentWizardTab: React.FC<Props> = ({ isOwnerOrManager }) => 
         const cats = d.categories || [];
         setMenuCategories(cats);
         if (cats[0]?.id && !selectedMenuCatId) setSelectedMenuCatId(cats[0].id);
+      }
+      if (miRes.ok) {
+        const d = await miRes.json();
+        setMenuItems(d.items || []);
       }
       if (uncRes.ok) {
         setUnclassified(await uncRes.json());
@@ -141,6 +149,46 @@ export const TaxTreatmentWizardTab: React.FC<Props> = ({ isOwnerOrManager }) => 
     setRuleReason("");
     setTotpCode("");
     setMsg({ type: "ok", text: "Tax treatment & separate-bill rules saved (audit-logged)." });
+  };
+
+  const handleSingleItemTreatment = async (itemId: string, itemName: string, nextTreatment: string) => {
+    setItemSavingId(itemId);
+    setMsg(null);
+    const taxCategoryId =
+      nextTreatment === "goods_mrp"
+        ? "goods_mrp_water"
+        : nextTreatment === "exempt_nil"
+        ? "exempt_nil"
+        : nextTreatment === "non_gst_pass_through"
+        ? "non_gst"
+        : "restaurant_food";
+    try {
+      const res = await fetch("/api/v1/settings/menu/tax-treatments/item", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "menu_item",
+          id: itemId,
+          taxTreatment: nextTreatment,
+          taxCategoryId,
+          exemptReason: nextTreatment === "exempt_nil" ? "Marked non-taxable in Settings" : undefined,
+          reason: `Updated ${itemName} to ${nextTreatment} from Tax & GST Settings`
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to update item");
+      setMsg({
+        type: "ok",
+        text: data.mrpWarning
+          ? `${itemName} updated (${data.mrpWarning})`
+          : `${itemName} updated to ${nextTreatment}.`
+      });
+      loadAll();
+    } catch (err: any) {
+      setMsg({ type: "err", text: err.message || "Update failed" });
+    } finally {
+      setItemSavingId(null);
+    }
   };
 
   const toggleSeparateGoods = (checked: boolean) => {
@@ -326,7 +374,77 @@ export const TaxTreatmentWizardTab: React.FC<Props> = ({ isOwnerOrManager }) => 
         )}
       </Card>
 
-      {/* 3. Separate Bill Switch & Billing Rules */}
+      {/* 3. Individual Item Taxability (Taxable vs Non-Taxable) */}
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-extrabold text-sm text-[#14307a]">
+              Individual Item Taxability (Taxable vs Non-Taxable)
+            </div>
+            <div className="text-[11px] text-slate-600">
+              Search any menu item and switch it between <strong>Taxable</strong> (Restaurant Service / Goods MRP) and <strong>Non-Taxable</strong> (Exempt / Non-GST).
+            </div>
+          </div>
+          <input
+            type="text"
+            placeholder="Search item (e.g. Water, Tea, Mocktail)..."
+            value={itemSearch}
+            onChange={e => setItemSearch(e.target.value)}
+            className="p-2 text-xs border rounded-xl w-full sm:w-64"
+          />
+        </div>
+        <div className="max-h-64 overflow-y-auto border rounded-xl">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead className="bg-slate-100 text-slate-700 sticky top-0">
+              <tr>
+                <th className="p-2">Item Name</th>
+                <th className="p-2">Price</th>
+                <th className="p-2">Status</th>
+                <th className="p-2">Tax Treatment</th>
+              </tr>
+            </thead>
+            <tbody>
+              {menuItems
+                .filter((m: any) => !itemSearch.trim() || String(m.name || "").toLowerCase().includes(itemSearch.trim().toLowerCase()))
+                .slice(0, 40)
+                .map((m: any) => {
+                  const cur = m.tax_treatment || "restaurant_service";
+                  const isNonTaxable = cur === "exempt_nil" || cur === "non_gst_pass_through";
+                  return (
+                    <tr key={m.id} className="border-t bg-white">
+                      <td className="p-2 font-semibold">{m.name}</td>
+                      <td className="p-2 font-mono">₹{((m.price_paise || 0) / 100).toFixed(2)}</td>
+                      <td className="p-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            isNonTaxable ? "bg-emerald-100 text-emerald-800" : "bg-blue-100 text-blue-800"
+                          }`}
+                        >
+                          {isNonTaxable ? "Non-Taxable (0%)" : "Taxable (GST)"}
+                        </span>
+                      </td>
+                      <td className="p-2">
+                        <select
+                          disabled={!isOwnerOrManager || itemSavingId === m.id}
+                          value={cur}
+                          onChange={e => handleSingleItemTreatment(m.id, m.name, e.target.value)}
+                          className="p-1.5 border rounded-lg bg-white text-xs font-semibold"
+                        >
+                          <option value="restaurant_service">Taxable — Restaurant Service</option>
+                          <option value="goods_mrp">Taxable — Packaged Goods (MRP)</option>
+                          <option value="exempt_nil">Non-Taxable — Exempt / Nil-Rated (0%)</option>
+                          <option value="non_gst_pass_through">Non-Taxable — Non-GST Pass-Through (0%)</option>
+                        </select>
+                      </td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {/* 4. Separate Bill Switch & Billing Rules */}
       <Card className="p-4 space-y-3">
         <div className="font-extrabold text-sm text-[#14307a] flex items-center gap-2">
           <Layers size={16} /> Separate Bill, Discounts, Service Charge & Guest Display Rules
