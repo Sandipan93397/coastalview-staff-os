@@ -2,8 +2,10 @@ import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
-import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
-import { enqueueAndDispatchJob } from "../routing/routing.service.js";
+import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
+import { shouldRingAlarmForUser } from "../alarms/alarm-rules.service.js";
+import { sendAlarmPushToUsers } from "../devices/devices.service.js";
+import { enqueueAndDispatchJob, settleOrderRoutingAndAlarms } from "../routing/routing.service.js";
 import { getRoutingSettings } from "../routing/routing.settings.js";
 import { logAudit } from "../audit/audit.service.js";
 import { formatIstDateCompact } from "../../utils/ist.js";
@@ -122,39 +124,58 @@ function emitAlarm(params: {
   title: string;
   description: string;
   category: string;
-  urgency: "low" | "medium" | "high" | "emergency";
+  urgency: "low" | "medium" | "high" | "emergency" | "critical";
   targetRoles: string[];
   roomNumber?: string;
   orderId?: string;
   targetUserIds?: string[];
+  alarmType?: string;
+  triggeredBy?: string;
 }) {
   const alarm = db.createAlarm({
     title: params.title,
     description: params.description,
     category: params.category as any,
+    alarmType: params.alarmType as any,
     urgency: params.urgency as any,
     targetRoles: params.targetRoles,
     roomNumber: params.roomNumber,
-    orderId: params.orderId
+    orderId: params.orderId,
+    triggeredBy: params.triggeredBy
   });
-  broadcastAlarmEvent({
-    type: "alarm_created",
-    alarm: {
+
+  const nowMs = Date.now();
+  const candidateUserIds =
+    params.targetUserIds && params.targetUserIds.length > 0
+      ? params.targetUserIds
+      : db.getUsers()
+          .filter(u => u.is_active !== false)
+          .map(u => u.id);
+
+  const eligibleUsers = candidateUserIds.filter(uid =>
+    shouldRingAlarmForUser(alarm, uid, db, nowMs, { isDevicePlayback: false }).allow
+  );
+
+  if (eligibleUsers.length > 0) {
+    const dto = mapAlarmToDTO(alarm);
+    broadcastAlarmEvent({
+      type: "alarm_created",
+      alarm: dto,
+      targetUserIds: eligibleUsers,
+      message: alarm.title
+    });
+    sendAlarmPushToUsers(eligibleUsers, {
       id: alarm.id,
-      title: alarm.title,
-      description: alarm.description,
       category: alarm.category,
-      urgency: alarm.urgency,
-      targetRoles: alarm.target_roles,
       roomNumber: params.roomNumber,
-      orderId: params.orderId,
-      status: alarm.status,
-      escalationLevel: alarm.escalation_level,
-      createdAt: alarm.created_at
-    },
-    targetUserIds: params.targetUserIds,
-    message: alarm.title
-  });
+      summary: `${alarm.title} — ${alarm.description}`,
+      payment: "Alert",
+      verification: "verified",
+      ttl: 120,
+      collapseKey: `alarm_${alarm.id}`
+    }).catch(() => {});
+  }
+
   return alarm;
 }
 
@@ -166,8 +187,12 @@ waiterRouter.get("/home", (req: Request, res: Response) => {
   const nowMs = Date.now();
 
   const shift = db.getStaffShift(waiterId);
-  const staffStatus = (db.data.staffStatuses || []).find((s: any) => s.staff_id === waiterId);
-  const loadRec = (db.data.staffLoads || []).find((l: any) => l.staff_id === waiterId);
+  const staffStatus = (db.data.staffStatuses || []).find(
+    (s: any) => s.user_id === waiterId || s.staff_id === waiterId
+  );
+  const loadRec = (db.data.staffLoads || []).find(
+    (l: any) => l.user_id === waiterId || l.staff_id === waiterId
+  );
 
   const allOrders = db.getOrders();
   const mine = allOrders.filter(
@@ -203,25 +228,36 @@ waiterRouter.get("/home", (req: Request, res: Response) => {
 
   // Job offers for this waiter
   const jobOffers = (db.data.jobOffers || [])
-    .filter((j: any) => j.staff_id === waiterId && (j.status === "offered" || j.status === "pending"))
+    .filter((j: any) => {
+      if ((j.user_id !== waiterId && j.staff_id !== waiterId) || (j.status !== "offered" && j.status !== "pending")) {
+        return false;
+      }
+      if (j.expires_at) {
+        const expMs = new Date(j.expires_at).getTime();
+        if (!Number.isNaN(expMs) && expMs <= nowMs) return false;
+      }
+      return true;
+    })
     .map((j: any) => {
       const wq = (db.data.workQueue || []).find((w: any) => w.id === (j.job_id || j.work_item_id));
-      const ord = allOrders.find(o => o.id === (j.order_id || (wq as any)?.entity_id || (wq as any)?.order_id));
+      const resolvedOrderId =
+        j.order_id || (wq as any)?.metadata?.orderId || (wq as any)?.subject_id || (wq as any)?.entity_id || (wq as any)?.order_id || "";
+      const ord = resolvedOrderId ? allOrders.find(o => o.id === resolvedOrderId) : undefined;
       const expiresMs = new Date(j.expires_at).getTime();
-      const remainingSeconds = Math.max(0, Math.ceil((expiresMs - nowMs) / 1000));
+      const remainingSeconds = Number.isNaN(expiresMs) ? 30 : Math.max(0, Math.ceil((expiresMs - nowMs) / 1000));
       return {
         id: j.id,
-        orderId: j.order_id,
-        orderNumber: ord?.order_number || "",
+        orderId: resolvedOrderId,
+        orderNumber: ord?.order_number || (wq as any)?.metadata?.orderNumber || "",
         targetLabel:
           ord?.target_type === "table"
             ? `Table ${ord.table_number}`
             : ord?.room_number
               ? `Room ${ord.room_number}`
-              : "Order",
+              : (wq as any)?.metadata?.title || "Order",
         itemsSummary: ord
           ? db.getOrderItems(ord.id).map((i: any) => `${i.quantity}x ${i.item_name}`).join(", ")
-          : "",
+          : (wq as any)?.metadata?.itemsSummary || "",
         expiresAt: j.expires_at,
         remainingSeconds
       };
@@ -284,14 +320,19 @@ waiterRouter.get("/home", (req: Request, res: Response) => {
     .slice(0, 6)
     .map(e => e[0]);
 
+  const onDuty = staffStatus ? Boolean(staffStatus.on_duty) : (shift ? Boolean(shift.on_duty) : false);
+  const routingSettings = getRoutingSettings(db);
+
   res.json({
     staff: {
       id: waiterId,
       name: req.user!.fullName,
-      onDuty: shift?.on_duty ?? true,
-      status: staffStatus?.status || "available",
+      onDuty,
+      status: staffStatus?.status || (onDuty ? "AVAILABLE" : "OFF_DUTY"),
       activeLoad: (loadRec as any)?.active_job_count ?? activeMine.length,
-      maxLoad: (loadRec as any)?.max_concurrent_jobs ?? 3
+      maxLoad: (loadRec as any)?.capacity ?? (loadRec as any)?.max_concurrent_jobs ?? routingSettings.capacities.waiter,
+      androidReady: staffStatus ? staffStatus.android_ready !== false : true,
+      readinessIssues: staffStatus?.readiness_issues || []
     },
     settings,
     readyOrders,
@@ -818,7 +859,7 @@ waiterRouter.patch("/orders/:id/edit", (req: Request, res: Response) => {
 });
 
 // 6. Pickup & Deliver
-waiterRouter.post("/orders/:id/pickup", (req: Request, res: Response) => {
+waiterRouter.post("/orders/:id/pickup", async (req: Request, res: Response) => {
   const order = db.findOrderById(String(req.params.id));
   if (!order) return res.status(404).json({ error: "Order not found." });
   if (!isWaiterOwnerOfOrder(order, req.user!.id, req.user!.role)) {
@@ -827,14 +868,19 @@ waiterRouter.post("/orders/:id/pickup", (req: Request, res: Response) => {
   const now = new Date().toISOString();
   const prev = order.status;
   order.status = "on_the_way";
+  if (!order.assigned_waiter_id) {
+    order.assigned_waiter_id = req.user!.id;
+    order.assigned_waiter_name = req.user!.fullName;
+  }
   order.picked_up_at = now;
   order.updated_at = now;
   db.addOrderStatusHistory(order.id, prev, "on_the_way", "pickup", req.user!.fullName, req.user!.role);
+  await settleOrderRoutingAndAlarms(order.id, "pickup", req.user!.id, req.user!.fullName, db);
   db.save();
   res.json({ success: true, order: sanitizeOrderForWaiter(order) });
 });
 
-waiterRouter.post("/orders/:id/deliver", (req: Request, res: Response) => {
+waiterRouter.post("/orders/:id/deliver", async (req: Request, res: Response) => {
   const order = db.findOrderById(String(req.params.id));
   if (!order) return res.status(404).json({ error: "Order not found." });
   if (!isWaiterOwnerOfOrder(order, req.user!.id, req.user!.role)) {
@@ -866,6 +912,7 @@ waiterRouter.post("/orders/:id/deliver", (req: Request, res: Response) => {
       folioPosted = true;
     }
   }
+  await settleOrderRoutingAndAlarms(order.id, "delivered", req.user!.id, req.user!.fullName, db);
   db.save();
   res.json({ success: true, folioPosted, order: sanitizeOrderForWaiter(order) });
 });

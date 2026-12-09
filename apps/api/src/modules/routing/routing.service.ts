@@ -16,11 +16,17 @@ import {
   WorkQueueItemDTO
 } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
-import { sendAlarmPushToUsers, sendCancelAlarmPush, sendTakenNoticePush, getAllDevices } from "../devices/devices.service.js";
+import {
+  sendAlarmPushToUsers,
+  sendCancelAlarmPush,
+  sendTakenNoticePush,
+  getAllDevices,
+  hasActivePushDeviceForUser
+} from "../devices/devices.service.js";
 import { getRoutingSettings, isOwnerInQuietHours } from "./routing.settings.js";
 import { RoutingSettingsDTO } from "@coastal-view/shared";
 import { routingDispatcher } from "./routing.pgboss.js";
-import { broadcastAlarmEvent as defaultSseBroadcast } from "../alarms/alarm-broadcaster.js";
+import { broadcastAlarmEvent as defaultSseBroadcast, hasActiveSseClientForUser } from "../alarms/alarm-broadcaster.js";
 import {
   shouldRingAlarmForUser,
   findExistingAlarmByIdempotencyKey
@@ -154,12 +160,10 @@ export function getOrInitStaffStatus(userId: string, customDb: LocalJsonDb = db)
 
 export function isStaffUnreachable(statusRec: StaffStatusRecord, customDb: LocalJsonDb = db, nowMs: number = Date.now()): boolean {
   if (statusRec.android_ready === false) return true;
-  // If the staff member has an approved, active FCM push device registered, Android FCM high-priority
-  // push can still wake their phone when the screen is off even if WebView JS heartbeat paused.
-  const hasActivePushDevice = getAllDevices().some(
-    d => d.userId === statusRec.user_id && d.approved !== false && Boolean(d.fcmToken)
-  );
-  if (hasActivePushDevice) return false;
+  // Reachable if the staff member has a live open SSE connection or an approved active FCM push device
+  if (hasActiveSseClientForUser(statusRec.user_id) || hasActivePushDeviceForUser(statusRec.user_id)) {
+    return false;
+  }
 
   const settings = getRoutingSettings(customDb);
   const staleMs = settings.heartbeatStaleMinutes * 60 * 1000;
@@ -1448,7 +1452,10 @@ export async function finishAssignmentsBySubject(
   }
   // Also close any still-offered / queued jobs for this subject (e.g. task completed directly from task list)
   const openJobs = customDb.data.workQueue!.filter(
-    j => j.subject_type === subjectType && j.subject_id === subjectId && (j.status === "queued" || j.status === "offered")
+    j =>
+      (j.status === "queued" || j.status === "offered") &&
+      ((j.subject_type === subjectType && j.subject_id === subjectId) ||
+        (subjectType === "order" && j.metadata?.orderId === subjectId))
   );
   if (openJobs.length > 0) {
     const nowIso = new Date(nowMs).toISOString();
@@ -1465,7 +1472,8 @@ export async function finishAssignmentsBySubject(
         const alarm = customDb.findAlarmById(off.alarm_id);
         if (alarm && alarm.status === "active") {
           customDb.claimAlarm(alarm.id, actorId, "Staff");
-          emitAlarmEvent({ type: "alarm_silenced", alarm: mapAlarmRecordToDTO(alarm), message: "Task completed" });
+          emitAlarmEvent({ type: "alarm_silenced", alarm: mapAlarmRecordToDTO(alarm), targetUserIds: [off.user_id], message: "Task completed" });
+          sendCancelAlarmPush(alarm.id, "Task completed", [off.user_id]).catch(() => {});
         }
       }
     }
@@ -1473,6 +1481,59 @@ export async function finishAssignmentsBySubject(
     for (const r of affectedRoles) {
       await drainQueueForRole(r, customDb, nowMs);
     }
+  }
+}
+
+export async function settleOrderRoutingAndAlarms(
+  orderId: string,
+  stage: "pickup" | "delivered",
+  actorId: string,
+  actorName: string,
+  customDb: LocalJsonDb = db
+): Promise<void> {
+  ensureCollections(customDb);
+  const targetJobTypes = stage === "pickup" ? new Set(["ready_for_pickup", "guest_order_waiter"]) : null;
+
+  const matchingOffers = (customDb.data.jobOffers || []).filter(o => {
+    if (o.status !== "offered" || o.user_id !== actorId) return false;
+    const job = customDb.data.workQueue?.find(j => j.id === o.job_id);
+    if (!job) return false;
+    const matchesOrder = job.subject_id === orderId || job.metadata?.orderId === orderId;
+    if (!matchesOrder) return false;
+    return targetJobTypes ? targetJobTypes.has(job.job_type) : true;
+  });
+
+  for (const off of matchingOffers) {
+    await acceptOffer(off.id, actorId, actorName, customDb);
+  }
+
+  if (stage === "delivered") {
+    await finishAssignmentsBySubject("order", orderId, actorId, customDb);
+  }
+
+  const remainingAlarms = customDb.getAlarms().filter(a => {
+    if (a.status !== "active" || a.order_id !== orderId) return false;
+    if (stage === "pickup") {
+      return a.alarm_type === "ready_for_pickup" || a.alarm_type === "order_for_waiter";
+    }
+    return true;
+  });
+
+  for (const alarm of remainingAlarms) {
+    const claimed = customDb.claimAlarm(alarm.id, actorId, actorName);
+    if (claimed.success && claimed.alarm) {
+      emitAlarmEvent({
+        type: "alarm_silenced",
+        alarm: mapAlarmRecordToDTO(claimed.alarm),
+        message: stage === "pickup" ? `Picked up by ${actorName}` : `Delivered by ${actorName}`
+      });
+      sendCancelAlarmPush(alarm.id, actorName).catch(() => {});
+    }
+  }
+
+  if (actorId && actorId !== "system") {
+    recomputeStaffLoad(actorId, customDb);
+    customDb.save();
   }
 }
 
@@ -2153,6 +2214,7 @@ export async function tickDispatcher(
     // Seen snooze reminder check
     if (alarm.snooze_until && new Date(alarm.snooze_until).getTime() <= nowMs && !(alarm as any).seen_reminded) {
       (alarm as any).seen_reminded = true;
+      (alarm as any).seen_reminded_at = nowIso;
       alarm.snooze_until = null;
       alarm.snooze_until_by_user = {};
       alarm.updated_at = nowIso;
@@ -2171,6 +2233,17 @@ export async function tickDispatcher(
           targetUserIds: allowed,
           message: `Reminder: ${alarm.title}`
         });
+        sendAlarmPushToUsers(allowed, {
+          id: alarm.id,
+          category: alarm.category,
+          roomNumber: alarm.room_number || undefined,
+          guestName: alarm.placed_by || undefined,
+          summary: `Reminder: ${alarm.items_summary || alarm.title}`,
+          payment: "Reminder",
+          verification: "verified",
+          ttl: 120,
+          collapseKey: `alarm_${alarm.id}_remind`
+        }).catch(() => {});
       }
     }
   }

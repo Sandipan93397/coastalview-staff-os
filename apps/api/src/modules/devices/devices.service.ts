@@ -37,6 +37,94 @@ function saveStore(list: RegisteredDevice[]) {
   db.setStaffPushDevices(list);
 }
 
+export function hasActivePushDeviceForUser(userId: string): boolean {
+  return getStore().some(
+    d => d.userId === userId && d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken)
+  );
+}
+
+export function findDeviceByIdOrKey(deviceIdOrKey: string): RegisteredDevice | undefined {
+  const key = String(deviceIdOrKey || "").trim();
+  if (!key) return undefined;
+  const normalizedDevKey = key.startsWith("dev:") || key.startsWith("ua:") ? key : `dev:${key}`;
+  return getStore().find(
+    d => d.id === key || d.deviceKey === key || d.deviceKey === normalizedDevKey
+  );
+}
+
+export function verifyDeviceCredential(deviceIdOrKey: string, credential: string): RegisteredDevice | null {
+  const cred = String(credential || "").trim();
+  if (!deviceIdOrKey || !cred) return null;
+  const device = findDeviceByIdOrKey(deviceIdOrKey);
+  if (!device || device.approved === false || device.status === "revoked" || !device.deviceCredential) {
+    return null;
+  }
+  const expectedBuf = Buffer.from(device.deviceCredential, "utf8");
+  const actualBuf = Buffer.from(cred, "utf8");
+  if (expectedBuf.length !== actualBuf.length) {
+    return null;
+  }
+  if (!crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    return null;
+  }
+  return device;
+}
+
+export function updateDeviceApproval(deviceId: string, approved: boolean): RegisteredDevice | null {
+  const list = getStore();
+  const device = list.find(d => d.id === deviceId);
+  if (!device) return null;
+  device.approved = approved;
+  device.status = approved ? "active" : "revoked";
+  saveStore(list);
+  return { ...device };
+}
+
+export function revokePushCredentialForDevice(userId: string, deviceKey?: string | null): number {
+  if (!userId || !deviceKey) return 0;
+  const normalizedDevKey =
+    deviceKey.startsWith("dev:") || deviceKey.startsWith("ua:") || deviceKey.startsWith("shared:")
+      ? deviceKey
+      : `dev:${deviceKey}`;
+  const list = getStore();
+  let changed = 0;
+  for (const d of list) {
+    if (d.userId === userId && (d.deviceKey === deviceKey || d.deviceKey === normalizedDevKey || `push:${d.id}` === deviceKey)) {
+      d.deviceCredential = "";
+      d.fcmToken = "";
+      d.status = "logged_out";
+      changed += 1;
+    }
+  }
+  if (changed > 0) {
+    saveStore(list);
+  }
+  return changed;
+}
+
+function handleFcmSendError(token: string, context: string, err: any): void {
+  const code = String(err?.code || err?.errorInfo?.code || "");
+  console.warn(`[Push] ${context} failed (${code || "unknown"}):`, err?.message || err);
+  if (
+    code === "messaging/registration-token-not-registered" ||
+    code === "messaging/invalid-registration-token"
+  ) {
+    const list = getStore();
+    let updated = false;
+    for (const d of list) {
+      if (d.fcmToken === token) {
+        d.fcmToken = "";
+        d.status = "token_invalid";
+        updated = true;
+      }
+    }
+    if (updated) {
+      saveStore(list);
+      console.warn(`[Push] Cleared invalid/unregistered FCM token ${token.substring(0, 10)}...`);
+    }
+  }
+}
+
 export function getActiveDeviceKeysForUser(userId: string): Set<string> {
   const keys = new Set<string>();
   const nowIso = new Date().toISOString();
@@ -45,7 +133,7 @@ export function getActiveDeviceKeysForUser(userId: string): Set<string> {
     keys.add(String(key));
   }
   for (const d of getStore()) {
-    if (d.userId === userId && d.approved !== false && d.status !== "revoked") {
+    if (d.userId === userId && d.approved !== false && d.status !== "revoked" && d.status !== "logged_out" && Boolean(d.fcmToken)) {
       keys.add(String(d.deviceKey || `push:${d.id}`));
     }
   }
@@ -121,13 +209,19 @@ export async function registerDevice(params: {
   );
   if (existing) {
     if (existing.userId !== params.userId) {
-      if (!params.confirmTakeover) {
+      if (params.userId === "anonymous-staff") {
+        // Never downgrade a staff-bound device to anonymous-staff; preserve current token refresh only if matching
+        return { deviceId: existing.id, deviceCredential: existing.deviceCredential };
+      }
+      if (existing.userId !== "anonymous-staff" && existing.status !== "logged_out" && !params.confirmTakeover) {
         const err: any = new Error("This device is currently registered to another staff member. Confirm to sign them out of this device.");
         err.statusCode = 409;
         err.code = "DEVICE_OWNED_BY_OTHER";
         throw err;
       }
-      const targetActive = list.filter(d => d.userId === params.userId && d.approved !== false && d.status !== "revoked");
+      const targetActive = list.filter(
+        d => d.userId === params.userId && d.approved !== false && d.status !== "revoked" && d.status !== "logged_out" && Boolean(d.fcmToken)
+      );
       if (targetActive.length >= MAX_DEVICES_PER_USER) {
         const err: any = new Error(`Device limit reached: each person may use at most ${MAX_DEVICES_PER_USER} devices.`);
         err.statusCode = 403;
@@ -135,8 +229,10 @@ export async function registerDevice(params: {
       }
       // Sign the previous user out of THIS device only (leave their other devices intact)
       const oldUserId = existing.userId;
-      const keyToRevoke = params.deviceKey || existing.deviceKey || existing.id;
-      db.revokeUserSessionsForDevice(oldUserId, keyToRevoke);
+      if (oldUserId !== "anonymous-staff") {
+        const keyToRevoke = params.deviceKey || existing.deviceKey || existing.id;
+        db.revokeUserSessionsForDevice(oldUserId, keyToRevoke);
+      }
     }
     existing.userId = params.userId;
     existing.role = params.role;
@@ -154,7 +250,9 @@ export async function registerDevice(params: {
   }
 
   // Enforce max 3 active devices per user account
-  const userDevices = list.filter(d => d.userId === params.userId && d.approved !== false && d.status !== "revoked");
+  const userDevices = list.filter(
+    d => d.userId === params.userId && d.approved !== false && d.status !== "revoked" && d.status !== "logged_out" && Boolean(d.fcmToken)
+  );
   if (userDevices.length >= MAX_DEVICES_PER_USER) {
     const err: any = new Error(`Device limit reached: each person may use at most ${MAX_DEVICES_PER_USER} devices.`);
     err.statusCode = 403;
@@ -215,7 +313,7 @@ export function recordHeartbeat(params: {
   let device: RegisteredDevice | undefined;
 
   if (params.deviceId) {
-    device = list.find(d => d.id === params.deviceId);
+    device = findDeviceByIdOrKey(params.deviceId);
   }
   if (!device && params.fcmToken) {
     device = list.find(d => d.fcmToken === params.fcmToken);
@@ -224,12 +322,15 @@ export function recordHeartbeat(params: {
   const now = new Date().toISOString();
 
   if (device) {
-    device.lastHeartbeatAt = now;
-    if (typeof params.batteryLevel === "number") device.batteryLevel = params.batteryLevel;
-    if (typeof params.isCharging === "boolean") device.isCharging = params.isCharging;
-    if (typeof params.alarmVolume === "number") device.alarmVolume = params.alarmVolume;
-    saveStore(list);
-    return { success: true, status: "online", deviceId: device.id };
+    const target = list.find(d => d.id === device!.id);
+    if (target) {
+      target.lastHeartbeatAt = now;
+      if (typeof params.batteryLevel === "number") target.batteryLevel = params.batteryLevel;
+      if (typeof params.isCharging === "boolean") target.isCharging = params.isCharging;
+      if (typeof params.alarmVolume === "number") target.alarmVolume = params.alarmVolume;
+      saveStore(list);
+      return { success: true, status: "online", deviceId: target.id };
+    }
   }
 
   return { success: false, status: "offline" };
@@ -327,10 +428,10 @@ export async function sendAlarmPushToRoles(targetRoles: string[], alarmData: {
 
   const roles = targetRoles.length ? targetRoles : ["waiter", "cook", "manager", "housekeeping"];
   const devices = getStore().filter(d =>
-    d.approved !== false && (roles.includes(d.role) || d.role === "manager" || d.role === "owner")
+    d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken) && (roles.includes(d.role) || d.role === "manager" || d.role === "owner")
   );
 
-  const tokens = Array.from(new Set(devices.map(d => d.fcmToken)));
+  const tokens = Array.from(new Set(devices.map(d => d.fcmToken).filter(Boolean)));
   if (!tokens.length) return;
 
   const ttlSec = Math.max(15, Math.min(300, alarmData.ttl || 60));
@@ -356,7 +457,7 @@ export async function sendAlarmPushToRoles(targetRoles: string[], alarmData: {
       }
     };
     getMessaging().send(message).catch(err => {
-      console.warn(`[Push] Failed to send alarm push:`, err.message);
+      handleFcmSendError(token, "sendAlarmPushToRoles", err);
     });
   }
 }
@@ -376,8 +477,10 @@ export async function sendAlarmPushToUsers(userIds: string[], alarmData: {
   if (!firebaseInitialized || !userIds.length) return;
 
   const userSet = new Set(userIds);
-  const devices = getStore().filter(d => d.approved !== false && userSet.has(d.userId));
-  const tokens = Array.from(new Set(devices.map(d => d.fcmToken)));
+  const devices = getStore().filter(
+    d => d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken) && userSet.has(d.userId)
+  );
+  const tokens = Array.from(new Set(devices.map(d => d.fcmToken).filter(Boolean)));
   if (!tokens.length) return;
 
   const ttlSec = Math.max(15, Math.min(300, alarmData.ttl || 60));
@@ -403,7 +506,7 @@ export async function sendAlarmPushToUsers(userIds: string[], alarmData: {
       }
     };
     getMessaging().send(message).catch(err => {
-      console.warn(`[Push] Failed to send targeted alarm push:`, err.message);
+      handleFcmSendError(token, "sendAlarmPushToUsers", err);
     });
   }
 }
@@ -413,8 +516,8 @@ export async function sendCancelAlarmPush(alarmId: string, claimedBy?: string, t
   if (!firebaseInitialized) return;
 
   const targetSet = targetUserIds && targetUserIds.length ? new Set(targetUserIds) : null;
-  const devices = getStore().filter(d => !targetSet || targetSet.has(d.userId));
-  const tokens = Array.from(new Set(devices.map(d => d.fcmToken)));
+  const devices = getStore().filter(d => d.status !== "revoked" && Boolean(d.fcmToken) && (!targetSet || targetSet.has(d.userId)));
+  const tokens = Array.from(new Set(devices.map(d => d.fcmToken).filter(Boolean)));
   for (const token of tokens) {
     const message: Message = {
       token,
@@ -428,7 +531,9 @@ export async function sendCancelAlarmPush(alarmId: string, claimedBy?: string, t
         priority: "high"
       }
     };
-    getMessaging().send(message).catch(() => {});
+    getMessaging().send(message).catch(err => {
+      handleFcmSendError(token, "sendCancelAlarmPush", err);
+    });
   }
 }
 
@@ -447,8 +552,10 @@ export async function sendTakenNoticePush(
   if (!firebaseInitialized || !userIds.length) return;
 
   const userSet = new Set(userIds);
-  const devices = getStore().filter(d => d.approved !== false && userSet.has(d.userId));
-  const tokens = Array.from(new Set(devices.map(d => d.fcmToken)));
+  const devices = getStore().filter(
+    d => d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken) && userSet.has(d.userId)
+  );
+  const tokens = Array.from(new Set(devices.map(d => d.fcmToken).filter(Boolean)));
   for (const token of tokens) {
     const message: Message = {
       token,
@@ -466,6 +573,8 @@ export async function sendTakenNoticePush(
         collapseKey: data.collapseKey || "taken_notice_burst"
       }
     };
-    getMessaging().send(message).catch(() => {});
+    getMessaging().send(message).catch(err => {
+      handleFcmSendError(token, "sendTakenNoticePush", err);
+    });
   }
 }

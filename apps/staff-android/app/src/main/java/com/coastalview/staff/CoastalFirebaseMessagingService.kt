@@ -24,6 +24,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
+import java.util.UUID
 
 class CoastalFirebaseMessagingService : FirebaseMessagingService() {
 
@@ -36,6 +37,25 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
         const val PREFS_NAME = "staff_device_prefs"
         const val KEY_FCM_TOKEN = "fcm_token"
         const val KEY_DEVICE_ID = "device_id"
+        const val KEY_DEVICE_KEY = "device_key"
+        const val KEY_DEVICE_CREDENTIAL = "device_credential"
+
+        fun getOrCreateDeviceKey(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            var key = prefs.getString(KEY_DEVICE_KEY, null)
+            if (key.isNullOrBlank()) {
+                key = UUID.randomUUID().toString()
+                prefs.edit().putString(KEY_DEVICE_KEY, key).commit()
+            }
+            return key
+        }
+
+        fun clearDeviceAuth(context: Context) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .remove(KEY_DEVICE_CREDENTIAL)
+                .apply()
+        }
 
         fun createNotificationChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -76,14 +96,16 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
 
         fun sendRegistrationToServer(context: Context, token: String) {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val deviceKey = getOrCreateDeviceKey(context)
             prefs.edit().putString(KEY_FCM_TOKEN, token).apply()
 
-            val baseUrl = ApiConfig.apiBase()
-            val endpoint = "$baseUrl/api/v1/devices/push"
+            val targetBase = ApiConfig.resolveSessionBaseUrl()
+            val endpoint = "$targetBase/api/v1/devices/push"
 
             val json = JSONObject().apply {
                 put("platform", "android")
                 put("fcmToken", token)
+                put("deviceId", deviceKey)
                 put("appVersion", BuildConfig.VERSION_NAME)
                 put("appVersionCode", BuildConfig.VERSION_CODE)
                 put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}")
@@ -93,18 +115,11 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
             val mediaType = "application/json; charset=utf-8".toMediaType()
             val requestBody = json.toString().toRequestBody(mediaType)
 
-            val reqBuilder = Request.Builder().withApiAccess()
+            val reqBuilder = Request.Builder()
+                .withApiAccess()
+                .withDeviceAuth(context, targetBase)
                 .url(endpoint)
                 .post(requestBody)
-
-            val cookie = try {
-                CookieManager.getInstance().getCookie(baseUrl)
-            } catch (e: Exception) {
-                null
-            }
-            if (!cookie.isNullOrEmpty()) {
-                reqBuilder.addHeader("Cookie", cookie)
-            }
 
             val request = reqBuilder.build()
 
@@ -120,13 +135,21 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
                             try {
                                 val respJson = JSONObject(respBody)
                                 val deviceId = respJson.optString("deviceId")
-                                prefs.edit().putString(KEY_DEVICE_ID, deviceId).apply()
-                                Log.i(TAG, "FCM token registered with server successfully. Device ID: $deviceId")
+                                val deviceCredential = respJson.optString("deviceCredential")
+                                val editor = prefs.edit()
+                                if (deviceId.isNotEmpty()) {
+                                    editor.putString(KEY_DEVICE_ID, deviceId)
+                                }
+                                if (deviceCredential.isNotEmpty()) {
+                                    editor.putString(KEY_DEVICE_CREDENTIAL, deviceCredential)
+                                }
+                                editor.apply()
+                                Log.i(TAG, "FCM token registered with server ($targetBase). Device ID: $deviceId")
                             } catch (e: Exception) {
                                 Log.i(TAG, "FCM token registered with server successfully.")
                             }
                         } else {
-                            Log.w(TAG, "Server rejected FCM token: HTTP ${response.code}")
+                            Log.w(TAG, "Server rejected FCM token ($targetBase): HTTP ${response.code}")
                         }
                     }
                 }
@@ -135,13 +158,13 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
 
         fun isDeviceRegistered(context: Context): Boolean {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return !prefs.getString(KEY_DEVICE_ID, null).isNullOrEmpty() &&
-                   !prefs.getString(KEY_FCM_TOKEN, null).isNullOrEmpty()
+            return (!prefs.getString(KEY_DEVICE_ID, null).isNullOrEmpty() ||
+                !prefs.getString(KEY_DEVICE_CREDENTIAL, null).isNullOrEmpty()) &&
+                !prefs.getString(KEY_FCM_TOKEN, null).isNullOrEmpty()
         }
 
         fun getRegisteredDeviceId(context: Context): String {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getString(KEY_DEVICE_ID, "") ?: ""
+            return getOrCreateDeviceKey(context)
         }
     }
 
@@ -165,11 +188,12 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
                 return
             }
 
-            // Drop expired pushes using short server TTL
+            // Tolerate phone clock skew; rely primarily on server-side /verify freshness
             val sentAtMs = remoteMessage.data["timestamp"]?.toLongOrNull() ?: 0L
             val ttlSec = remoteMessage.data["ttl"]?.toLongOrNull() ?: 60L
-            if (sentAtMs > 0L && (System.currentTimeMillis() - sentAtMs) > ttlSec * 1000L) {
-                Log.i(TAG, "Dropping expired FCM alarm push $alarmId (age > ${ttlSec}s)")
+            val maxSkewMs = maxOf(ttlSec * 1000L, 120_000L) + 120_000L
+            if (sentAtMs > 0L && (System.currentTimeMillis() - sentAtMs) > maxSkewMs) {
+                Log.i(TAG, "Dropping severely stale FCM alarm push $alarmId (age > ${maxSkewMs / 1000}s)")
                 return
             }
 
@@ -181,6 +205,13 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
             }
 
             Log.i(TAG, "Verified active server alarm $alarmId (mode=${verifyResult.deliveryMode})")
+            if (verifyResult.deliveryMode == "chime_normal") {
+                createNotificationChannel(applicationContext)
+                val roomLabel = remoteMessage.data["room"] ?: "Alert"
+                val summary = remoteMessage.data["summary"] ?: "New update requires attention"
+                showNotification("$roomLabel · Notice", summary)
+                return
+            }
             val alarmIntent = Intent(applicationContext, AlarmService::class.java).apply {
                 action = AlarmService.ACTION_START_ALARM
                 putExtra(AlarmService.EXTRA_ALARM_ID, alarmId)
@@ -287,41 +318,65 @@ class CoastalFirebaseMessagingService : FirebaseMessagingService() {
     private data class VerifyResult(val allowRing: Boolean, val deliveryMode: String, val reason: String)
 
     private fun verifyAlarmWithServer(alarmId: String): VerifyResult {
-        val baseUrl = ApiConfig.apiBase()
-        val endpoint = "$baseUrl/api/v1/alarms/$alarmId/verify"
+        val primaryBase = ApiConfig.resolveSessionBaseUrl()
+        val secondaryBase = if (primaryBase == ApiConfig.apiBase()) ApiConfig.baseOrigin() else ApiConfig.apiBase()
+        val candidates = if (secondaryBase != primaryBase) listOf(primaryBase, secondaryBase) else listOf(primaryBase)
+
         val client = OkHttpClient.Builder()
-            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
             .build()
 
-        val reqBuilder = Request.Builder().withApiAccess().url(endpoint).get()
-        val cookie = try {
-            CookieManager.getInstance().getCookie(baseUrl)
-        } catch (_: Exception) {
-            null
-        }
-        if (!cookie.isNullOrEmpty()) {
-            reqBuilder.addHeader("Cookie", cookie)
-        } else {
-            return VerifyResult(false, "silent", "no_session_cookie")
+        var lastErrorReason = "verify_network_error"
+
+        for ((index, baseUrl) in candidates.withIndex()) {
+            val cookie = runCatching { CookieManager.getInstance().getCookie(baseUrl) }.getOrNull()
+            val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val hasCred = !prefs.getString(KEY_DEVICE_CREDENTIAL, null).isNullOrEmpty()
+            if (cookie.isNullOrEmpty() && !hasCred) {
+                lastErrorReason = "no_session_or_device_credential"
+                continue
+            }
+
+            val endpoint = "$baseUrl/api/v1/alarms/$alarmId/verify"
+            val reqBuilder = Request.Builder()
+                .withApiAccess()
+                .withDeviceAuth(applicationContext, baseUrl)
+                .url(endpoint)
+                .get()
+
+            for (attempt in 0..1) {
+                var authRejected = false
+                try {
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val body = resp.body?.string() ?: "{}"
+                            val json = JSONObject(body)
+                            return VerifyResult(
+                                allowRing = json.optBoolean("allowRing", false),
+                                deliveryMode = json.optString("deliveryMode", "silent"),
+                                reason = json.optString("reason", "unknown")
+                            )
+                        }
+                        lastErrorReason = "http_${resp.code}"
+                        if (resp.code == 401 || resp.code == 403) {
+                            authRejected = true // try fallback host if available
+                        }
+                    }
+                    if (authRejected) break
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed device-time alarm verify ($baseUrl attempt ${attempt + 1}): ${e.message}")
+                    lastErrorReason = "verify_network_error"
+                    if (attempt == 0) {
+                        runCatching { Thread.sleep(600) }
+                    }
+                }
+            }
+            if (index == 0 && candidates.size > 1) {
+                Log.i(TAG, "Falling back alarm verify to $secondaryBase after $lastErrorReason")
+            }
         }
 
-        return try {
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return VerifyResult(false, "silent", "http_${resp.code}")
-                }
-                val body = resp.body?.string() ?: "{}"
-                val json = JSONObject(body)
-                VerifyResult(
-                    allowRing = json.optBoolean("allowRing", false),
-                    deliveryMode = json.optString("deliveryMode", "silent"),
-                    reason = json.optString("reason", "unknown")
-                )
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed device-time alarm verify: ${e.message}")
-            VerifyResult(false, "silent", "verify_network_error")
-        }
+        return VerifyResult(false, "silent", lastErrorReason)
     }
 }

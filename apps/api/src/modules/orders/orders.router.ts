@@ -4,12 +4,15 @@ import { db } from "../../db/client.js";
 import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode, MenuItemDTO, OrderDTO, CreateOrderPayload, convertPaiseToWords } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
-import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
+import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
+import { shouldRingAlarmForUser } from "../alarms/alarm-rules.service.js";
+import { sendAlarmPushToUsers } from "../devices/devices.service.js";
 import {
   enqueueAndDispatchJob,
   acceptOffer,
   finishAssignmentsBySubject,
-  cancelJobBySubject
+  cancelJobBySubject,
+  settleOrderRoutingAndAlarms
 } from "../routing/routing.service.js";
 import { getRoutingSettings } from "../routing/routing.settings.js";
 import { syncOrderLifecycleWithKitchenAndAlarms } from "../kitchen/kitchen.service.js";
@@ -470,21 +473,29 @@ ordersRouter.post("/:id/request-bill", requireAuth, requirePermission(Permission
     orderId: order.id
   });
 
-  broadcastAlarmEvent({
-    type: "alarm_created",
-    alarm: {
+  const billDto = mapAlarmToDTO(alarm);
+  const billTargets = db.getUsers()
+    .filter(u => u.is_active !== false && shouldRingAlarmForUser(alarm, u.id, db, Date.now(), { isDevicePlayback: false }).allow)
+    .map(u => u.id);
+
+  if (billTargets.length > 0) {
+    broadcastAlarmEvent({
+      type: "alarm_created",
+      alarm: billDto,
+      targetUserIds: billTargets,
+      message: `Bill requested for ${order.table_number ? `Table ${order.table_number}` : `Takeaway ${order.order_number}`}`
+    });
+    sendAlarmPushToUsers(billTargets, {
       id: alarm.id,
-      title: alarm.title,
-      description: alarm.description,
       category: alarm.category,
-      urgency: alarm.urgency,
-      targetRoles: alarm.target_roles,
-      status: alarm.status,
-      escalationLevel: alarm.escalation_level,
-      createdAt: alarm.created_at
-    },
-    message: `Bill requested for ${order.table_number ? `Table ${order.table_number}` : `Takeaway ${order.order_number}`}`
-  });
+      roomNumber: alarm.room_number || undefined,
+      summary: `${alarm.title} — ${alarm.description}`,
+      payment: "Bill Request",
+      verification: "verified",
+      ttl: 120,
+      collapseKey: `alarm_${alarm.id}`
+    }).catch(() => {});
+  }
 
   res.json({ success: true, order });
 });
@@ -625,7 +636,7 @@ ordersRouter.get("/kitchen-tickets", requireAuth, requirePermission(PermissionCo
 });
 
 // 5. Update order state (Cook & Waiter)
-ordersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager", "reception", "cook", "waiter"]), (req: Request, res: Response) => {
+ordersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager", "reception", "cook", "waiter"]), async (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const { status } = req.body;
 
@@ -646,6 +657,14 @@ ordersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager", 
       orderId,
       "cancelled",
       "Order status set to cancelled",
+      req.user?.id || "system",
+      req.user?.fullName || "Staff",
+      db
+    );
+  } else if (status === "delivered") {
+    await settleOrderRoutingAndAlarms(
+      orderId,
+      "delivered",
       req.user?.id || "system",
       req.user?.fullName || "Staff",
       db
@@ -1364,23 +1383,12 @@ ordersRouter.post("/:id/waiter-pickup", requireAuth, requireRole(["waiter", "man
   const waiterId = req.user!.id;
   const waiterName = req.user!.fullName;
 
-  const openPickupOffer = db.data.jobOffers?.find(
-    o => o.status === "offered" && o.user_id === waiterId && db.data.workQueue?.some(j => j.id === o.job_id && j.subject_id === orderId && j.job_type === "ready_for_pickup")
-  );
-  if (openPickupOffer) {
-    await acceptOffer(openPickupOffer.id, waiterId, waiterName, db);
-  }
-
   const result = db.markOrderPickup(orderId, waiterId, waiterName);
   if (!result.success || !result.order) {
     return res.status(400).json({ error: result.error || "Failed to mark pickup." });
   }
 
-  // Claim/silence ready_for_pickup alarm
-  const pickupAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === orderId && a.alarm_type === "ready_for_pickup");
-  for (const alarm of pickupAlarms) {
-    db.claimAlarm(alarm.id, waiterId, waiterName);
-  }
+  await settleOrderRoutingAndAlarms(orderId, "pickup", waiterId, waiterName, db);
 
   res.json({ success: true, order: mapOrderToStaffDTO(result.order) });
 });
@@ -1408,14 +1416,8 @@ ordersRouter.post("/:id/delivered", requireAuth, requireRole(["waiter", "houseke
     ipAddress: req.ip
   });
 
-  // Finish all active routing assignments for this order (clears waiter carrying/load & drains queue)
-  await finishAssignmentsBySubject("order", orderId, staffId, db);
-
-  // Resolve all remaining alarms for this order
-  const remainingAlarms = db.getAlarms().filter(a => a.status === "active" && a.order_id === orderId);
-  for (const alarm of remainingAlarms) {
-    db.claimAlarm(alarm.id, staffId, staffName);
-  }
+  // Finish all active routing assignments & silence/cancel remaining alarms for this order
+  await settleOrderRoutingAndAlarms(orderId, "delivered", staffId, staffName, db);
 
   res.json({ success: true, order: mapOrderToStaffDTO(order) });
 });

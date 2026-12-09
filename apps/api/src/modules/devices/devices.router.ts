@@ -1,10 +1,21 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
-import { registerDevice, unregisterDevice, getAllDevices, recordHeartbeat, sendTestPush, initFirebaseAdmin } from "./devices.service.js";
+import {
+  registerDevice,
+  unregisterDevice,
+  getAllDevices,
+  recordHeartbeat,
+  sendTestPush,
+  initFirebaseAdmin,
+  findDeviceByIdOrKey,
+  verifyDeviceCredential,
+  updateDeviceApproval
+} from "./devices.service.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { getOrInitStaffStatus } from "../routing/routing.service.js";
+import { isPostgresStoreEnabled, refreshAuthFromPostgres } from "../../db/pg-store.js";
 
 export const devicesRouter = Router();
 
@@ -19,18 +30,45 @@ devicesRouter.post(["/push", "/"], async (req: Request, res: Response) => {
     return res.status(400).json({ error: "fcmToken is required" });
   }
 
-  // If user is authenticated via cookie, bind to their user & role
+  // Authenticate via session cookie OR verified registered device credential
   let userId = req.user?.id || req.body.userId || "anonymous-staff";
   let role = req.user?.role || req.body.role || "staff";
 
+  const rawDeviceKey =
+    (typeof req.body.deviceId === "string" && req.body.deviceId.trim()) ||
+    (typeof req.headers["x-device-id"] === "string" && req.headers["x-device-id"].trim()) ||
+    undefined;
+  const rawDeviceCred =
+    (typeof req.headers["x-device-credential"] === "string" && req.headers["x-device-credential"].trim()) ||
+    (typeof req.body.deviceCredential === "string" && req.body.deviceCredential.trim()) ||
+    "";
+
+  let authedFromSession = false;
   const sessionToken = req.cookies?.coastal_session;
   if (sessionToken) {
     const tokenHash = crypto.createHash("sha256").update(sessionToken).digest("hex");
-    const session = db.findSessionByTokenHash(tokenHash);
+    let session = db.findSessionByTokenHash(tokenHash);
+    if (!session && isPostgresStoreEnabled()) {
+      await refreshAuthFromPostgres(db);
+      session = db.findSessionByTokenHash(tokenHash);
+    }
     if (session && !session.is_revoked) {
       const user = db.findUserById(session.user_id);
       const userRole = user ? db.findRoleById(user.role_id) : null;
-      if (user && userRole) {
+      if (user && user.is_active !== false && userRole) {
+        userId = user.id;
+        role = userRole.name;
+        authedFromSession = true;
+      }
+    }
+  }
+
+  if (!authedFromSession && rawDeviceKey && rawDeviceCred) {
+    const credDev = verifyDeviceCredential(rawDeviceKey, rawDeviceCred);
+    if (credDev && credDev.userId && credDev.userId !== "anonymous-staff") {
+      const user = db.findUserById(credDev.userId);
+      const userRole = user ? db.findRoleById(user.role_id) : null;
+      if (user && user.is_active !== false && userRole) {
         userId = user.id;
         role = userRole.name;
       }
@@ -38,10 +76,6 @@ devicesRouter.post(["/push", "/"], async (req: Request, res: Response) => {
   }
 
   try {
-    const rawDeviceKey =
-      (typeof req.body.deviceId === "string" && req.body.deviceId.trim()) ||
-      (typeof req.headers["x-device-id"] === "string" && req.headers["x-device-id"].trim()) ||
-      undefined;
     const deviceKey = rawDeviceKey
       ? rawDeviceKey.startsWith("dev:") || rawDeviceKey.startsWith("ua:")
         ? rawDeviceKey
@@ -100,8 +134,10 @@ devicesRouter.post(["/push/heartbeat", "/heartbeat"], (req: Request, res: Respon
   });
 
   // Sync heartbeat & Android readiness into staff_status
-  const dev = deviceId ? getAllDevices().find(d => d.id === deviceId) : getAllDevices().find(d => d.fcmToken === fcmToken);
-  if (dev && dev.userId) {
+  const dev =
+    (deviceId ? findDeviceByIdOrKey(String(deviceId)) : undefined) ||
+    (fcmToken ? getAllDevices().find(d => d.fcmToken === fcmToken) : undefined);
+  if (dev && dev.userId && dev.userId !== "anonymous-staff") {
     const st = getOrInitStaffStatus(dev.userId, db);
     st.last_heartbeat_at = new Date().toISOString();
     const issues: string[] = Array.isArray(readinessIssues) ? [...readinessIssues] : [];
@@ -111,6 +147,7 @@ devicesRouter.post(["/push/heartbeat", "/heartbeat"], (req: Request, res: Respon
     st.readiness_issues = issues;
     st.android_ready = readinessOk === false ? false : issues.length === 0;
     st.updated_at = st.last_heartbeat_at;
+    db.save();
   }
 
   return res.status(200).json(result);
@@ -145,13 +182,10 @@ devicesRouter.get(["/push", "/"], requireAuth, requireRole(["owner", "manager"])
 devicesRouter.patch("/:id/approve", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
   const id = String(req.params.id);
   const approved = req.body?.approved !== undefined ? Boolean(req.body.approved) : true;
-  const device = getAllDevices().find(d => d.id === id);
+  const device = updateDeviceApproval(id, approved);
   if (!device) {
     return res.status(404).json({ error: "Device not found" });
   }
-  (device as any).approved = approved;
-  (device as any).status = approved ? "active" : "revoked";
-  db.save();
 
   logAudit({
     userId: req.user?.id,

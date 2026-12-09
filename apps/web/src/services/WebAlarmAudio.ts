@@ -9,6 +9,7 @@ class WebAlarmAudioManager {
   private isRinging: boolean = false;
   private isCritical: boolean = false;
   public currentTitle: string = "Hotel Staff Alarm";
+  private currentAlarmId: string = "";
   private intervalId: any = null;
   private wakeLockSentinel: any = null;
   private isWakeLockRequested: boolean = false;
@@ -148,8 +149,11 @@ class WebAlarmAudioManager {
     title: string = "Hotel Staff Alarm",
     details?: { alarmId?: string; items?: string; room?: string; guest?: string }
   ) {
+    const prevCritical = this.isCritical;
+    const prevAlarmId = this.currentAlarmId;
     this.isCritical = critical;
     this.currentTitle = title;
+    this.currentAlarmId = details?.alarmId || "";
 
     // Trigger Android Native alarm service if inside the Android Staff App
     if (typeof window !== "undefined") {
@@ -178,8 +182,13 @@ class WebAlarmAudioManager {
     }
 
     if (this.isRinging) {
-      // Update critical level if changed
-      return;
+      if (prevCritical === critical && prevAlarmId === this.currentAlarmId && this.intervalId) {
+        return;
+      }
+      if (this.intervalId) {
+        clearInterval(this.intervalId);
+        this.intervalId = null;
+      }
     }
 
     this.isRinging = true;
@@ -227,6 +236,7 @@ class WebAlarmAudioManager {
   // Stop alarm loop immediately (called on silence broadcast, claim, or user mute)
   public stopAlarm() {
     this.isRinging = false;
+    this.currentAlarmId = "";
     this.stopVibration();
 
     if (this.intervalId) {

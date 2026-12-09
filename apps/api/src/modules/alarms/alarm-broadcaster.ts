@@ -36,6 +36,15 @@ export function getActiveSseClientCount(): number {
   return activeSseClients.size;
 }
 
+export function hasActiveSseClientForUser(userId: string): boolean {
+  for (const client of activeSseClients) {
+    if (client.userId === userId && !client.res.writableEnded && !client.res.destroyed) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function replayEventsSince(lastEventIdRaw: string | undefined, client: SSEClient): void {
   const lastId = Number(lastEventIdRaw);
   if (!lastEventIdRaw || Number.isNaN(lastId)) return;

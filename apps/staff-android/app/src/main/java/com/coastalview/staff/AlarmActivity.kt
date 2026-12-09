@@ -13,6 +13,7 @@ import android.webkit.CookieManager
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
 import com.google.android.material.button.MaterialButton
 import okhttp3.Call
 import okhttp3.Callback
@@ -63,13 +64,40 @@ class AlarmActivity : AppCompatActivity() {
         btnAccept = findViewById(R.id.btnAccept)
         btnReject = findViewById(R.id.btnReject)
 
-        val room = intent.getStringExtra(AlarmService.EXTRA_ROOM) ?: "ROOM"
-        val guest = intent.getStringExtra(AlarmService.EXTRA_GUEST_NAME) ?: "Guest"
-        val category = intent.getStringExtra(AlarmService.EXTRA_CATEGORY) ?: "NEW GUEST ORDER"
-        val items = intent.getStringExtra(AlarmService.EXTRA_ITEMS) ?: "Check kitchen display"
-        val payment = intent.getStringExtra(AlarmService.EXTRA_PAYMENT) ?: "Pending"
-        val verification = intent.getStringExtra(AlarmService.EXTRA_VERIFICATION) ?: "verified"
-        val isTest = intent.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false)
+        bindIntentData(intent)
+
+        btnAccept.setOnClickListener {
+            handleAction(accepted = true)
+        }
+
+        btnReject.setOnClickListener {
+            handleAction(accepted = false)
+        }
+
+        handler.post(timerRunnable)
+    }
+
+    override fun onNewIntent(newIntent: Intent) {
+        super.onNewIntent(newIntent)
+        setIntent(newIntent)
+        actionInFlight = false
+        btnAccept.isEnabled = true
+        btnReject.isEnabled = true
+        btnAccept.text = "ACCEPT"
+        btnReject.text = "REJECT"
+        secondsElapsed = 0
+        tvTimer.text = "00:00"
+        bindIntentData(newIntent)
+    }
+
+    private fun bindIntentData(sourceIntent: Intent?) {
+        val room = sourceIntent?.getStringExtra(AlarmService.EXTRA_ROOM) ?: "ROOM"
+        val guest = sourceIntent?.getStringExtra(AlarmService.EXTRA_GUEST_NAME) ?: "Guest"
+        val category = sourceIntent?.getStringExtra(AlarmService.EXTRA_CATEGORY) ?: "NEW GUEST ORDER"
+        val items = sourceIntent?.getStringExtra(AlarmService.EXTRA_ITEMS) ?: "Check kitchen display"
+        val payment = sourceIntent?.getStringExtra(AlarmService.EXTRA_PAYMENT) ?: "Pending"
+        val verification = sourceIntent?.getStringExtra(AlarmService.EXTRA_VERIFICATION) ?: "verified"
+        val isTest = sourceIntent?.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false) ?: false
 
         tvRoomNumber.text = room
         tvGuestName.text = guest
@@ -87,16 +115,6 @@ class AlarmActivity : AppCompatActivity() {
             tvVerificationBadge.text = "✓ VERIFIED GUEST"
             tvVerificationBadge.setBackgroundColor(0xFF059669.toInt()) // Green
         }
-
-        btnAccept.setOnClickListener {
-            handleAction(accepted = true)
-        }
-
-        btnReject.setOnClickListener {
-            handleAction(accepted = false)
-        }
-
-        handler.post(timerRunnable)
     }
 
     private fun setupLockScreenFlags() {
@@ -128,6 +146,7 @@ class AlarmActivity : AppCompatActivity() {
 
         // Stop the alarm sound and foreground service immediately
         AlarmService.stopAlarm(this)
+        NotificationManagerCompat.from(this).cancel(AlarmService.NOTIFICATION_ID)
         handler.removeCallbacks(timerRunnable)
 
         val isTest = intent.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false)
@@ -144,7 +163,7 @@ class AlarmActivity : AppCompatActivity() {
         }
 
         if (!isTest && !alarmId.isNullOrEmpty()) {
-            val baseUrl = ApiConfig.apiBase()
+            val baseUrl = ApiConfig.resolveSessionBaseUrl()
             val endpoint = if (accepted) {
                 "$baseUrl/api/v1/alarms/$alarmId/claim"
             } else {
@@ -156,17 +175,14 @@ class AlarmActivity : AppCompatActivity() {
                 put("reason", if (accepted) "Accepted by staff on mobile" else "Staff rejected on mobile")
             }
 
-            val cookie = CookieManager.getInstance().getCookie(baseUrl)
             val mediaType = "application/json; charset=utf-8".toMediaType()
             val requestBody = json.toString().toRequestBody(mediaType)
 
-            val requestBuilder = Request.Builder().withApiAccess()
+            val requestBuilder = Request.Builder()
+                .withApiAccess()
+                .withDeviceAuth(this, baseUrl)
                 .url(endpoint)
                 .post(requestBody)
-
-            if (!cookie.isNullOrEmpty()) {
-                requestBuilder.header("Cookie", cookie)
-            }
 
             val client = OkHttpClient()
             client.newCall(requestBuilder.build()).enqueue(object : Callback {

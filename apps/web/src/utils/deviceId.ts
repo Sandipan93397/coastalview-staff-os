@@ -2,6 +2,12 @@ const DEVICE_STORAGE_KEY = "coastal_web_device_id";
 
 export function getWebDeviceId(): string {
   try {
+    const nativeId = (window as any)?.CoastalStaffNative?.getDeviceId?.();
+    if (typeof nativeId === "string" && nativeId.trim()) {
+      const clean = nativeId.trim();
+      localStorage.setItem(DEVICE_STORAGE_KEY, clean);
+      return clean;
+    }
     let existing = localStorage.getItem(DEVICE_STORAGE_KEY);
     if (!existing) {
       existing =

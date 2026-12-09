@@ -55,6 +55,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
@@ -81,6 +82,8 @@ class ShellActivity : AppCompatActivity() {
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPermissionRequest: PermissionRequest? = null
+    private var lastNativeAlarmId: String = ""
+    private var lastNativeCritical: Boolean = false
 
     private val filePickerLauncher: ActivityResultLauncher<Intent> =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -359,7 +362,10 @@ class ShellActivity : AppCompatActivity() {
             ) {
                 runOnUiThread {
                     if (isRinging) {
-                        if (!AlarmService.isAlarmRunning) {
+                        val isNewAlarm = alarmId != lastNativeAlarmId || isCritical != lastNativeCritical
+                        if (!AlarmService.isAlarmRunning || isNewAlarm) {
+                            lastNativeAlarmId = alarmId
+                            lastNativeCritical = isCritical
                             val intent = Intent(this@ShellActivity, AlarmService::class.java).apply {
                                 action = AlarmService.ACTION_START_ALARM
                                 if (alarmId.isNotBlank()) putExtra(AlarmService.EXTRA_ALARM_ID, alarmId)
@@ -368,17 +374,37 @@ class ShellActivity : AppCompatActivity() {
                                     if (room.isNotBlank()) room else if (title.isNotBlank()) title else "ACTIVE ALARM"
                                 )
                                 putExtra(AlarmService.EXTRA_CATEGORY, if (isCritical) "CRITICAL ALARM" else "HOTEL STAFF ALARM")
+                                putExtra(AlarmService.EXTRA_DELIVERY_MODE, if (isCritical) "ring_critical" else "ring_urgent")
                                 if (items.isNotBlank()) putExtra(AlarmService.EXTRA_ITEMS, items)
                                 if (guest.isNotBlank()) putExtra(AlarmService.EXTRA_GUEST_NAME, guest)
                             }
                             ContextCompat.startForegroundService(this@ShellActivity, intent)
                         }
                     } else {
+                        lastNativeAlarmId = ""
                         if (AlarmService.isAlarmRunning) {
                             AlarmService.stopAlarm(this@ShellActivity)
                         }
                     }
                 }
+            }
+
+            @JavascriptInterface
+            fun syncDeviceRegistration() {
+                runOnUiThread {
+                    CookieManager.getInstance().flush()
+                    fetchAndRegisterFcmToken()
+                }
+            }
+
+            @JavascriptInterface
+            fun onLoggedOut() {
+                CoastalFirebaseMessagingService.clearDeviceAuth(this@ShellActivity)
+            }
+
+            @JavascriptInterface
+            fun checkAlarmPermissions() {
+                runOnUiThread { showReadinessDialog() }
             }
 
             @JavascriptInterface
@@ -775,38 +801,38 @@ class ShellActivity : AppCompatActivity() {
     private fun sendForegroundHeartbeat() {
         val prefs = getSharedPreferences(CoastalFirebaseMessagingService.PREFS_NAME, Context.MODE_PRIVATE)
         val token = prefs.getString(CoastalFirebaseMessagingService.KEY_FCM_TOKEN, "") ?: ""
-        val deviceId = prefs.getString(CoastalFirebaseMessagingService.KEY_DEVICE_ID, "") ?: ""
+        val serverDeviceId = prefs.getString(CoastalFirebaseMessagingService.KEY_DEVICE_ID, "") ?: ""
+        val deviceKey = CoastalFirebaseMessagingService.getOrCreateDeviceKey(this)
+        val effectiveDeviceId = if (serverDeviceId.isNotEmpty()) serverDeviceId else deviceKey
+
+        if (token.isEmpty() && serverDeviceId.isEmpty()) return
 
         val (batteryPct, isCharging) = HeartbeatWorker.getBatteryInfo(this)
         val alarmVolume = HeartbeatWorker.getAlarmVolume(this)
+        val issues = HeartbeatWorker.collectReadinessIssues(this, alarmVolume)
 
-        val baseUrl = ApiConfig.apiBase()
+        val baseUrl = ApiConfig.resolveSessionBaseUrl()
         val endpoint = "$baseUrl/api/v1/devices/push/heartbeat"
 
         val json = JSONObject().apply {
-            put("deviceId", deviceId)
+            put("deviceId", effectiveDeviceId)
             put("fcmToken", token)
             if (batteryPct >= 0) put("batteryLevel", batteryPct)
             put("isCharging", isCharging)
             if (alarmVolume >= 0) put("alarmVolume", alarmVolume)
+            put("readinessOk", issues.isEmpty())
+            put("readinessIssues", JSONArray(issues))
         }
 
         val client = OkHttpClient()
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val requestBody = json.toString().toRequestBody(mediaType)
 
-        val reqBuilder = Request.Builder().withApiAccess()
+        val reqBuilder = Request.Builder()
+            .withApiAccess()
+            .withDeviceAuth(this, baseUrl)
             .url(endpoint)
             .post(requestBody)
-
-        val cookie = try {
-            CookieManager.getInstance().getCookie(baseUrl)
-        } catch (e: Exception) {
-            null
-        }
-        if (!cookie.isNullOrEmpty()) {
-            reqBuilder.addHeader("Cookie", cookie)
-        }
 
         client.newCall(reqBuilder.build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {

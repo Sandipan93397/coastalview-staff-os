@@ -66,6 +66,9 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const kitchenSubscribersRef = useRef<Set<() => void>>(new Set());
   const chimedAlarmIdsRef = useRef<Set<string>>(new Set());
   const activeFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const pendingFetchRef = useRef<boolean>(false);
+  const sseConnectedRef = useRef<boolean>(false);
+  const reconnectSseRef = useRef<(() => void) | null>(null);
   const lastResyncAtRef = useRef<number>(0);
 
   const notifyKitchenSubscribers = useCallback(() => {
@@ -99,16 +102,20 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const fetchActiveAlarms = useCallback(async () => {
     if (!user) return;
     if (activeFetchInFlightRef.current) {
+      pendingFetchRef.current = true;
       return activeFetchInFlightRef.current;
     }
     const p = (async () => {
       try {
-        const res = await fetch("/api/v1/alarms/active", { cache: "no-store" });
-        if (res.ok) {
-          const data = await res.json();
-          setActiveAlarms(data.alarms || []);
-          setLastSyncAt(new Date().toISOString());
-        }
+        do {
+          pendingFetchRef.current = false;
+          const res = await fetch("/api/v1/alarms/active", { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            setActiveAlarms(data.alarms || []);
+            setLastSyncAt(new Date().toISOString());
+          }
+        } while (pendingFetchRef.current);
       } catch {
         // offline / retry
       } finally {
@@ -119,9 +126,9 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return p;
   }, [user]);
 
-  const resyncAll = useCallback(async () => {
+  const resyncAll = useCallback(async (force = false) => {
     const now = Date.now();
-    if (now - lastResyncAtRef.current < 1500) {
+    if (!force && now - lastResyncAtRef.current < 1500) {
       return;
     }
     lastResyncAtRef.current = now;
@@ -201,8 +208,9 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       eventSource.onopen = () => {
         reconnectAttempt = 0;
+        sseConnectedRef.current = true;
         setSseStatus("live");
-        resyncAll();
+        resyncAll(true);
       };
 
       eventSource.onmessage = event => {
@@ -227,6 +235,14 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
 
           if (payload.type === "alarm_created" || payload.type === "alarm_escalated") {
+            if (payload.alarm?.id) {
+              setSilencedAlarmIds(prev => {
+                if (!prev.has(payload.alarm.id)) return prev;
+                const next = new Set(prev);
+                next.delete(payload.alarm.id);
+                return next;
+              });
+            }
             fetchActiveAlarms();
             notifyKitchenSubscribers();
             if (payload.type === "alarm_escalated") {
@@ -264,6 +280,7 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       eventSource.onerror = () => {
         eventSource?.close();
         eventSource = null;
+        sseConnectedRef.current = false;
         if (closed) return;
         setSseStatus(navigator.onLine ? "reconnecting" : "offline");
         reconnectAttempt += 1;
@@ -273,17 +290,41 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     };
 
+    const forceReconnectSse = () => {
+      if (closed) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (eventSource && eventSource.readyState === EventSource.OPEN && sseConnectedRef.current) {
+        return;
+      }
+      eventSource?.close();
+      eventSource = null;
+      sseConnectedRef.current = false;
+      reconnectAttempt = 0;
+      connectSse();
+    };
+    reconnectSseRef.current = forceReconnectSse;
+
     connectSse();
 
     const handleResume = () => {
       if (document.visibilityState === "hidden") return;
-      resyncAll();
+      forceReconnectSse();
+      resyncAll(true);
+    };
+    const handleNativeResume = () => {
+      forceReconnectSse();
+      resyncAll(true);
     };
     const handleOnline = () => {
       setSseStatus("reconnecting");
-      resyncAll();
+      forceReconnectSse();
+      resyncAll(true);
     };
     const handleOffline = () => {
+      sseConnectedRef.current = false;
       setSseStatus("offline");
     };
 
@@ -291,7 +332,7 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     document.addEventListener("visibilitychange", handleResume);
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
-    window.addEventListener("coastal:app-resume", handleResume as EventListener);
+    window.addEventListener("coastal:app-resume", handleNativeResume as EventListener);
 
     // 30-second safety-net resync (skipped when tab is hidden)
     const safetyTimer = setInterval(() => {
@@ -301,6 +342,8 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     return () => {
       closed = true;
+      sseConnectedRef.current = false;
+      reconnectSseRef.current = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       eventSource?.close();
       clearInterval(safetyTimer);
@@ -308,7 +351,7 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       document.removeEventListener("visibilitychange", handleResume);
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
-      window.removeEventListener("coastal:app-resume", handleResume as EventListener);
+      window.removeEventListener("coastal:app-resume", handleNativeResume as EventListener);
       WebAlarmAudio.stopAlarm();
     };
   }, [user, fetchActiveAlarms, notifyKitchenSubscribers, resyncAll]);
@@ -326,6 +369,14 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status !== 409) {
+          setSilencedAlarmIds(prev => {
+            const next = new Set(prev);
+            next.delete(alarmId);
+            return next;
+          });
+          fetchActiveAlarms();
+        }
         return {
           success: false,
           error: data.error || (data.alreadyClaimedBy ? `Already claimed by ${data.alreadyClaimedBy}` : "Claim failed")
@@ -335,6 +386,12 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       notifyKitchenSubscribers();
       return { success: true };
     } catch {
+      setSilencedAlarmIds(prev => {
+        const next = new Set(prev);
+        next.delete(alarmId);
+        return next;
+      });
+      fetchActiveAlarms();
       return { success: false, error: "Network error trying to claim alarm." };
     }
   };

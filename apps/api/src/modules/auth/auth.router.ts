@@ -26,7 +26,8 @@ import { RoleName } from "@coastal-view/shared";
 import {
   getActiveDeviceKeysForUser,
   MAX_DEVICES_PER_USER,
-  revokePushDevicesForUser
+  revokePushDevicesForUser,
+  revokePushCredentialForDevice
 } from "../devices/devices.service.js";
 
 export const authRouter = Router();
@@ -914,7 +915,12 @@ authRouter.post("/my-pin", requireAuth, async (req: Request, res: Response) => {
 // 4. Logout
 authRouter.post("/logout", requireAuth, async (req: Request, res: Response) => {
   if (req.user?.sessionId) {
+    const sess = db.data.userSessions?.find(s => s.id === req.user!.sessionId);
+    const deviceKey = sess?.device_key || (typeof req.headers["x-device-id"] === "string" ? req.headers["x-device-id"].trim() : "");
     db.revokeSession(req.user.sessionId);
+    if (deviceKey) {
+      revokePushCredentialForDevice(req.user.id, deviceKey);
+    }
     logAudit({
       userId: req.user.id,
       action: "auth:logout",

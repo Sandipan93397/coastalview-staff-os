@@ -46,16 +46,18 @@ class AlarmService : Service() {
             private set
 
         fun stopAlarm(context: Context) {
-            val intent = Intent(context, AlarmService::class.java).apply {
-                action = ACTION_STOP_ALARM
+            try {
+                context.stopService(Intent(context, AlarmService::class.java))
+            } catch (e: Exception) {
+                Log.w(TAG, "stopService failed cleanly: ${e.message}")
             }
-            context.startService(intent)
         }
     }
 
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var currentDeliveryMode: String = ""
     private val autoSilenceHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val autoSilenceRunnable = Runnable {
         Log.i(TAG, "Max alarm ring duration reached; silencing loud ring.")
@@ -154,7 +156,15 @@ class AlarmService : Service() {
 
     private fun startRinging(isTest: Boolean = false, deliveryMode: String = "ring_critical") {
         try {
-            if (mediaPlayer != null) return
+            if (mediaPlayer != null) {
+                if (currentDeliveryMode == deliveryMode) return
+                try {
+                    mediaPlayer?.stop()
+                    mediaPlayer?.release()
+                } catch (_: Exception) {}
+                mediaPlayer = null
+            }
+            currentDeliveryMode = deliveryMode
 
             var alertUri: Uri? = if (isTest) {
                 RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
@@ -236,6 +246,7 @@ class AlarmService : Service() {
     ): Notification {
         // Intent to launch the full-screen AlarmActivity over lock screen
         val fullScreenIntent = Intent(this, AlarmActivity::class.java).apply {
+            data = Uri.parse("coastalalarm://${if (alarmId.isNotEmpty()) alarmId else "local"}")
             putExtra(EXTRA_ALARM_ID, alarmId)
             putExtra(EXTRA_ROOM, room)
             putExtra(EXTRA_GUEST_NAME, guest)
@@ -244,12 +255,12 @@ class AlarmService : Service() {
             putExtra(EXTRA_PAYMENT, payment)
             putExtra(EXTRA_VERIFICATION, verification)
             putExtra(EXTRA_IS_TEST, isTest)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
 
         val fullScreenPendingIntent = PendingIntent.getActivity(
             this,
-            101,
+            if (alarmId.isNotEmpty()) alarmId.hashCode() else 101,
             fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

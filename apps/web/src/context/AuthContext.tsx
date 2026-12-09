@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from "react";
 import { AuthUser } from "@coastal-view/shared";
+import { getWebDeviceId } from "../utils/deviceId";
 
 interface AuthContextType {
   user: AuthUser | null;
@@ -24,12 +25,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
 
   // Ensure active session cookie on backend
+  const syncNativeAuth = (authedUser: AuthUser | null) => {
+    try {
+      const native = (window as any)?.CoastalStaffNative;
+      if (!native) return;
+      if (authedUser) {
+        native.syncDeviceRegistration?.();
+      } else {
+        native.onLoggedOut?.();
+      }
+    } catch {
+      // Safe catch for non-native browsers
+    }
+  };
+
   const ensureSession = async (): Promise<boolean> => {
     try {
       const res = await fetch("/api/v1/auth/me");
       if (res.ok) {
         const data = await res.json();
         setUser(data.user);
+        syncNativeAuth(data.user);
         setLoading(false);
         return true;
       }
@@ -44,6 +60,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (loginRes.ok) {
           const data = await loginRes.json();
           setUser(data.user);
+          syncNativeAuth(data.user);
           setLoading(false);
           return true;
         }
@@ -65,14 +82,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const login = (newUser: AuthUser) => {
     setUser(newUser);
+    syncNativeAuth(newUser);
   };
 
   const logout = async () => {
     try {
-      await fetch("/api/v1/auth/logout", { method: "POST" });
+      await fetch("/api/v1/auth/logout", {
+        method: "POST",
+        headers: { "x-device-id": getWebDeviceId() }
+      });
     } catch {
       // Ignored
     }
+    syncNativeAuth(null);
     setUser(null);
   };
 

@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { db, UserRecord } from "../db/client.js";
 import { isPostgresStoreEnabled, refreshAuthFromPostgres } from "../db/pg-store.js";
 import { PermissionCode, RoleDefaultPermissions, RoleName } from "@coastal-view/shared";
+import { verifyDeviceCredential } from "../modules/devices/devices.service.js";
 
 export interface AuthenticatedUser {
   id: string;
@@ -88,6 +89,64 @@ const ENROLL_2FA_ONLY_PATHS = new Set<string>([
   "/api/v1/auth/2fa/verify-setup"
 ]);
 
+function attachAuthenticatedUser(
+  req: Request,
+  res: Response,
+  userId: string,
+  sessionId: string
+): boolean {
+  const user = db.findUserById(userId);
+  if (!user || !user.is_active) {
+    db.revokeUserSessions(userId);
+    res.status(401).json({ error: "User account deactivated" });
+    return false;
+  }
+
+  const role = db.findRoleById(user.role_id);
+  if (!role) {
+    res.status(401).json({ error: "Invalid role assigned" });
+    return false;
+  }
+
+  const roleName = role.name as RoleName;
+  const mustChangePassword = Boolean(user.must_change_password);
+  const mustEnroll2FA = needs2faEnrollment(user, roleName);
+  const fullPath = `${req.baseUrl || ""}${req.path || ""}`.replace(/\/+$/, "") || "/";
+
+  if (mustChangePassword && !PASSWORD_CHANGE_ONLY_PATHS.has(fullPath)) {
+    res.status(403).json({
+      error: "You must change your temporary password before opening any other screen.",
+      code: "MUST_CHANGE_PASSWORD"
+    });
+    return false;
+  }
+
+  if (!mustChangePassword && mustEnroll2FA && !ENROLL_2FA_ONLY_PATHS.has(fullPath)) {
+    res.status(403).json({
+      error: "TOTP 2FA enrollment is required before accessing the system.",
+      code: "MUST_ENROLL_2FA"
+    });
+    return false;
+  }
+
+  const permissions = getEffectivePermissions(roleName, role.id);
+
+  req.user = {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    fullName: user.full_name,
+    role: roleName,
+    leadCook: Boolean(user.lead_cook),
+    permissions,
+    sessionId,
+    mustChangePassword,
+    mustEnroll2FA,
+    totpEnabled: Boolean(user.totp_enabled)
+  };
+  return true;
+}
+
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const sessionToken = req.cookies?.coastal_session;
 
@@ -123,56 +182,53 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return res.status(401).json({ error: "Session expired due to inactivity" });
   }
 
-  const user = db.findUserById(session.user_id);
-  if (!user || !user.is_active) {
-    db.revokeUserSessions(session.user_id);
-    return res.status(401).json({ error: "User account deactivated" });
+  if (!attachAuthenticatedUser(req, res, session.user_id, session.id)) {
+    return;
   }
-
-  const role = db.findRoleById(user.role_id);
-  if (!role) {
-    return res.status(401).json({ error: "Invalid role assigned" });
-  }
-
-  const roleName = role.name as RoleName;
-  const mustChangePassword = Boolean(user.must_change_password);
-  const mustEnroll2FA = needs2faEnrollment(user, roleName);
-  const fullPath = `${req.baseUrl || ""}${req.path || ""}`.replace(/\/+$/, "") || "/";
-
-  if (mustChangePassword && !PASSWORD_CHANGE_ONLY_PATHS.has(fullPath)) {
-    return res.status(403).json({
-      error: "You must change your temporary password before opening any other screen.",
-      code: "MUST_CHANGE_PASSWORD"
-    });
-  }
-
-  if (!mustChangePassword && mustEnroll2FA && !ENROLL_2FA_ONLY_PATHS.has(fullPath)) {
-    return res.status(403).json({
-      error: "TOTP 2FA enrollment is required before accessing the system.",
-      code: "MUST_ENROLL_2FA"
-    });
-  }
-
-  const permissions = getEffectivePermissions(roleName, role.id);
-
-  req.user = {
-    id: user.id,
-    username: user.username,
-    email: user.email,
-    fullName: user.full_name,
-    role: roleName,
-    leadCook: Boolean(user.lead_cook),
-    permissions,
-    sessionId: session.id,
-    mustChangePassword,
-    mustEnroll2FA,
-    totpEnabled: Boolean(user.totp_enabled)
-  };
 
   // Slide idle timeout window
-  const timeouts = getRoleTimeouts(roleName);
+  const timeouts = getRoleTimeouts(req.user!.role);
   session.idle_expires_at = new Date(now.getTime() + timeouts.idleMs).toISOString();
   session.last_active_at = nowIso;
+  next();
+}
+
+export async function requireSessionOrDeviceAuth(req: Request, res: Response, next: NextFunction) {
+  if (req.cookies?.coastal_session) {
+    return requireAuth(req, res, next);
+  }
+
+  const deviceIdHeader = typeof req.headers["x-device-id"] === "string" ? req.headers["x-device-id"].trim() : "";
+  const deviceCredHeader =
+    typeof req.headers["x-device-credential"] === "string" ? req.headers["x-device-credential"].trim() : "";
+
+  if (!deviceIdHeader || !deviceCredHeader) {
+    return res.status(401).json({ error: "Authentication required" });
+  }
+
+  let device = verifyDeviceCredential(deviceIdHeader, deviceCredHeader);
+  if (!device && isPostgresStoreEnabled()) {
+    await refreshAuthFromPostgres(db);
+    device = verifyDeviceCredential(deviceIdHeader, deviceCredHeader);
+  }
+
+  if (!device || !device.userId || device.userId === "anonymous-staff") {
+    return res.status(401).json({ error: "Invalid or revoked device credential" });
+  }
+
+  const nowIso = new Date().toISOString();
+  let activeSessions = db.getActiveUserSessions(device.userId, nowIso);
+  if (activeSessions.length === 0 && isPostgresStoreEnabled()) {
+    await refreshAuthFromPostgres(db);
+    activeSessions = db.getActiveUserSessions(device.userId, nowIso);
+  }
+  if (activeSessions.length === 0) {
+    return res.status(401).json({ error: "No active user session for device" });
+  }
+
+  if (!attachAuthenticatedUser(req, res, device.userId, `device:${device.id}`)) {
+    return;
+  }
   next();
 }
 

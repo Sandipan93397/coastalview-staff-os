@@ -6,7 +6,8 @@ import {
 } from "@coastal-view/shared";
 import { AlarmRecord, LocalJsonDb, db } from "../../db/client.js";
 import { getRoutingSettings, isOwnerInQuietHours } from "../routing/routing.settings.js";
-import { getAllDevices } from "../devices/devices.service.js";
+import { hasActivePushDeviceForUser } from "../devices/devices.service.js";
+import { hasActiveSseClientForUser } from "./alarm-broadcaster.js";
 import { formatIstDateIso } from "../../utils/ist.js";
 
 export type AlarmDeliveryMode = "ring_critical" | "ring_urgent" | "chime_normal" | "silent";
@@ -44,7 +45,7 @@ function isStaffUnreachable(
   if (statusRec.android_ready === false) return true;
   if (
     statusRec.user_id &&
-    getAllDevices().some(d => d.userId === statusRec.user_id && d.approved !== false && Boolean(d.fcmToken))
+    (hasActiveSseClientForUser(statusRec.user_id) || hasActivePushDeviceForUser(statusRec.user_id))
   ) {
     return false;
   }
@@ -294,8 +295,9 @@ export function shouldRingAlarmForUser(
     return { allow: false, reason: "seen_snoozed", deliveryMode: "silent", jobState: backing.stateLabel };
   }
 
-  // Rule 6: Priority & Max Ring Duration check
-  const deliveryMode = mapPriorityToDeliveryMode(alarm, settings, nowMs, alarm.created_at);
+  // Rule 6: Priority & Max Ring Duration check (Seen reminders get a fresh ring window from seen_reminded_at)
+  const ringSinceIso = (alarm as any).seen_reminded_at || alarm.created_at;
+  const deliveryMode = mapPriorityToDeliveryMode(alarm, settings, nowMs, ringSinceIso);
   if (options?.isDevicePlayback && deliveryMode === "silent") {
     return { allow: false, reason: "rule6_priority_or_max_duration_silent", deliveryMode: "silent", jobState: backing.stateLabel };
   }

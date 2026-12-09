@@ -88,7 +88,7 @@ function formatDuration(sec: number): string {
 
 export const WaiterPage: React.FC = () => {
   const { user, logout } = useAuth();
-  useAlarm();
+  const { subscribeKitchenUpdates, resyncAll } = useAlarm();
 
   const [lang, setLang] = useState<WaiterLang>(() =>
     localStorage.getItem(WAITER_LANG_KEY) === "hi" ? "hi" : "en"
@@ -205,7 +205,7 @@ export const WaiterPage: React.FC = () => {
           if (!seenOfferIds.has(offer.id)) {
             seenOfferIds.add(offer.id);
             if (WebAlarmAudio.isAudioUnlocked()) {
-              (WebAlarmAudio as any).playBeep?.() ?? WebAlarmAudio.unlockAudio();
+              WebAlarmAudio.playChime();
             }
           }
         }
@@ -240,12 +240,16 @@ export const WaiterPage: React.FC = () => {
   useEffect(() => {
     refreshAll();
     const timer = setInterval(refreshAll, 3500);
+    const unsubKitchen = subscribeKitchenUpdates(() => {
+      refreshAll();
+    });
     const unsubUnlock = WebAlarmAudio.subscribeUnlockState(setAudioReady);
     return () => {
       clearInterval(timer);
+      unsubKitchen();
       unsubUnlock();
     };
-  }, [refreshAll]);
+  }, [refreshAll, subscribeKitchenUpdates]);
 
   useEffect(() => {
     if (activeTab === "more") loadInsights();
@@ -285,24 +289,43 @@ export const WaiterPage: React.FC = () => {
   // Shift & Status controls
   const toggleShift = async () => {
     vibrateTap();
-    await fetch("/api/v1/staff/shift/toggle", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ onDuty: !(homeData?.staff?.onDuty ?? true) })
-    });
+    try {
+      const res = await fetch("/api/v1/staff/shift/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ onDuty: !(homeData?.staff?.onDuty ?? false) })
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || "Could not switch shift");
+      }
+    } catch {
+      showToast("Network error while switching shift");
+    }
     refreshAll();
+    resyncAll();
   };
 
   const setStaffAvailability = async (status: "available" | "busy" | "break") => {
     vibrateTap();
-    await fetch("/api/v1/routing/status", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ status })
-    });
+    const apiStatus = status === "break" ? "ON_BREAK" : status.toUpperCase();
+    try {
+      const res = await fetch("/api/v1/routing/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ status: apiStatus })
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || "Could not update availability");
+      }
+    } catch {
+      showToast("Network error updating availability");
+    }
     refreshAll();
+    resyncAll();
   };
 
   const unlockAlarmAudio = async () => {
@@ -344,8 +367,17 @@ export const WaiterPage: React.FC = () => {
   // Pickup & Deliver
   const handlePickup = async (orderId: string) => {
     vibrateTap();
-    await fetch(`/api/v1/waiter/orders/${orderId}/pickup`, { method: "POST", credentials: "include" });
+    try {
+      const res = await fetch(`/api/v1/waiter/orders/${orderId}/pickup`, { method: "POST", credentials: "include" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || "Could not mark picked up");
+      }
+    } catch {
+      showToast("Network error marking pickup");
+    }
     refreshAll();
+    resyncAll();
   };
 
   const handleDeliver = async (order: any, checklistConfirmed = false) => {
@@ -354,16 +386,25 @@ export const WaiterPage: React.FC = () => {
       setChecklistOrder(order);
       return;
     }
-    const res = await fetch(`/api/v1/waiter/orders/${order.id}/deliver`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ checklistConfirmed })
-    });
-    const data = await res.json();
-    if (data.folioPosted) showToast(copy.order.roomBillQuiet);
+    try {
+      const res = await fetch(`/api/v1/waiter/orders/${order.id}/deliver`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ checklistConfirmed })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Could not mark delivered");
+      } else if (data.folioPosted) {
+        showToast(copy.order.roomBillQuiet);
+      }
+    } catch {
+      showToast("Network error marking delivery");
+    }
     setChecklistOrder(null);
     refreshAll();
+    resyncAll();
   };
 
   // Order taking helpers
@@ -603,7 +644,9 @@ export const WaiterPage: React.FC = () => {
                 {homeData?.staff?.onDuty !== false ? copy.status.onShift : copy.status.offShift}
               </button>
               {(["available", "busy", "break"] as const).map(st => {
-                const active = (homeData?.staff?.status || "available") === st;
+                const expectedApi = st === "break" ? "ON_BREAK" : st.toUpperCase();
+                const currentNorm = String(homeData?.staff?.status || "AVAILABLE").toUpperCase();
+                const active = currentNorm === expectedApi || currentNorm === st.toUpperCase();
                 return (
                   <button
                     key={st}
@@ -619,16 +662,37 @@ export const WaiterPage: React.FC = () => {
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={unlockAlarmAudio}
-              className={`min-h-[40px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
-                audioReady ? "bg-emerald-500/25 text-emerald-100" : "bg-red-600 text-white animate-pulse"
-              }`}
-            >
-              {audioReady ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-              <span>{audioReady ? copy.status.alarmReady : copy.status.alarmNotReady}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {homeData?.staff?.androidReady === false && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      (window as any).CoastalStaffNative?.checkAlarmPermissions?.();
+                    } catch {}
+                    const issues: string[] = homeData?.staff?.readinessIssues || [];
+                    showToast(
+                      issues.length > 0
+                        ? `Phone alarm issue: ${issues.join(", ").replace(/_/g, " ")}`
+                        : "Check Android alarm permissions & volume"
+                    );
+                  }}
+                  className="min-h-[40px] px-2.5 rounded-xl text-xs font-extrabold bg-amber-500 text-slate-950 animate-pulse"
+                >
+                  Fix Phone Alerts
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={unlockAlarmAudio}
+                className={`min-h-[40px] px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
+                  audioReady ? "bg-emerald-500/25 text-emerald-100" : "bg-red-600 text-white animate-pulse"
+                }`}
+              >
+                {audioReady ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                <span>{audioReady ? copy.status.alarmReady : copy.status.alarmNotReady}</span>
+              </button>
+            </div>
           </div>
         </div>
       </header>

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { db, AlarmRecord } from "../../db/client.js";
-import { requireAuth, requirePermission, requireRole, needs2faEnrollment } from "../../middleware/auth.js";
+import { requireAuth, requirePermission, requireRole, needs2faEnrollment, requireSessionOrDeviceAuth } from "../../middleware/auth.js";
 import { logAudit } from "../../modules/audit/audit.service.js";
 import { sendAlarmPushToUsers, sendCancelAlarmPush } from "../devices/devices.service.js";
 import { setRoutingAlarmBroadcaster, acceptOffer } from "../routing/routing.service.js";
@@ -210,7 +210,7 @@ alarmsRouter.get("/active", requireAuth, requirePermission(PermissionCode.ALARM_
 });
 
 // 2b. Device-time verification before starting loud ring on Android
-alarmsRouter.get("/:id/verify", requireAuth, (req: Request, res: Response) => {
+alarmsRouter.get("/:id/verify", requireSessionOrDeviceAuth, (req: Request, res: Response) => {
   const alarmId = String(req.params.id);
   const alarm = db.findAlarmById(alarmId);
   if (!alarm) {
@@ -240,7 +240,7 @@ alarmsRouter.get("/log", requireAuth, requireRole(["owner", "manager"]), (_req: 
 });
 
 // 2d. Mark Alarm Seen (Silences ring temporarily, keeps job open & re-reminds after 60s)
-alarmsRouter.post("/:id/seen", requireAuth, (req: Request, res: Response) => {
+alarmsRouter.post("/:id/seen", requireSessionOrDeviceAuth, (req: Request, res: Response) => {
   const alarmId = String(req.params.id);
   const userId = req.user!.id;
   const alarm = db.findAlarmById(alarmId);
@@ -423,7 +423,7 @@ alarmsRouter.post("/call-staff", requireAuth, requireRole(["owner", "manager"]),
 });
 
 // 4. Atomic Claim Endpoint
-alarmsRouter.post("/:id/claim", requireAuth, requirePermission(PermissionCode.ALARM_CLAIM), async (req: Request, res: Response) => {
+alarmsRouter.post("/:id/claim", requireSessionOrDeviceAuth, requirePermission(PermissionCode.ALARM_CLAIM), async (req: Request, res: Response) => {
   const alarmId = String(req.params.id);
   const userId = req.user!.id;
   const userName = req.user!.fullName;
@@ -548,7 +548,7 @@ alarmsRouter.post("/:id/claim", requireAuth, requirePermission(PermissionCode.AL
 });
 
 // 5. Resolve Alarm (Mark Completed)
-alarmsRouter.post("/:id/resolve", requireAuth, requirePermission(PermissionCode.ALARM_RESOLVE), (req: Request, res: Response) => {
+alarmsRouter.post("/:id/resolve", requireSessionOrDeviceAuth, requirePermission(PermissionCode.ALARM_RESOLVE), (req: Request, res: Response) => {
   const alarmId = String(req.params.id);
   const userId = req.user!.id;
 
@@ -629,6 +629,17 @@ alarmsRouter.post("/check-escalations", requireAuth, (_req: Request, res: Respon
         targetUserIds: eligibleUsers,
         message: `Tier ${dto.escalationLevel} Escalation: ${dto.title}`
       });
+      sendAlarmPushToUsers(eligibleUsers, {
+        id: alarm.id,
+        category: alarm.category,
+        roomNumber: alarm.room_number || undefined,
+        guestName: alarm.placed_by || undefined,
+        summary: `Tier ${dto.escalationLevel} Escalation: ${alarm.items_summary || alarm.title}`,
+        payment: "Escalated",
+        verification: "verified",
+        ttl: 120,
+        collapseKey: `alarm_${alarm.id}_esc_${dto.escalationLevel}`
+      }).catch(() => {});
     }
   }
 
@@ -658,6 +669,17 @@ const escalationInterval = setInterval(() => {
           targetUserIds: eligibleUsers,
           message: `Tier ${dto.escalationLevel} Escalation: ${dto.title}`
         });
+        sendAlarmPushToUsers(eligibleUsers, {
+          id: alarm.id,
+          category: alarm.category,
+          roomNumber: alarm.room_number || undefined,
+          guestName: alarm.placed_by || undefined,
+          summary: `Tier ${dto.escalationLevel} Escalation: ${alarm.items_summary || alarm.title}`,
+          payment: "Escalated",
+          verification: "verified",
+          ttl: 120,
+          collapseKey: `alarm_${alarm.id}_esc_${dto.escalationLevel}`
+        }).catch(() => {});
       }
     }
   } catch {

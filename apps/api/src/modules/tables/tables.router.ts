@@ -3,7 +3,9 @@ import crypto from "crypto";
 import { db } from "../../db/client.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
-import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
+import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
+import { shouldRingAlarmForUser } from "../alarms/alarm-rules.service.js";
+import { sendAlarmPushToUsers } from "../devices/devices.service.js";
 
 export const tablesRouter = Router();
 
@@ -357,21 +359,28 @@ tablesRouter.post("/:tableNumber/request-bill", requireAuth, requireRole(["waite
     urgency: "medium",
     targetRoles: ["reception", "manager"]
   });
-  broadcastAlarmEvent({
-    type: "alarm_created",
-    alarm: {
+  const dto = mapAlarmToDTO(alarm);
+  const eligible = db.getUsers()
+    .filter(u => u.is_active !== false && shouldRingAlarmForUser(alarm, u.id, db, Date.now(), { isDevicePlayback: false }).allow)
+    .map(u => u.id);
+
+  if (eligible.length > 0) {
+    broadcastAlarmEvent({
+      type: "alarm_created",
+      alarm: dto,
+      targetUserIds: eligible,
+      message: alarm.title
+    });
+    sendAlarmPushToUsers(eligible, {
       id: alarm.id,
-      title: alarm.title,
-      description: alarm.description,
       category: alarm.category,
-      urgency: alarm.urgency,
-      targetRoles: alarm.target_roles,
-      status: alarm.status,
-      escalationLevel: alarm.escalation_level,
-      createdAt: alarm.created_at
-    },
-    message: alarm.title
-  });
+      summary: `${alarm.title} — ${alarm.description}`,
+      payment: "Bill Request",
+      verification: "verified",
+      ttl: 120,
+      collapseKey: `alarm_${alarm.id}`
+    }).catch(() => {});
+  }
 
   res.json({
     success: true,
