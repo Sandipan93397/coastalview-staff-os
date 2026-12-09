@@ -150,7 +150,17 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         primary.burstCount && primary.burstCount > 1
           ? `${primary.burstCount} new orders — ${primary.title}`
           : primary.title || "Hotel Staff Alarm";
-      WebAlarmAudio.startAlarm(hasCritical, primaryTitle);
+      const roomOrTable = primary.tableNumber
+        ? `Table ${primary.tableNumber}`
+        : primary.roomNumber
+        ? `Room ${primary.roomNumber}`
+        : primary.title || "Hotel Staff Alarm";
+      WebAlarmAudio.startAlarm(hasCritical, primaryTitle, {
+        alarmId: primary.id,
+        items: primary.itemsSummary || primary.description || "",
+        room: roomOrTable,
+        guest: primary.placedBy || "Staff"
+      });
     } else {
       WebAlarmAudio.stopAlarm();
       if (chimeOnlyAlarms.length > 0) {

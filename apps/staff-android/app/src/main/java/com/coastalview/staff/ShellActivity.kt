@@ -344,13 +344,32 @@ class ShellActivity : AppCompatActivity() {
 
             @JavascriptInterface
             fun onAlarmStateChanged(isRinging: Boolean, isCritical: Boolean, title: String) {
+                onAlarmStateChangedV2(isRinging, isCritical, title, "", "", "", "")
+            }
+
+            @JavascriptInterface
+            fun onAlarmStateChangedV2(
+                isRinging: Boolean,
+                isCritical: Boolean,
+                title: String,
+                alarmId: String,
+                items: String,
+                room: String,
+                guest: String
+            ) {
                 runOnUiThread {
                     if (isRinging) {
                         if (!AlarmService.isAlarmRunning) {
                             val intent = Intent(this@ShellActivity, AlarmService::class.java).apply {
                                 action = AlarmService.ACTION_START_ALARM
-                                putExtra(AlarmService.EXTRA_ROOM, if (title.isNotBlank()) title else "ACTIVE ALARM")
+                                if (alarmId.isNotBlank()) putExtra(AlarmService.EXTRA_ALARM_ID, alarmId)
+                                putExtra(
+                                    AlarmService.EXTRA_ROOM,
+                                    if (room.isNotBlank()) room else if (title.isNotBlank()) title else "ACTIVE ALARM"
+                                )
                                 putExtra(AlarmService.EXTRA_CATEGORY, if (isCritical) "CRITICAL ALARM" else "HOTEL STAFF ALARM")
+                                if (items.isNotBlank()) putExtra(AlarmService.EXTRA_ITEMS, items)
+                                if (guest.isNotBlank()) putExtra(AlarmService.EXTRA_GUEST_NAME, guest)
                             }
                             ContextCompat.startForegroundService(this@ShellActivity, intent)
                         }

@@ -143,14 +143,32 @@ class WebAlarmAudioManager {
   }
 
   // Start continuous alarm loop
-  public startAlarm(critical: boolean = false, title: string = "Hotel Staff Alarm") {
+  public startAlarm(
+    critical: boolean = false,
+    title: string = "Hotel Staff Alarm",
+    details?: { alarmId?: string; items?: string; room?: string; guest?: string }
+  ) {
     this.isCritical = critical;
     this.currentTitle = title;
 
     // Trigger Android Native alarm service if inside the Android Staff App
     if (typeof window !== "undefined") {
       const native = (window as any).CoastalStaffNative;
-      if (native?.onAlarmStateChanged) {
+      if (native?.onAlarmStateChangedV2) {
+        try {
+          native.onAlarmStateChangedV2(
+            true,
+            critical,
+            title,
+            details?.alarmId || "",
+            details?.items || "",
+            details?.room || "",
+            details?.guest || ""
+          );
+        } catch (e) {
+          console.warn("Native bridge onAlarmStateChangedV2 failed:", e);
+        }
+      } else if (native?.onAlarmStateChanged) {
         try {
           native.onAlarmStateChanged(true, critical, title);
         } catch (e) {

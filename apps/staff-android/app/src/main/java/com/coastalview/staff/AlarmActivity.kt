@@ -193,6 +193,12 @@ class AlarmActivity : AppCompatActivity() {
                                 if (accepted) {
                                     Toast.makeText(this@AlarmActivity, "Order Claimed & Accepted!", Toast.LENGTH_SHORT).show()
                                 }
+                            } else {
+                                Toast.makeText(
+                                    this@AlarmActivity,
+                                    "Could not accept alarm (HTTP ${response.code}). Please refresh Kitchen.",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                             completeAndClose()
                         }
@@ -200,6 +206,13 @@ class AlarmActivity : AppCompatActivity() {
                 }
             })
         } else {
+            if (!isTest && accepted) {
+                Toast.makeText(
+                    this@AlarmActivity,
+                    "Missing alarm ID — please tap Accept on the Kitchen screen.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             completeAndClose()
         }
     }
