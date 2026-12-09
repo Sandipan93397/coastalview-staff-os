@@ -3526,12 +3526,16 @@ export class MemoryDbClient {
   }
 
   getMenuItemEffectiveTaxRate(item: MenuItemRecord, amountPaise?: number): number {
+    if (item.tax_treatment === "exempt_nil" || item.tax_treatment === "non_gst_pass_through") {
+      return 0;
+    }
     const taxCatId = item.tax_category_id || (item.category_id ? this.findMenuCategoryById(item.category_id)?.default_tax_category_id : undefined) || "restaurant_food";
     const amount = amountPaise ?? item.price_paise ?? 0;
 
-    const taxCat = (this.data.taxCategories || []).find(tc => tc.id === taxCatId);
+    const taxCat = (this.data.taxCategories || []).find(tc => tc.id === taxCatId && !tc.effective_to)
+      || (this.data.taxCategories || []).find(tc => tc.id === taxCatId);
     if (taxCat && taxCat.default_rate_percent !== undefined) {
-      return taxCat.default_rate_percent;
+      return taxCat.is_exempt ? 0 : taxCat.default_rate_percent;
     }
 
     const effective = this.getEffectiveTaxRate(taxCatId, amount);
@@ -3582,10 +3586,11 @@ export class MemoryDbClient {
     const actorUser = staffUserId ? this.findUserById(staffUserId) : undefined;
 
     let subtotalPaise = 0;
+    let taxPaise = 0;
     const orderItemsToInsert: OrderItemRecord[] = [];
     let primaryStation: "kitchen" | "bar" = "kitchen";
 
-    // Calculate items with strict price snapshotting
+    // Calculate items with strict price snapshotting and per-item tax treatment
     for (const itemInput of payload.items) {
       const menuItem = this.findMenuItemById(itemInput.menuItemId);
       if (!menuItem) {
@@ -3600,7 +3605,19 @@ export class MemoryDbClient {
       }
 
       const totalItemPaise = menuItem.price_paise * itemInput.quantity;
-      subtotalPaise += totalItemPaise;
+      const treatment = (menuItem as any).tax_treatment || "restaurant_service";
+      const effectiveRate = this.getMenuItemEffectiveTaxRate(menuItem, menuItem.price_paise);
+
+      if (treatment === "exempt_nil" || treatment === "non_gst_pass_through" || effectiveRate === 0) {
+        subtotalPaise += totalItemPaise;
+      } else if (treatment === "goods_mrp") {
+        const taxable = Math.round((totalItemPaise * 100) / (100 + effectiveRate));
+        subtotalPaise += taxable;
+        taxPaise += Math.max(0, totalItemPaise - taxable);
+      } else {
+        subtotalPaise += totalItemPaise;
+        taxPaise += Math.round((totalItemPaise * effectiveRate) / 100);
+      }
 
       orderItemsToInsert.push({
         id: "oi_" + crypto.randomUUID(),
@@ -3612,14 +3629,14 @@ export class MemoryDbClient {
         modifiers: itemInput.modifiers || undefined,
         notes: itemInput.notes || undefined,
         unit_price_paise: menuItem.price_paise,
-        tax_percent: menuItem.tax_percent,
+        tax_percent: effectiveRate,
+        tax_treatment: treatment,
         quantity: itemInput.quantity,
         total_paise: totalItemPaise,
         created_at: now
       } as any);
     }
 
-    const taxPaise = Math.round(subtotalPaise * 0.05); // 5% Food GST
     const totalPaise = subtotalPaise + taxPaise;
 
     let paymentStatus: OrderRecord["payment_status"] = "pending";

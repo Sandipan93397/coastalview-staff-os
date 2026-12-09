@@ -112,9 +112,31 @@ export const POSModal: React.FC<POSModalProps> = ({
     })
     .filter(Boolean) as { item: MenuItemDTO; qty: number; total: number }[];
 
-  const subtotalPaise = cartEntries.reduce((sum, e) => sum + e.total, 0);
-  const gstPaise = Math.round(subtotalPaise * 0.05); // 5% Food GST
-  const totalPayablePaise = subtotalPaise + gstPaise;
+  const { subtotalPaise, gstPaise, totalPayablePaise } = cartEntries.reduce(
+    (acc, e) => {
+      const treatment = (e.item as any).taxTreatment || "restaurant_service";
+      const rate =
+        treatment === "exempt_nil" || treatment === "non_gst_pass_through"
+          ? 0
+          : Number(e.item.taxPercent ?? 5);
+      if (treatment === "exempt_nil" || treatment === "non_gst_pass_through" || rate === 0) {
+        acc.subtotalPaise += e.total;
+        acc.totalPayablePaise += e.total;
+      } else if (treatment === "goods_mrp") {
+        const taxable = Math.round((e.total * 100) / (100 + rate));
+        acc.subtotalPaise += taxable;
+        acc.gstPaise += Math.max(0, e.total - taxable);
+        acc.totalPayablePaise += e.total;
+      } else {
+        const tax = Math.round((e.total * rate) / 100);
+        acc.subtotalPaise += e.total;
+        acc.gstPaise += tax;
+        acc.totalPayablePaise += e.total + tax;
+      }
+      return acc;
+    },
+    { subtotalPaise: 0, gstPaise: 0, totalPayablePaise: 0 }
+  );
 
   const handlePlaceOrder = async (method: "room_bill" | "cash" | "upi" | "pending") => {
     setErrorMsg("");
@@ -515,7 +537,7 @@ export const POSModal: React.FC<POSModalProps> = ({
                   <span className="font-mono">{formatPaiseToINR(subtotalPaise)}</span>
                 </div>
                 <div className="flex justify-between text-[#6b7468]">
-                  <span>Food GST (5%):</span>
+                  <span>GST (By Item Tax Treatment):</span>
                   <span className="font-mono">{formatPaiseToINR(gstPaise)}</span>
                 </div>
                 <div className="flex justify-between font-bold text-sm text-[#14307a] border-t border-neutral-200 pt-1">
