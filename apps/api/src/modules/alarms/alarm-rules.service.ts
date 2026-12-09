@@ -258,22 +258,26 @@ export function shouldRingAlarmForUser(
   }
 
   // Rule 3: On duty, Available, reachable and not on break
+  // (Bypassed for explicit direct Owner/Manager staff calls so staff still receive the alert alarm)
+  const isDirectStaffCall = alarm.decision_reason === "direct_staff_call" && alarm.offered_to_user_id === userId;
   const statusRec = customDb.data.staffStatuses?.find(s => s.user_id === userId);
   const shiftRec = customDb.getStaffShift(userId);
   const isOnDuty = statusRec ? statusRec.on_duty : (shiftRec ? shiftRec.on_duty : userRole === "owner");
   const availStatus = statusRec ? statusRec.status : (isOnDuty ? "AVAILABLE" : "OFF_DUTY");
 
-  if (userRole !== "owner" && !isOnDuty) {
-    return { allow: false, reason: "rule3_off_duty", deliveryMode: "silent", jobState: backing.stateLabel };
-  }
-  if (["BUSY", "ON_BREAK", "OFF_DUTY"].includes(availStatus) && userRole !== "owner") {
-    return { allow: false, reason: `rule3_status_${availStatus}`, deliveryMode: "silent", jobState: backing.stateLabel };
-  }
-  if (userRole === "owner" && (availStatus === "BUSY" || availStatus === "ON_BREAK")) {
-    return { allow: false, reason: `rule3_owner_${availStatus}`, deliveryMode: "silent", jobState: backing.stateLabel };
-  }
-  if (statusRec && isStaffUnreachable(statusRec, settings, nowMs)) {
-    return { allow: false, reason: "rule3_unreachable", deliveryMode: "silent", jobState: backing.stateLabel };
+  if (!isDirectStaffCall) {
+    if (userRole !== "owner" && !isOnDuty) {
+      return { allow: false, reason: "rule3_off_duty", deliveryMode: "silent", jobState: backing.stateLabel };
+    }
+    if (["BUSY", "ON_BREAK", "OFF_DUTY"].includes(availStatus) && userRole !== "owner") {
+      return { allow: false, reason: `rule3_status_${availStatus}`, deliveryMode: "silent", jobState: backing.stateLabel };
+    }
+    if (userRole === "owner" && (availStatus === "BUSY" || availStatus === "ON_BREAK")) {
+      return { allow: false, reason: `rule3_owner_${availStatus}`, deliveryMode: "silent", jobState: backing.stateLabel };
+    }
+    if (statusRec && isStaffUnreachable(statusRec, settings, nowMs)) {
+      return { allow: false, reason: "rule3_unreachable", deliveryMode: "silent", jobState: backing.stateLabel };
+    }
   }
 
   // Quiet hours (Decision 5): OWNER ONLY, and non-urgent only. Emergency bypasses for everyone.

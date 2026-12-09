@@ -352,6 +352,76 @@ alarmsRouter.post("/", requireAuth, requirePermission(PermissionCode.ALARM_CREAT
   res.status(201).json({ success: true, alarm: dto });
 });
 
+// 3b. Direct Staff Call Alarm (Owner / Manager taps Call on any team member card)
+alarmsRouter.post("/call-staff", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const { targetUserId, message } = req.body || {};
+  if (!targetUserId) {
+    return res.status(400).json({ error: "targetUserId is required." });
+  }
+
+  const targetUser = db.findUserById(String(targetUserId));
+  if (!targetUser || targetUser.is_active === false) {
+    return res.status(404).json({ error: "Target staff member not found or inactive." });
+  }
+
+  const targetRoleObj = db.findRoleById(targetUser.role_id);
+  const targetRole = (targetRoleObj?.name || "reception") as any;
+  const callerName = req.user!.fullName || "Manager";
+  const noteText =
+    (message && String(message).trim()) ||
+    `${callerName} is calling ${targetUser.full_name}. Please check in immediately.`;
+
+  const alarm = db.createAlarm({
+    title: `📞 Call: ${targetUser.full_name}`,
+    description: noteText,
+    category: "guest_request",
+    alarmType: "staff_call",
+    urgency: "high",
+    targetRoles: [targetRole],
+    offeredToUserId: targetUser.id,
+    triggeredBy: req.user!.id,
+    placedBy: callerName,
+    itemsSummary: `Direct call from ${callerName}`,
+    oneTime: true,
+    decisionReason: "direct_staff_call"
+  } as any);
+
+  const dto = mapAlarmToDTO(alarm);
+
+  logAudit({
+    userId: req.user!.id,
+    action: "alarm:direct_staff_call",
+    entityType: "alarm",
+    entityId: alarm.id,
+    afterState: { targetUserId: targetUser.id, targetName: targetUser.full_name, noteText },
+    ipAddress: req.ip
+  });
+
+  broadcastAlarmEvent({
+    type: "alarm_created",
+    alarm: dto,
+    targetUserIds: [targetUser.id],
+    message: `📞 ${callerName} is calling ${targetUser.full_name}`
+  });
+
+  sendAlarmPushToUsers([targetUser.id], {
+    id: alarm.id,
+    category: alarm.category,
+    guestName: callerName,
+    summary: noteText,
+    payment: "Direct Call",
+    verification: "verified",
+    ttl: 120,
+    collapseKey: `call_${alarm.id}`
+  }).catch(() => {});
+
+  return res.status(201).json({
+    success: true,
+    alarm: dto,
+    calledName: targetUser.full_name
+  });
+});
+
 // 4. Atomic Claim Endpoint
 alarmsRouter.post("/:id/claim", requireAuth, requirePermission(PermissionCode.ALARM_CLAIM), async (req: Request, res: Response) => {
   const alarmId = String(req.params.id);

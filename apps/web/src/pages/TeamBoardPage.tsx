@@ -23,8 +23,10 @@ import {
   Sliders,
   Zap,
   Search,
-  UserCog
+  UserCog,
+  BellRing
 } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
 
 function formatElapsed(iso: string, nowMs: number): string {
   const sec = Math.max(0, Math.floor((nowMs - new Date(iso).getTime()) / 1000));
@@ -44,6 +46,7 @@ const QUICK_REASSIGN_REASONS = [
 
 export const TeamBoardPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [board, setBoard] = useState<TeamBoardResponseDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -51,6 +54,7 @@ export const TeamBoardPage: React.FC = () => {
   const [nowMs, setNowMs] = useState(Date.now());
   const [boardError, setBoardError] = useState<string | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [calledMemberId, setCalledMemberId] = useState<string | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -131,6 +135,30 @@ export const TeamBoardPage: React.FC = () => {
 
   const handleToggleShift = (userId: string, onDuty: boolean) =>
     postAction(`shift-${userId}`, "/api/v1/routing/status", { userId, onDuty });
+
+  const handleCallStaff = async (memberId: string, fullName: string) => {
+    setBusyActionId(`call-${memberId}`);
+    setActionError(null);
+    try {
+      const res = await fetch("/api/v1/alarms/call-staff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetUserId: memberId })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to call ${fullName}`);
+      }
+      setCalledMemberId(memberId);
+      setTimeout(() => {
+        setCalledMemberId(prev => (prev === memberId ? null : prev));
+      }, 3000);
+    } catch (err: any) {
+      setActionError(err?.message || `Failed to call ${fullName}`);
+    } finally {
+      setBusyActionId(null);
+    }
+  };
 
   const handleReleaseJob = (assignmentId: string) =>
     postAction(`release-${assignmentId}`, `/api/v1/routing/assignments/${assignmentId}/release`, {
@@ -621,6 +649,26 @@ export const TeamBoardPage: React.FC = () => {
                   {m.onDuty ? "End Shift" : "Start Shift"}
                 </button>
               </div>
+
+              {user && ["owner", "manager"].includes(user.role) && m.userId !== user.id && (
+                <button
+                  type="button"
+                  disabled={busyActionId === `call-${m.userId}`}
+                  onClick={() => handleCallStaff(m.userId, m.fullName)}
+                  className={`w-full py-1.5 px-3 rounded-lg text-[11px] font-extrabold flex items-center justify-center gap-1.5 border transition cursor-pointer disabled:opacity-60 ${
+                    calledMemberId === m.userId
+                      ? "bg-emerald-600 text-white border-emerald-700"
+                      : "bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-600 hover:text-white hover:border-rose-600"
+                  }`}
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  {busyActionId === `call-${m.userId}`
+                    ? "Sending Alert Alarm..."
+                    : calledMemberId === m.userId
+                    ? `✓ Alarm Sent to ${m.fullName}`
+                    : `Call ${m.fullName} (Alert Alarm)`}
+                </button>
+              )}
             </Card>
           );
         })}
