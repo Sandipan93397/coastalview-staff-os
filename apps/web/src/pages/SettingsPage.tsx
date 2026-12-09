@@ -239,10 +239,10 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  // Save Tax & GST (Trigger 2FA modal for Owner)
+  // Save Tax & GST (Trigger 2FA modal for Owner & Manager)
   const handleInitiateTaxSave = () => {
-    if (!isOwner) {
-      setErrorMsg("Only the Property Owner can modify Tax & GSTIN settings.");
+    if (!isOwner && !isManager) {
+      setErrorMsg("Only the Property Owner or Manager can modify Tax & GSTIN settings.");
       return;
     }
     setPendingTaxSaveAction(() => async () => {
@@ -361,7 +361,7 @@ export const SettingsPage: React.FC = () => {
   // 15 Tabs Definition
   const tabs = [
     { id: "hotel_profile", label: "Hotel Profile", icon: Building, badge: "" },
-    { id: "tax_gst", label: "Tax & GST", icon: FileSpreadsheet, badge: isOwner ? "Owner Only" : "Locked" },
+    { id: "tax_gst", label: "Tax & GST", icon: FileSpreadsheet, badge: (isOwner || isManager) ? "2FA" : "Locked" },
     { id: "invoice_print", label: "Invoice & Printing", icon: Printer, badge: "" },
     { id: "rooms_rates", label: "Rooms & Rates", icon: Bed, badge: "" },
     { id: "restaurant", label: "Restaurant & Menu", icon: UtensilsCrossed, badge: isReception ? "View Only" : "" },
@@ -700,10 +700,10 @@ export const SettingsPage: React.FC = () => {
                 {/* 2. TAX & GST */}
                 {activeTab === "tax_gst" && (
                   <div className="space-y-6">
-                    {!isOwner && (
+                    {!(isOwner || isManager) && (
                       <div className="p-3 bg-amber-50 border border-amber-300 text-amber-900 text-xs rounded-lg flex items-center gap-2">
                         <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-                        <span>Tax & GSTIN settings are strictly locked for non-owners. Only the Property Owner can modify these settings with 2FA authorization.</span>
+                        <span>Tax & GSTIN settings are strictly locked for non-owners/non-managers. Only the Property Owner or Manager can modify these settings with 2FA authorization.</span>
                       </div>
                     )}
 
@@ -711,7 +711,7 @@ export const SettingsPage: React.FC = () => {
                       <div>
                         <label className="block text-xs font-semibold text-gray-700 mb-1">GST Registration Type</label>
                         <select
-                          disabled={!isOwner}
+                          disabled={!(isOwner || isManager)}
                           value={settings.gst_registration_type || "regular"}
                           onChange={(e) => handleSettingChange("gst_registration_type", e.target.value)}
                           className="w-full text-xs p-2 border rounded-md bg-white"
@@ -728,7 +728,7 @@ export const SettingsPage: React.FC = () => {
                         </label>
                         <input
                           type="text"
-                          disabled={!isOwner}
+                          disabled={!(isOwner || isManager)}
                           value={settings.gstin || ""}
                           onChange={(e) => handleSettingChange("gstin", e.target.value.toUpperCase())}
                           className="w-full text-xs p-2 border rounded-md font-mono"
@@ -741,7 +741,7 @@ export const SettingsPage: React.FC = () => {
                         </label>
                         <input
                           type="text"
-                          disabled={!isOwner}
+                          disabled={!(isOwner || isManager)}
                           value={settings.gstin_restaurant || ""}
                           onChange={(e) => handleSettingChange("gstin_restaurant", e.target.value.toUpperCase())}
                           className="w-full text-xs p-2 border rounded-md font-mono"
@@ -754,7 +754,7 @@ export const SettingsPage: React.FC = () => {
                         </label>
                         <input
                           type="text"
-                          disabled={!isOwner}
+                          disabled={!(isOwner || isManager)}
                           value={settings.invoice_prefix || "CV/"}
                           onChange={(e) => handleSettingChange("invoice_prefix", e.target.value)}
                           className="w-full text-xs p-2 border rounded-md font-mono"
@@ -765,7 +765,7 @@ export const SettingsPage: React.FC = () => {
                       <div>
                         <label className="block text-xs font-semibold text-gray-700 mb-1">Default Pricing Mode</label>
                         <select
-                          disabled={!isOwner}
+                          disabled={!(isOwner || isManager)}
                           value={settings.gst_pricing_mode || "exclusive"}
                           onChange={(e) => handleSettingChange("gst_pricing_mode", e.target.value)}
                           className="w-full text-xs p-2 border rounded-md bg-white"
@@ -778,7 +778,7 @@ export const SettingsPage: React.FC = () => {
                       <div>
                         <label className="block text-xs font-semibold text-gray-700 mb-1">Rounding Policy</label>
                         <select
-                          disabled={!isOwner}
+                          disabled={!(isOwner || isManager)}
                           value={settings.gst_rounding_policy || "invoice"}
                           onChange={(e) => handleSettingChange("gst_rounding_policy", e.target.value)}
                           className="w-full text-xs p-2 border rounded-md bg-white"

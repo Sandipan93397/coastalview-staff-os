@@ -233,11 +233,11 @@ settingsRouter.put("/", requireAuth, checkSettingsAccess, async (req: Request, r
   });
 });
 
-// 4. PUT /api/v1/settings/tax (OWNER ONLY + 2FA + Reason)
+// 4. PUT /api/v1/settings/tax (OWNER & MANAGER + 2FA + Reason)
 settingsRouter.put("/tax", requireAuth, (req: Request, res: Response) => {
-  if (req.user?.role !== "owner") {
+  if (!req.user || !["owner", "manager"].includes(req.user.role)) {
     return res.status(403).json({
-      error: "Only the property owner can edit Tax, GSTIN, and Invoice Series settings."
+      error: "Only the property owner or manager can edit Tax, GSTIN, and Invoice Series settings."
     });
   }
 
@@ -345,10 +345,10 @@ settingsRouter.put("/tax", requireAuth, (req: Request, res: Response) => {
   });
 });
 
-// 5. Accommodation Slabs Management (Owner Only + 2FA + Reason)
+// 5. Accommodation Slabs Management (Owner & Manager + 2FA + Reason)
 settingsRouter.put("/accommodation-slabs", requireAuth, (req: Request, res: Response) => {
-  if (req.user?.role !== "owner") {
-    return res.status(403).json({ error: "Only the property owner can configure accommodation slabs." });
+  if (!req.user || !["owner", "manager"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Only the property owner or manager can configure accommodation slabs." });
   }
 
   const { totpCode, reason, slabs } = req.body;
