@@ -1155,6 +1155,7 @@ waiterRouter.post("/orders/:id/collect-payment", (req: Request, res: Response) =
   };
   db.data.waiterCashCollections.push(rec);
   order.payment_status = "paid";
+  order.payment_mode = String(paymentMode);
   db.save();
   res.status(201).json({ success: true, collection: rec });
 });

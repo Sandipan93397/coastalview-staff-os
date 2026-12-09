@@ -70,7 +70,16 @@ export const DashboardPage: React.FC = () => {
   const [hkCallSending, setHkCallSending] = useState<boolean>(false);
   const [hkCallFeedback, setHkCallFeedback] = useState<string | null>(null);
 
-  const [summary, setSummary] = useState({
+  const [summary, setSummary] = useState<{
+    totalRooms: number;
+    occupiedCount: number;
+    occupancyPercent: number;
+    pendingCheckins: number;
+    pendingDepartures: number;
+    revenueTodayPaise: number;
+    totalBookedTodayPaise?: number;
+    unsettledTodayPaise?: number;
+  }>({
     totalRooms: 16,
     occupiedCount: 0,
     occupancyPercent: 0,
@@ -921,7 +930,16 @@ export const DashboardPage: React.FC = () => {
             <StatTile label="Occupancy" value={`${computedOccupancyPercent}%`} />
             <StatTile label="Departures Today" value={departuresTodayCount} />
             <StatTile label="Overdue" value={overdueCount} />
-            <StatTile label="Revenue Today" value={formatPaiseToINR(summary.revenueTodayPaise)} highlight />
+            <StatTile
+              label="Collected Today"
+              value={formatPaiseToINR(summary.revenueTodayPaise)}
+              subtext={
+                summary.totalBookedTodayPaise !== undefined
+                  ? `Total Booked: ${formatPaiseToINR(summary.totalBookedTodayPaise)}`
+                  : undefined
+              }
+              highlight
+            />
           </div>
         </Card>
       </div>

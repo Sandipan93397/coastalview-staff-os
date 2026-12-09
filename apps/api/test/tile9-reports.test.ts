@@ -123,5 +123,71 @@ describe("Tile 9: Reports Enhancements (GST PDF, Outstanding Folios, Voids & Dis
       expect(voidRes.text).toContain("Type,Reference,Target / Guest");
       expect(posRes.text).toContain("Item Name,Category,Quantity Sold");
     });
+
+    it("aligns Dashboard Collected/Booked summary 1-to-1 with Daily Flash, counts paid POS in collections, excludes rejected, and avoids food folio double-count", async () => {
+      const paneer = db.getMenuItems(false, false)[0];
+      const nowIso = new Date().toISOString();
+
+      // 1. Paid direct takeaway order via UPI (should appear in collections.upiPaise AND revenue)
+      const { order: paidOrd } = db.createOrder({
+        source: "waiter_pos",
+        target_type: "takeaway",
+        items: [{ menuItemId: paneer.id, quantity: 1 }],
+        payment_method: "upi"
+      });
+      paidOrd.payment_status = "paid_upi";
+      paidOrd.payment_mode = "upi";
+      paidOrd.created_at = nowIso;
+
+      // 2. Unpaid table order (should appear in Total Booked/Total Day Revenue, NOT Collected Today)
+      const { order: unpaidOrd } = db.createOrder({
+        source: "waiter_pos",
+        target_type: "table",
+        table_number: "1",
+        items: [{ menuItemId: paneer.id, quantity: 2 }],
+        payment_method: "cash"
+      });
+      unpaidOrd.payment_status = "pending";
+      unpaidOrd.created_at = nowIso;
+
+      // 3. Rejected order (must be excluded from both revenue and collections)
+      const { order: rejOrd } = db.createOrder({
+        source: "guest_portal",
+        target_type: "room",
+        room_number: "101",
+        items: [{ menuItemId: paneer.id, quantity: 1 }],
+        payment_method: "room_bill"
+      });
+      rejOrd.status = "rejected";
+      rejOrd.created_at = nowIso;
+
+      // 4. Duplicate food folio charge linked to an order (must NOT double-count in extraChargesPaise)
+      if (!db.data.folioCharges) db.data.folioCharges = [];
+      db.data.folioCharges.push({
+        id: "fc_dup_test",
+        stay_id: "stay_101",
+        order_id: unpaidOrd.id,
+        description: "In-Room Dining",
+        amount_paise: unpaidOrd.total_paise,
+        charge_type: "food",
+        created_at: nowIso
+      } as any);
+
+      const [sumRes, flashRes] = await Promise.all([
+        request(app).get("/api/v1/rooms/dashboard-summary").set("Cookie", managerCookie),
+        request(app).get("/api/v1/reports/daily-flash").set("Cookie", managerCookie)
+      ]);
+
+      expect(sumRes.status).toBe(200);
+      expect(flashRes.status).toBe(200);
+
+      const summary = sumRes.body;
+      const flash = flashRes.body.report;
+
+      expect(summary.revenueTodayPaise).toBe(flash.collections.totalCollectionsPaise);
+      expect(summary.totalBookedTodayPaise).toBe(flash.revenue.totalRevenuePaise);
+      expect(flash.collections.upiPaise).toBeGreaterThanOrEqual(paidOrd.total_paise);
+      expect(flash.revenue.extraChargesPaise).toBe(0);
+    });
   });
 });

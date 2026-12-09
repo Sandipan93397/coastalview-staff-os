@@ -488,6 +488,9 @@ export const ReportsPage: React.FC = () => {
                   <StatTile
                     label="Total Day Revenue"
                     value={formatPaiseToINR(flashReport.revenue.totalRevenuePaise)}
+                    subtext={`Collected: ${formatPaiseToINR(flashReport.collections.totalCollectionsPaise)} · Pending: ${formatPaiseToINR(
+                      Math.max(0, flashReport.revenue.totalRevenuePaise - flashReport.collections.totalCollectionsPaise)
+                    )}`}
                     highlight
                   />
                 </div>

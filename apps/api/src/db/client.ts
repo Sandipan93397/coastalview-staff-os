@@ -22,7 +22,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { config } from "../config/env.js";
-import { formatIstDateCompact } from "../utils/ist.js";
+import { formatIstDateCompact, formatIstDateIso } from "../utils/ist.js";
 import {
   RoleName,
   RoomStatus,
@@ -5140,7 +5140,16 @@ export class MemoryDbClient {
 
   // Stage 9: Daily Manager Flash Report
   getDailyFlashReport(targetDate?: string): DailyFlashReportDTO {
-    const dateStr = targetDate || new Date().toISOString().split("T")[0];
+    const dateStr = targetDate || formatIstDateIso(Date.now());
+    const isOnIstDate = (raw: string | null | undefined): boolean => {
+      if (!raw) return false;
+      const trimmed = String(raw).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed === dateStr;
+      const ms = new Date(trimmed).getTime();
+      if (Number.isNaN(ms)) return false;
+      return formatIstDateIso(ms) === dateStr;
+    };
+
     const allRooms = this.getRooms();
     const totalRooms = allRooms.length; // 16
 
@@ -5166,37 +5175,60 @@ export class MemoryDbClient {
     const adrPaise = occupiedRooms > 0 ? Math.round(roomAccommodationPaise / occupiedRooms) : 0;
     const revparPaise = totalRooms > 0 ? Math.round(roomAccommodationPaise / totalRooms) : 0;
 
-    // F&B Food revenue today (from orders placed or delivered today)
+    // F&B Food revenue today (valid non-cancelled, non-rejected orders in IST)
     const orders = this.getOrders();
-    const todaysOrders = orders.filter(o => o.created_at.startsWith(dateStr) && o.status !== "cancelled");
-    const restaurantFoodPaise = todaysOrders.reduce((sum, o) => sum + o.total_paise, 0);
+    const todaysOrders = orders.filter(
+      o => !["cancelled", "rejected"].includes(o.status) && isOnIstDate(o.created_at)
+    );
+    const restaurantFoodPaise = todaysOrders.reduce((sum, o) => sum + (Number(o.total_paise) || 0), 0);
 
-    // Extra charges from folioCharges posted on targetDate (excluding negative/discount entries)
+    // Non-food extra charges from folioCharges posted on targetDate (excluding food order duplicates)
     const extraChargesPaise = (this.data.folioCharges || [])
-      .filter(fc => (fc.created_at || "").startsWith(dateStr) && (fc.amount_paise || 0) > 0)
-      .reduce((sum, fc) => sum + (fc.amount_paise || 0), 0);
+      .filter(
+        fc =>
+          isOnIstDate(fc.created_at) &&
+          (fc.amount_paise || 0) > 0 &&
+          !(fc.order_id && fc.charge_type === "food")
+      )
+      .reduce((sum, fc) => sum + (Number(fc.amount_paise) || 0), 0);
     const totalRevenuePaise = roomAccommodationPaise + restaurantFoodPaise + extraChargesPaise;
 
-    // Collections from invoices or payments today
-    const invoices = this.getInvoices().filter(i => i.invoice_date === dateStr || Boolean(i.created_at?.startsWith(dateStr)));
+    // Realized collections today across invoices, external payments, and direct paid F&B orders
     let cashPaise = 0;
     let upiPaise = 0;
     let cardPaise = 0;
+    const addCollection = (rawMode: string | null | undefined, amount: number) => {
+      const amt = Number(amount) || 0;
+      if (amt <= 0) return;
+      const mode = String(rawMode || "cash").toLowerCase();
+      if (mode.includes("upi") || mode.includes("qr")) upiPaise += amt;
+      else if (mode.includes("card")) cardPaise += amt;
+      else cashPaise += amt;
+    };
 
+    const invoices = this.getInvoices().filter(
+      i => i.status !== "cancelled" && i.status !== "voided" && isOnIstDate(i.invoice_date || i.created_at)
+    );
     for (const inv of invoices) {
-      const mode = (inv.payment_mode || "cash").toLowerCase();
-      if (mode.includes("upi")) upiPaise += ((inv as any).total_receipt_paise ?? inv.total_paise);
-      else if (mode.includes("card")) cardPaise += ((inv as any).total_receipt_paise ?? inv.total_paise);
-      else cashPaise += ((inv as any).total_receipt_paise ?? inv.total_paise);
+      addCollection(inv.payment_mode, (inv as any).total_receipt_paise ?? inv.total_paise);
+    }
+
+    // Paid direct F&B orders (not already settled on a guest invoice)
+    const invoicedStayIds = new Set(invoices.map(i => i.stay_id).filter(Boolean));
+    for (const ord of todaysOrders) {
+      const pStatus = String(ord.payment_status || "").toLowerCase();
+      if (!pStatus.startsWith("paid")) continue;
+      if (ord.stay_id && invoicedStayIds.has(ord.stay_id) && ord.payment_choice === "room_bill") continue;
+      const inferredMode =
+        ord.payment_mode ||
+        (pStatus.includes("upi") ? "upi" : pStatus.includes("card") ? "card" : "cash");
+      addCollection(inferredMode, ord.total_paise);
     }
 
     // Include external website payments if any today
-    const extPayments = (this.data.externalPayments || []).filter(p => p.created_at.startsWith(dateStr));
+    const extPayments = (this.data.externalPayments || []).filter(p => isOnIstDate(p.created_at));
     for (const ep of extPayments) {
-      const mode = (ep.payment_mode || "").toLowerCase();
-      if (mode.includes("upi")) upiPaise += ep.amount_paise;
-      else if (mode.includes("card")) cardPaise += ep.amount_paise;
-      else cashPaise += ep.amount_paise;
+      addCollection(ep.payment_mode, ep.amount_paise);
     }
 
     const totalCollectionsPaise = cashPaise + upiPaise + cardPaise;

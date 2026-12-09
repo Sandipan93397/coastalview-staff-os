@@ -4,6 +4,7 @@ import { requireAuth, requirePermission, requireRole } from "../../middleware/au
 import { PermissionCode, RoomDTO, RoomStatusEnum } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
 import { seedDatabase } from "../../db/seed.js";
+import { formatIstDateIso } from "../../utils/ist.js";
 
 export const roomsRouter = Router();
 
@@ -377,21 +378,11 @@ roomsRouter.get("/dashboard-summary", requireAuth, requirePermission(PermissionC
   const totalRooms = allRooms.length; // 16
   const occupancyPercent = totalRooms > 0 ? Math.round((occupiedCount / totalRooms) * 100) : 0;
 
-  const todayIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const todayIst = formatIstDateIso(Date.now());
   const pendingCheckins = (db.data.reservations || []).filter(
     r => r.status === "confirmed"
   ).length;
-  const todayInvoicesPaise = (db.data.invoices || [])
-    .filter(inv => String(inv.created_at || "").startsWith(todayIst) && inv.status !== "cancelled" && inv.status !== "voided")
-    .reduce((sum, inv) => sum + (Number(inv.total_paise) || 0), 0);
-  const todayDirectOrdersPaise = (db.data.orders || [])
-    .filter(
-      o =>
-        String(o.created_at || "").startsWith(todayIst) &&
-        o.status !== "cancelled" &&
-        String(o.payment_status || "").startsWith("paid")
-    )
-    .reduce((sum, o) => sum + (Number(o.total_paise) || 0), 0);
+  const flash = db.getDailyFlashReport(todayIst);
 
   res.json({
     totalRooms,
@@ -399,7 +390,9 @@ roomsRouter.get("/dashboard-summary", requireAuth, requirePermission(PermissionC
     occupancyPercent,
     pendingCheckins,
     pendingDepartures: occupiedCount,
-    revenueTodayPaise: todayInvoicesPaise + todayDirectOrdersPaise
+    revenueTodayPaise: flash.collections.totalCollectionsPaise,
+    totalBookedTodayPaise: flash.revenue.totalRevenuePaise,
+    unsettledTodayPaise: Math.max(0, flash.revenue.totalRevenuePaise - flash.collections.totalCollectionsPaise)
   });
 });
 

@@ -6,6 +6,7 @@ import { createEncryptedBackup, listBackups, restoreEncryptedBackup } from "../.
 import { logAudit } from "../audit/audit.service.js";
 import { generatePdfFromHtml } from "../printing/pdf-generator.service.js";
 import { buildAccountantTaxTreatmentReport } from "../printing/tax-treatment-bill.service.js";
+import { formatIstDateIso } from "../../utils/ist.js";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
@@ -53,7 +54,7 @@ reportsRouter.use(requirePermission(PermissionCode.REPORTS_VIEW));
 // 1. Daily Manager Flash Report
 reportsRouter.get("/daily-flash", (req: Request, res: Response) => {
   const date = req.query.date as string | undefined;
-  const dateStr = date || new Date().toISOString().split("T")[0];
+  const dateStr = date || formatIstDateIso(Date.now());
   const report = db.getDailyFlashReport(dateStr);
   const hourlyReport = db.getHourlyStayReport(dateStr, dateStr);
   const hourlyStaysNow = db.getStays().filter(s => s.status === "active" && s.stay_type === "hourly").length;
