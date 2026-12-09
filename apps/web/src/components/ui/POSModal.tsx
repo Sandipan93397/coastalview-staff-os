@@ -47,7 +47,19 @@ export const POSModal: React.FC<POSModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       setSearchQuery("");
+      setPlacedKOT(null);
+      setErrorMsg("");
       return;
+    }
+
+    setPlacedKOT(null);
+    setErrorMsg("");
+    if (defaultTableNumber) {
+      setTargetMode("dine_in");
+      setSelectedTableNumber(defaultTableNumber);
+    } else if (defaultRoomNumber) {
+      setTargetMode("room");
+      setSelectedRoomNumber(defaultRoomNumber);
     }
 
     // Load Menu

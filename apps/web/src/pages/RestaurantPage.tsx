@@ -1130,8 +1130,8 @@ export const RestaurantPage: React.FC = () => {
           loadKots();
           loadDailySales(salesDate);
         }}
-        onAddMoreItems={() => {
-          setPosTableNumber(billModalTable);
+        onAddMoreItems={(tblNum) => {
+          setPosTableNumber(tblNum || billModalTable);
           setPosModalOpen(true);
         }}
       />
