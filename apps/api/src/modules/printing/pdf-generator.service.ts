@@ -71,6 +71,7 @@ export interface PdfGenerationOptions {
   format?: "A4" | "A5";
   width?: string;
   height?: string;
+  throwOnFallback?: boolean;
 }
 
 function fmtRs(paise: number): string {
@@ -506,6 +507,9 @@ export async function generatePdfFromHtml(
       await page.close();
     }
   } catch (err) {
+    if (options.throwOnFallback) {
+      throw err;
+    }
     console.warn("[PDF] Chromium unavailable, using PdfKit fallback:", (err as Error)?.message || err);
     return await buildFallbackPdfBuffer(html, options);
   }

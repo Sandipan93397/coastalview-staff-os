@@ -296,35 +296,42 @@ export async function generateGroupQuotationOrVoucherPdf(
   format: PrintFormat = "a4"
 ): Promise<{ buffer: Buffer; filename: string }> {
   const detail = getGroupBookingDetail(groupId);
-  const { group, leadGuest, company, rooms, guests, pricing } = detail;
+  const { group, leadGuest, company, rooms, guests, pricing, paymentSchedule } = detail as any;
 
   try {
     const html = buildLuxuryGroupDocumentHtml(detail, docType, format);
     const pdfOpts =
       format === "80mm"
-        ? { width: "80mm", height: "297mm" }
+        ? { width: "80mm", height: "297mm", throwOnFallback: true }
         : format === "a5"
-        ? { format: "A5" as const }
-        : { format: "A4" as const };
+        ? { format: "A5" as const, throwOnFallback: true }
+        : { format: "A4" as const, throwOnFallback: true };
     const buffer = await generatePdfFromHtml(html, pdfOpts);
     return {
       buffer,
       filename: `${group.group_code}_${docType}_${format}.pdf`
     };
   } catch (htmlErr) {
-    console.warn("[GroupDocuments] Chromium HTML-to-PDF failed, falling back to PDFKit:", (htmlErr as Error)?.message);
+    console.warn("[GroupDocuments] Chromium HTML-to-PDF failed, using luxury PDFKit layout:", (htmlErr as Error)?.message);
   }
 
   const hotelName = db.getSettingValue("hotel_name", "Hotel Coastal View Manage by Ani's");
+  const tagline = db.getSettingValue("property_tagline", "Coastal Hospitality, Effortless Operations");
   const hotelAddress = db.getSettingValue("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455");
   const hotelPhones = db.getSettingValue("contact_phone", "78120 27551, +91 96205 36361");
+  const hotelEmail = db.getSettingValue("contact_email", "coastalviewbyanis@gmail.com");
   const hotelGstin = db.getSettingValue("gstin", "19BDJPD6308M1Z9");
+  const checkoutTime = db.getSettingValue("checkout_time", "9:30 A.M.");
+  const navy = db.getSettingValue("invoice_brand_color", "#14307a");
+  const gold = "#d97706";
+  const borderClr = "#cbd5e1";
+  const lightBg = "#f8fafc";
 
   return new Promise((resolve, reject) => {
     const is80mm = format === "80mm";
     const isA5 = format === "a5";
     const pageSize: [number, number] | "A4" | "A5" = is80mm ? [226.77, 680] : isA5 ? "A5" : "A4";
-    const margin = is80mm ? 10 : isA5 ? 20 : 32;
+    const margin = is80mm ? 10 : isA5 ? 20 : 28;
 
     const doc = new PDFDocument({ size: pageSize, margin, bufferPages: true });
     const chunks: Buffer[] = [];
@@ -337,59 +344,293 @@ export async function generateGroupQuotationOrVoucherPdf(
     );
     doc.on("error", reject);
 
+    const pageW = doc.page.width - margin * 2;
     const titleMap: Record<string, string> = {
-      quotation: "PROFORMA / QUOTATION (NOT A TAX INVOICE)",
-      confirmation_voucher: "GROUP BOOKING CONFIRMATION VOUCHER",
-      advance_receipt: "ADVANCE PAYMENT RECEIPT",
-      grc_sheet: "GROUP GUEST REGISTRATION CARD (GRC)"
+      quotation: "PROFORMA / QUOTATION",
+      confirmation_voucher: "CONFIRMATION VOUCHER",
+      advance_receipt: "ADVANCE RECEIPT",
+      grc_sheet: "GROUP GRC SHEET"
+    };
+    const badgeColorMap: Record<string, string> = {
+      quotation: "#b45309",
+      confirmation_voucher: "#047857",
+      advance_receipt: "#1d4ed8",
+      grc_sheet: "#0f245c"
     };
 
-    doc.fontSize(is80mm ? 10 : 14).fillColor("#14307a").font("Helvetica-Bold").text(hotelName, { align: "center" });
-    doc.fontSize(is80mm ? 7 : 8.5).fillColor("#475569").font("Helvetica").text(hotelAddress, { align: "center" });
-    doc.text(`Ph: ${hotelPhones} | GSTIN: ${hotelGstin}`, { align: "center" });
-    doc.moveDown(0.5);
-
-    doc.fontSize(is80mm ? 9 : 12).fillColor("#b45309").font("Helvetica-Bold").text(titleMap[docType], { align: "center" });
-    if (docType === "quotation") {
-      doc.fontSize(8).fillColor("#dc2626").text("NOT A TAX INVOICE — NO INVOICE NUMBER ASSIGNED", { align: "center" });
+    // Subtle outer border
+    if (!is80mm) {
+      doc.rect(margin - 6, margin - 6, pageW + 12, doc.page.height - (margin - 6) * 2).stroke("#e2e8f0");
     }
-    doc.moveDown(0.6);
 
-    doc.fontSize(is80mm ? 7.5 : 9.5).fillColor("#0f172a").font("Helvetica");
-    doc.text(`Group Code: ${group.group_code}   |   Status: ${String(group.status).toUpperCase()}`);
-    doc.text(`Lead Guest: ${leadGuest?.fullName || "Guest"} (${leadGuest?.mobile || ""})`);
+    // 1. Luxury Navy Header + Gold Accent Bar
+    const headerH = is80mm ? 54 : isA5 ? 64 : 72;
+    doc.rect(margin, margin, pageW, headerH).fill(navy);
+    doc.rect(margin, margin + headerH, pageW, 2.5).fill(gold);
+
+    const leftHdrW = is80mm ? pageW - 20 : pageW - (isA5 ? 142 : 175);
+    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(is80mm ? 9.5 : isA5 ? 12 : 14);
+    doc.text(hotelName.toUpperCase(), margin + 10, margin + 9, { width: leftHdrW });
+
+    doc.font("Helvetica").fontSize(is80mm ? 6.5 : isA5 ? 7 : 8).fillColor("#e2e8f0");
+    const contactLine = [hotelAddress, hotelPhones ? `Ph: ${hotelPhones}` : "", hotelEmail || ""].filter(Boolean).join(" · ");
+    doc.text(contactLine, margin + 10, margin + (is80mm ? 22 : isA5 ? 26 : 29), { width: leftHdrW });
+    doc.fillColor("#fde68a").font("Helvetica-Bold").fontSize(is80mm ? 6.5 : 8).text(
+      `GSTIN: ${hotelGstin}  ·  ${tagline}`,
+      margin + 10,
+      margin + (is80mm ? 40 : isA5 ? 48 : 53),
+      { width: leftHdrW }
+    );
+
+    if (!is80mm) {
+      const badgeW = isA5 ? 130 : 160;
+      const badgeX = margin + pageW - badgeW - 8;
+      doc.roundedRect(badgeX, margin + 8, badgeW, headerH - 16, 4).fill(badgeColorMap[docType] || "#0f245c");
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(isA5 ? 8.5 : 9.5).text(
+        titleMap[docType],
+        badgeX + 6,
+        margin + 14,
+        { width: badgeW - 12, align: "center" }
+      );
+      doc.font("Helvetica").fontSize(isA5 ? 7.5 : 8.5).fillColor("#e2e8f0").text(
+        group.group_code,
+        badgeX + 6,
+        margin + (isA5 ? 28 : 30),
+        { width: badgeW - 12, align: "center" }
+      );
+      doc.font("Helvetica-Bold").fontSize(7).fillColor("#fde68a").text(
+        docType === "quotation" ? "NOT A TAX INVOICE" : `STATUS: ${String(group.status || "CONFIRMED").toUpperCase()}`,
+        badgeX + 6,
+        margin + (isA5 ? 41 : 44),
+        { width: badgeW - 12, align: "center" }
+      );
+    }
+
+    let y = margin + headerH + 12;
+
+    // 2. Two-Column Guest & Group Stay Box
+    const activeRooms = (rooms || []).filter((r: any) => r.status !== "cancelled");
+    const infoH = isA5 ? 64 : 74;
+    doc.rect(margin, y, pageW, infoH).fillAndStroke(lightBg, borderClr);
+    const colMid = margin + pageW / 2;
+    doc.moveTo(colMid, y).lineTo(colMid, y + infoH).stroke(borderClr);
+
+    const colW = pageW / 2 - 16;
+    doc.fillColor(navy).font("Helvetica-Bold").fontSize(isA5 ? 7 : 7.5);
+    doc.text("LEAD GUEST / BILLING", margin + 9, y + 6);
+    doc.text("GROUP STAY SUMMARY", colMid + 9, y + 6);
+
+    doc.fillColor("#0f172a").fontSize(isA5 ? 7.5 : 8.5);
+    doc.font("Helvetica-Bold").text("Name: ", margin + 9, y + 19, { continued: true }).font("Helvetica").text(leadGuest?.fullName || "Lead Guest", { width: colW });
+    doc.font("Helvetica-Bold").text("Mobile: ", margin + 9, y + 32, { continued: true }).font("Helvetica").text(leadGuest?.mobile || "—", { width: colW });
     if (company) {
-      doc.text(`Bill To Company: ${company.name} | GSTIN: ${company.gstin || "N/A"}`);
+      doc.font("Helvetica-Bold").text("Company: ", margin + 9, y + 45, { continued: true }).font("Helvetica").text(`${company.name} (${company.gstin || "No GSTIN"})`, { width: colW });
+    } else {
+      doc.font("Helvetica-Bold").text("Issued: ", margin + 9, y + 45, { continued: true }).font("Helvetica").text(db.formatDateDMY(new Date().toISOString()), { width: colW });
     }
-    doc.text(`Check-In: ${db.formatDateDMY(group.check_in_at)}   |   Check-Out: ${db.formatDateDMY(group.check_out_at)}`);
-    doc.text(`Rooms: ${rooms.filter(r => r.status !== "cancelled").map(r => `${r.room_number} (${r.room_type_name})`).join(", ")}`);
-    doc.moveDown(0.5);
+
+    doc.font("Helvetica-Bold").text("Group: ", colMid + 9, y + 19, { continued: true }).font("Helvetica").text(group.group_name || group.group_code, { width: colW });
+    doc.font("Helvetica-Bold").text("Check-In: ", colMid + 9, y + 32, { continued: true }).font("Helvetica").text(`${db.formatDateDMY(group.check_in_at)}  →  Out: ${db.formatDateDMY(group.check_out_at)}`, { width: colW });
+    doc.font("Helvetica-Bold").text("Rooms: ", colMid + 9, y + 45, { continued: true }).font("Helvetica").text(`${activeRooms.length} Room(s)  ·  Purpose: ${group.purpose || "Stay"}`, { width: colW });
+
+    y += infoH + 12;
 
     if (docType === "grc_sheet") {
-      doc.font("Helvetica-Bold").text("Rooming List & Guest Verification:");
-      doc.font("Helvetica");
-      for (const g of guests) {
-        doc.text(
-          `- ${g.full_name} (${g.guest_category}${g.age ? `, ${g.age}y` : ""}) | Room: ${g.room_number || "Unassigned"} | ID: ${g.id_number_masked || "Pending"} [${g.id_verification_status}]`
-        );
-      }
-      doc.moveDown(1);
-      doc.text("Lead Guest Signature: _______________________      Receptionist: _______________________");
-    } else {
-      doc.font("Helvetica-Bold").text("Summary:");
-      doc.font("Helvetica");
-      doc.text(`Room Revenue: ${fmtRs(pricing.roomRevenuePaise)}`);
-      doc.text(`Extras / Meals: ${fmtRs(pricing.extrasRevenuePaise)}`);
-      if (pricing.discountPaise > 0) doc.text(`Group Discount: -${fmtRs(pricing.discountPaise)}`);
-      doc.text(`Taxable Value: ${fmtRs(pricing.taxableValuePaise)}`);
-      if (pricing.isInterState) {
-        doc.text(`IGST: ${fmtRs(pricing.igstPaise)}`);
+      // Rooming List & Guest Registration Table
+      const colWidths = [pageW * 0.06, pageW * 0.26, pageW * 0.13, pageW * 0.11, pageW * 0.20, pageW * 0.11, pageW * 0.13];
+      const hdrH = 22;
+      doc.rect(margin, y, pageW, hdrH).fill(navy);
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(isA5 ? 7 : 8);
+      const headers = ["#", "GUEST NAME", "CATEGORY", "ROOM", "ID TYPE & NO.", "STATUS", "SIGN"];
+      let cx = margin;
+      headers.forEach((h, i) => {
+        doc.text(h, cx + 4, y + 7, { width: colWidths[i] - 8, align: i === 0 || i === 3 || i === 5 ? "center" : "left" });
+        cx += colWidths[i];
+      });
+      y += hdrH;
+
+      const rowList = (guests || []).length > 0 ? guests : [{ full_name: leadGuest?.fullName || "Lead Guest", guest_category: "adult", room_number: activeRooms[0]?.room_number || "—", id_type: "", id_number_masked: "Pending", id_verification_status: "pending" }];
+      doc.font("Helvetica").fontSize(isA5 ? 7 : 8);
+      rowList.forEach((g: any, idx: number) => {
+        const rh = 24;
+        if (idx % 2 === 1) doc.rect(margin, y, pageW, rh).fill("#faf8f4");
+        doc.rect(margin, y, pageW, rh).stroke("#e2e8f0");
+        doc.fillColor("#0f172a");
+        let rx = margin;
+        const vals = [
+          String(idx + 1),
+          g.full_name || "Guest",
+          `${g.guest_category || "adult"}${g.age ? ` (${g.age}y)` : ""}`,
+          g.room_number ? `Room ${g.room_number}` : "—",
+          `${g.id_type ? `${g.id_type}: ` : ""}${g.id_number_masked || "Pending"}`,
+          String(g.id_verification_status || "pending").toUpperCase(),
+          ""
+        ];
+        vals.forEach((v, i) => {
+          doc.font(i === 1 ? "Helvetica-Bold" : "Helvetica").text(v, rx + 4, y + 7, {
+            width: colWidths[i] - 8,
+            align: i === 0 || i === 3 || i === 5 ? "center" : "left"
+          });
+          rx += colWidths[i];
+        });
+        y += rh;
+      });
+
+      y += 14;
+      doc.rect(margin, y, pageW, 38).fillAndStroke("#faf8f4", borderClr);
+      doc.fillColor("#334155").font("Helvetica").fontSize(isA5 ? 7 : 8).text(
+        `Guest Declaration: We confirm that the above rooming list and government ID details are accurate and agree to abide by the hotel check-out policy (${checkoutTime}) and house rules.`,
+        margin + 10,
+        y + 8,
+        { width: pageW - 20 }
+      );
+      y += 50;
+    } else if (docType === "advance_receipt") {
+      // Advance Payment Highlight Box
+      const boxH = 54;
+      doc.rect(margin, y, pageW, boxH).fillAndStroke("#eff6ff", "#bfdbfe");
+      doc.fillColor("#1e3a8a").font("Helvetica-Bold").fontSize(isA5 ? 8.5 : 9.5).text("TOTAL ADVANCE RECEIVED", margin + 12, y + 10);
+      doc.fontSize(isA5 ? 13 : 16).text(fmtRs(pricing.advancePaidPaise || 0), margin + 12, y + 24);
+      doc.fillColor("#334155").font("Helvetica").fontSize(isA5 ? 7 : 8).text(
+        `Estimated Total: ${fmtRs(pricing.grandTotalPaise || 0)}   |   Balance Due: ${fmtRs(pricing.balanceDuePaise || 0)}`,
+        margin + pageW / 2,
+        y + 14,
+        { width: pageW / 2 - 12, align: "right" }
+      );
+      doc.text(`In Words: ${convertPaiseToWords(pricing.advancePaidPaise || 0)}`, margin + pageW / 2, y + 28, {
+        width: pageW / 2 - 12,
+        align: "right"
+      });
+      y += boxH + 14;
+
+      // Payment Transactions Table
+      const colWidths = [pageW * 0.16, pageW * 0.34, pageW * 0.14, pageW * 0.18, pageW * 0.18];
+      const hdrH = 22;
+      doc.rect(margin, y, pageW, hdrH).fill(navy);
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(isA5 ? 7 : 8);
+      ["DATE", "PARTICULARS", "MODE", "REFERENCE", "AMOUNT"].forEach((h, i) => {
+        const x = margin + colWidths.slice(0, i).reduce((a, b) => a + b, 0);
+        doc.text(h, x + 5, y + 7, { width: colWidths[i] - 10, align: i === 4 ? "right" : "left" });
+      });
+      y += hdrH;
+
+      const paidEntries = (paymentSchedule || []).filter((p: any) => p.status === "paid" || p.paid_paise > 0);
+      doc.font("Helvetica").fontSize(isA5 ? 7.5 : 8.5);
+      if (paidEntries.length === 0) {
+        doc.rect(margin, y, pageW, 26).stroke("#e2e8f0");
+        doc.fillColor("#475569").text(`Advance recorded on group ledger: ${fmtRs(pricing.advancePaidPaise || 0)}`, margin + 10, y + 8, {
+          width: pageW - 20,
+          align: "center"
+        });
+        y += 26;
       } else {
-        doc.text(`CGST: ${fmtRs(pricing.cgstPaise)} | SGST: ${fmtRs(pricing.sgstPaise)}`);
+        paidEntries.forEach((p: any, idx: number) => {
+          const rh = 22;
+          if (idx % 2 === 1) doc.rect(margin, y, pageW, rh).fill("#faf8f4");
+          doc.rect(margin, y, pageW, rh).stroke("#e2e8f0");
+          doc.fillColor("#0f172a");
+          const vals = [
+            p.paid_at ? db.formatDateDMY(p.paid_at) : db.formatDateDMY(new Date().toISOString()),
+            p.title || "Advance Payment",
+            String(p.payment_mode || "CASH/UPI").toUpperCase(),
+            p.reference_no || "—",
+            fmtRs(p.paid_paise || p.amount_paise || 0)
+          ];
+          vals.forEach((v, i) => {
+            const x = margin + colWidths.slice(0, i).reduce((a, b) => a + b, 0);
+            doc.font(i === 1 || i === 4 ? "Helvetica-Bold" : "Helvetica").text(v, x + 5, y + 6, {
+              width: colWidths[i] - 10,
+              align: i === 4 ? "right" : "left"
+            });
+          });
+          y += rh;
+        });
       }
-      doc.font("Helvetica-Bold").text(`Grand Total: ${fmtRs(pricing.grandTotalPaise)}`);
-      doc.font("Helvetica").text(`Advance Paid: ${fmtRs(pricing.advancePaidPaise)} | Balance Due: ${fmtRs(pricing.balanceDuePaise)}`);
+      y += 20;
+    } else {
+      // Quotation or Confirmation Voucher: Room Block Table
+      const colWidths = [pageW * 0.14, pageW * 0.24, pageW * 0.24, pageW * 0.12, pageW * 0.13, pageW * 0.13];
+      const hdrH = 22;
+      doc.rect(margin, y, pageW, hdrH).fill(navy);
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(isA5 ? 7 : 8);
+      ["ROOM", "CATEGORY", "STAY DATES", "NIGHTS", "RATE", "AMOUNT"].forEach((h, i) => {
+        const x = margin + colWidths.slice(0, i).reduce((a, b) => a + b, 0);
+        doc.text(h, x + 4, y + 7, { width: colWidths[i] - 8, align: i >= 4 ? "right" : i === 2 || i === 3 ? "center" : "left" });
+      });
+      y += hdrH;
+
+      doc.font("Helvetica").fontSize(isA5 ? 7.5 : 8.5);
+      activeRooms.forEach((r: any, idx: number) => {
+        const rh = 22;
+        if (idx % 2 === 1) doc.rect(margin, y, pageW, rh).fill("#faf8f4");
+        doc.rect(margin, y, pageW, rh).stroke("#e2e8f0");
+        doc.fillColor("#0f172a");
+        const vals = [
+          `Room ${r.room_number}`,
+          r.room_type_name || "Standard",
+          `${db.formatDateDMY(r.check_in_at)} → ${db.formatDateDMY(r.check_out_at)}`,
+          `${r.nights || 1}N · ${r.adults_count || 2}A`,
+          fmtRs(r.applied_rate_paise || 0),
+          fmtRs((r.applied_rate_paise || 0) * (r.nights || 1))
+        ];
+        vals.forEach((v, i) => {
+          const x = margin + colWidths.slice(0, i).reduce((a, b) => a + b, 0);
+          doc.font(i === 0 || i === 5 ? "Helvetica-Bold" : "Helvetica").text(v, x + 4, y + 6, {
+            width: colWidths[i] - 8,
+            align: i >= 4 ? "right" : i === 2 || i === 3 ? "center" : "left"
+          });
+        });
+        y += rh;
+      });
+
+      y += 14;
+
+      // Bottom Split: Important Info (Left) + Pricing & GST Summary (Right)
+      const leftBoxW = pageW * 0.50;
+      const rightBoxW = pageW * 0.46;
+      const rightBoxX = margin + pageW - rightBoxW;
+      const summaryH = 118;
+
+      doc.rect(margin, y, leftBoxW, summaryH).fillAndStroke(lightBg, borderClr);
+      doc.fillColor(navy).font("Helvetica-Bold").fontSize(isA5 ? 7.5 : 8.5).text("IMPORTANT INFORMATION", margin + 10, y + 8);
+      doc.fillColor("#334155").font("Helvetica").fontSize(isA5 ? 7 : 8);
+      doc.text(`• Standard Check-Out Time: ${checkoutTime}`, margin + 10, y + 24, { width: leftBoxW - 20 });
+      doc.text("• Valid Government Photo ID required for all adult guests at check-in.", margin + 10, y + 38, { width: leftBoxW - 20 });
+      doc.text(`• Amount in Words: ${convertPaiseToWords(pricing.grandTotalPaise || 0)}`, margin + 10, y + 64, { width: leftBoxW - 20 });
+
+      doc.rect(rightBoxX, y, rightBoxW, summaryH).fillAndStroke("#faf8f4", borderClr);
+      const rows: Array<[string, string, boolean?]> = [
+        ["Room Charges", fmtRs(pricing.roomRevenuePaise || 0)],
+        ["Extras & Meals", fmtRs(pricing.extrasRevenuePaise || 0)],
+        ...(pricing.discountPaise > 0 ? [["Group Discount", `-${fmtRs(pricing.discountPaise)}`] as [string, string]] : []),
+        ["Taxable Value", fmtRs(pricing.taxableValuePaise || 0)],
+        ...(pricing.isInterState
+          ? [["IGST", fmtRs(pricing.igstPaise || 0)] as [string, string]]
+          : [
+              ["CGST", fmtRs(pricing.cgstPaise || 0)] as [string, string],
+              ["SGST", fmtRs(pricing.sgstPaise || 0)] as [string, string]
+            ]),
+        ["Grand Total", fmtRs(pricing.grandTotalPaise || 0), true],
+        ["Advance Paid", fmtRs(pricing.advancePaidPaise || 0)],
+        ["Balance Due", fmtRs(pricing.balanceDuePaise || 0), true]
+      ];
+      let sy = y + 8;
+      rows.forEach(([label, val, bold]) => {
+        doc.fillColor(bold ? navy : "#334155").font(bold ? "Helvetica-Bold" : "Helvetica").fontSize(isA5 ? 7 : 8);
+        doc.text(label, rightBoxX + 10, sy, { width: rightBoxW * 0.55 });
+        doc.text(val, rightBoxX + rightBoxW * 0.5, sy, { width: rightBoxW * 0.44, align: "right" });
+        sy += 12.5;
+      });
+      y += summaryH + 18;
     }
+
+    // 4. Signature Footer
+    const sigY = Math.max(y, doc.page.height - margin - 42);
+    doc.moveTo(margin, sigY).lineTo(margin + 160, sigY).stroke("#94a3b8");
+    doc.moveTo(margin + pageW - 180, sigY).lineTo(margin + pageW, sigY).stroke("#94a3b8");
+    doc.fillColor("#475569").font("Helvetica").fontSize(isA5 ? 7 : 8);
+    doc.text("Lead Guest Signature", margin, sigY + 5, { width: 160, align: "center" });
+    doc.text(`Authorised Signatory (${hotelName})`, margin + pageW - 180, sigY + 5, { width: 180, align: "center" });
 
     doc.end();
   });
