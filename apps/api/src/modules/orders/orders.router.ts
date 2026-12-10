@@ -1710,19 +1710,29 @@ ordersRouter.get("/:id/bill-pdf", requireAuth, requireRole(["waiter", "reception
 
   const { buildRestaurantBillBundle } = await import("../printing/tax-treatment-bill.service.js");
   const { getHtmlForFormat } = await import("../printing/printing.router.js");
-  const { generatePdfFromHtml } = await import("../printing/pdf-generator.service.js");
+  const { generateInvoicePdfFromData } = await import("../printing/pdf-generator.service.js");
   const normFmt = format.toLowerCase() === "a5" ? "a5" : format.toLowerCase() === "a4" ? "a4" : "80mm";
+  const queryDiscount = req.query.discountPaise !== undefined ? Math.max(0, Math.round(Number(req.query.discountPaise) || 0)) : undefined;
+  const querySplit = req.query.splitCount !== undefined ? Math.max(1, Math.floor(Number(req.query.splitCount) || 1)) : undefined;
   const bundle = buildRestaurantBillBundle(order, {
-    compactMode: req.query.compact === "true"
+    compactMode: req.query.compact === "true",
+    discountPaise: queryDiscount,
+    splitCount: querySplit,
+    roundingMode: "none"
   });
   const groupedHtml = getHtmlForFormat(bundle.primary, normFmt);
-  const pdfOpts =
-    normFmt === "80mm"
-      ? { width: "80mm", height: "297mm" }
-      : normFmt === "a5"
-      ? { format: "A5" as const }
-      : { format: "A4" as const };
-  const pdf = await generatePdfFromHtml(groupedHtml || html, pdfOpts);
+  if (req.query.output === "html") {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      success: true,
+      format: normFmt,
+      orderNumber: order.order_number,
+      html: groupedHtml || html,
+      totalPaise: bundle.primary.totalReceiptPaise,
+      subtotalPaise: bundle.primary.subtotalPaise
+    });
+  }
+  const pdf = await generateInvoicePdfFromData(bundle.primary, groupedHtml || html, normFmt);
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="bill-${order.order_number}.pdf"`);
   res.send(pdf);

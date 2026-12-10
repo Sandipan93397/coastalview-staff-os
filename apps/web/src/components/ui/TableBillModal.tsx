@@ -40,6 +40,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
   const [cashRs, setCashRs] = useState("");
   const [upiRs, setUpiRs] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
 
   const loadPreview = async () => {
     if (!tableNumber) return;
@@ -71,6 +72,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     if (isOpen && tableNumber) {
       setMode("print");
       setSplitCount(1);
+      setPreviewHtml(null);
       loadPreview();
     }
   }, [isOpen, tableNumber]);
@@ -88,30 +90,61 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
   const cgstPaise = Math.floor((order?.taxPaise || 0) / 2);
   const sgstPaise = (order?.taxPaise || 0) - cgstPaise;
 
+  const buildBillQuery = (extra?: Record<string, string>) => {
+    const params = new URLSearchParams({
+      format,
+      discountPaise: String(discountPaise),
+      splitCount: String(splitCount),
+      ...(extra || {})
+    });
+    return params.toString();
+  };
+
+  const printHtmlViaIframe = (htmlContent: string) => {
+    const iframe = document.createElement("iframe");
+    iframe.style.position = "fixed";
+    iframe.style.right = "0";
+    iframe.style.bottom = "0";
+    iframe.style.width = "0";
+    iframe.style.height = "0";
+    iframe.style.border = "0";
+    iframe.style.visibility = "hidden";
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        // Fallback: show in-modal preview if browser/WebView blocks iframe print
+        setPreviewHtml(htmlContent);
+      } finally {
+        setTimeout(() => iframe.remove(), 60_000);
+      }
+    };
+    iframe.srcdoc = htmlContent;
+    document.body.appendChild(iframe);
+  };
+
   const handleOpenBillPdf = async () => {
     if (!order) return;
     setSubmitting(true);
     setError(null);
     try {
-      const pdfRes = await fetch(`/api/v1/orders/${order.id}/bill-pdf?format=${format}`, {
+      const res = await fetch(`/api/v1/orders/${order.id}/bill-pdf?${buildBillQuery({ output: "html" })}`, {
         credentials: "include"
       });
-      if (!pdfRes.ok) {
-        const errData = await pdfRes.json().catch(() => ({}));
-        throw new Error(errData.error || `Failed to load bill PDF (HTTP ${pdfRes.status})`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.html) {
+        throw new Error(json.error || `Failed to load bill preview (HTTP ${res.status})`);
       }
-      const blob = await pdfRes.blob();
-      const url = window.URL.createObjectURL(blob);
-      window.open(url, "_blank", "noopener,noreferrer");
-      setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+      setPreviewHtml(json.html);
     } catch (e: any) {
-      setError(e.message || "Failed to open bill PDF");
+      setError(e.message || "Failed to load bill preview");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleMarkBillRequestedAndPrint = async () => {
+  const handlePrintBill = async () => {
     if (!order) return;
     setSubmitting(true);
     setError(null);
@@ -121,7 +154,39 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "bill_requested" })
       });
-      const pdfRes = await fetch(`/api/v1/orders/${order.id}/bill-pdf?format=${format}`, {
+      const res = await fetch(`/api/v1/orders/${order.id}/bill-pdf?${buildBillQuery({ output: "html" })}`, {
+        credentials: "include"
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.html) {
+        throw new Error(json.error || `Failed to prepare bill for printing (HTTP ${res.status})`);
+      }
+      if ((window as any).CoastalStaffNative) {
+        // Android WebView does not expose desktop OS print spooler on hidden iframes; show preview + allow download
+        setPreviewHtml(json.html);
+        onSuccess(`Bill ready (${format}) for Table ${tableNumber}.`);
+      } else {
+        printHtmlViaIframe(json.html);
+        onSuccess(`Print dialog opened (${format}) for Table ${tableNumber}.`);
+      }
+    } catch (e: any) {
+      setError(e.message || "Failed to print bill");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleMarkBillRequestedAndDownload = async () => {
+    if (!order) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "bill_requested" })
+      });
+      const pdfRes = await fetch(`/api/v1/orders/${order.id}/bill-pdf?${buildBillQuery()}`, {
         credentials: "include"
       });
       if (!pdfRes.ok) {
@@ -132,15 +197,15 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `bill-${order.orderNumber || tableNumber}.pdf`;
+      a.download = `bill-${order.orderNumber || tableNumber}-${format}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => window.URL.revokeObjectURL(url), 10_000);
       onSuccess(`Bill requested & downloaded (${format}) for Table ${tableNumber}.`);
       onClose();
     } catch (e: any) {
-      setError(e.message || "Failed to print bill");
+      setError(e.message || "Failed to download bill");
     } finally {
       setSubmitting(false);
     }
@@ -391,14 +456,18 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                 </button>
               </div>
 
-              {/* MODE 1: PRINT */}
+              {/* MODE 1: PRINT & DOWNLOAD */}
               {mode === "print" && (
                 <div className="space-y-2 pt-1">
                   <div className="flex gap-2">
-                    <Button className="flex-1" onClick={handleMarkBillRequestedAndPrint} disabled={submitting}>
-                      Download Bill ({format})
+                    <Button variant="navy" className="flex-1" onClick={handlePrintBill} disabled={submitting}>
+                      <Printer size={14} className="mr-1.5 inline" />
+                      Print ({format})
                     </Button>
-                    <Button variant="navy" onClick={handleOpenBillPdf} disabled={submitting} title="Preview & Print PDF">
+                    <Button className="flex-1" onClick={handleMarkBillRequestedAndDownload} disabled={submitting}>
+                      Download ({format})
+                    </Button>
+                    <Button variant="secondary" onClick={handleOpenBillPdf} disabled={submitting} title="Preview formatted bill">
                       <Eye size={14} />
                     </Button>
                     <Button variant="secondary" onClick={handleCopyWhatsApp} title="Copy bill text for WhatsApp">
@@ -479,6 +548,49 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* In-modal Print & Bill Preview Overlay (popup-blocker free) */}
+      {previewHtml && (
+        <div className="fixed inset-0 z-[60] bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-2xl h-[86vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-[#e1d8c6]">
+            <div className="bg-[#14307a] text-white px-4 py-3 flex items-center justify-between">
+              <div className="font-bold text-sm">
+                Bill Preview · Table {tableNumber} ({format})
+              </div>
+              <div className="flex items-center gap-2">
+                {!(window as any).CoastalStaffNative && (
+                  <Button
+                    size="sm"
+                    onClick={() => printHtmlViaIframe(previewHtml)}
+                  >
+                    <Printer size={14} className="mr-1 inline" /> Print Now
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={handleMarkBillRequestedAndDownload}
+                >
+                  Download PDF
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewHtml(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/15 cursor-pointer"
+                  aria-label="Close Preview"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <iframe
+              title="KOT Bill Preview"
+              srcDoc={previewHtml}
+              className="flex-1 w-full bg-white border-0"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

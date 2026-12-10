@@ -29,14 +29,23 @@ export function resolveOrderLinesForTax(
   const rules = db.getTaxTreatmentRuleSettings();
   const warnings: string[] = [];
 
+  const grossItemsSum = orderItems.reduce(
+    (sum, oi) => sum + (Number(oi.unit_price_paise || 0) * Math.max(1, Number(oi.quantity || 1))),
+    0
+  );
+  const orderHasExclusiveTotals =
+    Number(order.tax_paise || 0) > 0 &&
+    Math.abs(Number(order.subtotal_paise || 0) - grossItemsSum) <= 5;
+
   const lines: GroupedTaxLineInput[] = orderItems.map(oi => {
     const anyOi = oi as any;
     const menuItem = db.findMenuItemById(oi.menu_item_id);
+    const itemName = anyOi.item_name || anyOi.name || menuItem?.name || "Item";
     const treatment: TaxTreatment | null | undefined =
       anyOi.tax_treatment || (menuItem as any)?.tax_treatment || null;
 
     if (options.requireClassified && !treatment) {
-      throw new Error(`UNCLASSIFIED_TAX_ITEM: '${oi.name}' has no tax treatment configured.`);
+      throw new Error(`UNCLASSIFIED_TAX_ITEM: '${itemName}' has no tax treatment configured.`);
     }
 
     const effectiveTreatment: TaxTreatment = treatment || "restaurant_service";
@@ -64,13 +73,13 @@ export function resolveOrderLinesForTax(
     const mrpPaise = anyOi.mrp_paise ?? (menuItem as any)?.mrp_paise ?? null;
     if (effectiveTreatment === "goods_mrp" && mrpPaise && oi.unit_price_paise > mrpPaise) {
       warnings.push(
-        `${oi.name}: Selling ₹${(oi.unit_price_paise / 100).toFixed(2)} exceeds printed MRP ₹${(mrpPaise / 100).toFixed(2)} (TODO: CONFIRM WITH CA: legal metrology rules)`
+        `${itemName}: Selling ₹${(oi.unit_price_paise / 100).toFixed(2)} exceeds printed MRP ₹${(mrpPaise / 100).toFixed(2)} (TODO: CONFIRM WITH CA: legal metrology rules)`
       );
     }
 
     return {
       id: oi.id,
-      description: oi.name,
+      description: itemName,
       taxTreatment: effectiveTreatment,
       taxCategoryId: catId,
       hsnSacCode: anyOi.hsn_sac_code || cat?.sac_code || "",
@@ -80,6 +89,8 @@ export function resolveOrderLinesForTax(
       isInclusive:
         effectiveTreatment === "goods_mrp"
           ? true
+          : orderHasExclusiveTotals
+          ? false
           : rules.guestPriceDisplayMode === "inclusive",
       mrpPaise,
       exemptReason: anyOi.exempt_reason || (menuItem as any)?.exempt_reason || null
@@ -97,6 +108,9 @@ export function buildRestaurantBillBundle(
     language?: "en" | "hi" | "both";
     serviceChargePaise?: number;
     tipPaise?: number;
+    discountPaise?: number;
+    splitCount?: number;
+    roundingMode?: "none" | "nearest_rupee";
   } = {}
 ): {
   primary: PrintInvoiceData;
@@ -106,9 +120,17 @@ export function buildRestaurantBillBundle(
 } {
   const rules = db.getTaxTreatmentRuleSettings();
   const { lines, warnings } = resolveOrderLinesForTax(order, { requireClassified: options.requireClassified });
-  const discountPaise = Number((order as any).discount_paise || 0);
+  const discountPaise =
+    options.discountPaise !== undefined
+      ? Math.max(0, Math.round(options.discountPaise))
+      : Number((order as any).discount_paise || 0);
   const serviceChargePaise = options.serviceChargePaise ?? Number((order as any).service_charge_paise || 0);
   const tipPaise = options.tipPaise ?? Number((order as any).tip_paise || 0);
+  const splitCount = options.splitCount && options.splitCount > 1 ? Math.floor(options.splitCount) : undefined;
+  const kots = (db.data.kots || [])
+    .filter((k: any) => k.order_id === order.id)
+    .map((k: any) => String(k.kot_number || ""))
+    .filter(Boolean);
 
   const distinctTreatments = Array.from(new Set(lines.map(l => l.taxTreatment!)));
   const splitTreatments = (rules.separateBillTreatments || []).filter(t => distinctTreatments.includes(t));
@@ -120,7 +142,8 @@ export function buildRestaurantBillBundle(
     serviceChargePaise,
     tipPaise,
     settings: rules,
-    mode: "restaurant_bill"
+    mode: "restaurant_bill",
+    roundingMode: options.roundingMode || "nearest_rupee"
   });
 
   const hotel = getHotelPrintDetails();
@@ -175,7 +198,11 @@ export function buildRestaurantBillBundle(
     })),
     roundOffPaise: calc.roundOffPaise,
     totalReceiptPaise: calc.grandTotalPaise,
-    paymentMode: order.payment_status === "paid" ? "PAID" : "PENDING",
+    paymentMode: String(order.payment_status || "").startsWith("paid")
+      ? `PAID${order.payment_mode ? ` (${String(order.payment_mode).toUpperCase()})` : ""}`
+      : order.payment_status === "charged_to_room"
+      ? "ROOM BILL"
+      : "PENDING",
     language: options.language || "en",
     compactMode: Boolean(options.compactMode),
     groupedSections: calc.sections,
@@ -185,7 +212,9 @@ export function buildRestaurantBillBundle(
     nonGstValuePaise: calc.nonGstValuePaise,
     serviceChargePaise: calc.serviceChargePaise,
     tipPaise: calc.tipPaise,
-    discountPaise: calc.discountPaise
+    discountPaise: calc.discountPaise,
+    kotNumbers: kots,
+    splitCount
   });
 
   if (!shouldSplit) {

@@ -58,6 +58,17 @@ describe("Table Request Bill Popup (Preview, Print PDF, Attach to Room & Settle)
       .set("Cookie", waiterCookie);
     expect(pdfRes.status).toBe(200);
     expect(pdfRes.headers["content-type"]).toContain("application/pdf");
+
+    // Verify printable/downloaded HTML contains real item names & exact exclusive totals matching bill-preview
+    const previewHtmlRes = await request(app)
+      .get(`/api/v1/orders/${orderId}/bill-pdf?format=80mm&output=html&splitCount=2`)
+      .set("Cookie", waiterCookie);
+    expect(previewHtmlRes.status).toBe(200);
+    expect(previewHtmlRes.body.totalPaise).toBe(prevRes.body.order.totalPaise);
+    expect(previewHtmlRes.body.subtotalPaise).toBe(prevRes.body.order.subtotalPaise);
+    expect(previewHtmlRes.body.html).toContain(prevRes.body.items[0].itemName);
+    expect(previewHtmlRes.body.html).not.toContain("undefined");
+    expect(previewHtmlRes.body.html).toContain("Split (2 guests)");
   });
 
   it("2. Attaches table bill to an occupied room and frees the table", async () => {

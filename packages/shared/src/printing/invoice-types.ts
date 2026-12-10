@@ -124,6 +124,8 @@ export interface PrintInvoiceData {
   serviceChargePaise?: number;
   tipPaise?: number;
   discountPaise?: number;
+  kotNumbers?: string[];
+  splitCount?: number;
 }
 
 // Translations dictionary for bilingual & Hindi printing

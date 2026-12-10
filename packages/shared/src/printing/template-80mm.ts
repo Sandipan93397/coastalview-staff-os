@@ -155,6 +155,7 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
       ${data.customer.mobile ? `<div>Mob: ${data.customer.mobile}</div>` : ""}
       ${data.customer.gstin ? `<div>Cust GSTIN: <span class="font-bold">${data.customer.gstin}</span></div>` : ""}
       ${data.tableNumber ? `<div>Table: <span class="font-bold">${data.tableNumber}</span></div>` : ""}
+      ${data.kotNumbers && data.kotNumbers.length > 0 ? `<div>KOT: <span class="font-bold">${data.kotNumbers.join(", ")}</span></div>` : ""}
       ${data.stay?.roomsBreakdown ? `<div>Rooms: ${data.stay.roomsBreakdown}</div>` : ""}
       ${data.stay
         ? data.stay.stayType === "hourly" && data.stay.checkInTime && data.stay.checkOutTime
@@ -191,12 +192,26 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
       </div>
       ` : ""}
 
+      ${data.discountPaise && data.discountPaise > 0 ? `
+      <div style="display: flex; justify-content: space-between; font-size: 10px; color: #047857;">
+        <span>Discount:</span>
+        <span>-₹${(data.discountPaise / 100).toFixed(2)}</span>
+      </div>
+      ` : ""}
+
       <div class="double-divider"></div>
 
       <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: bold;">
         <span>TOTAL:</span>
         <span>₹${totalParts.rs}.${totalParts.p}</span>
       </div>
+
+      ${data.splitCount && data.splitCount > 1 ? `
+      <div style="display: flex; justify-content: space-between; font-size: 10px; margin-top: 2px;">
+        <span>Split (${data.splitCount} guests):</span>
+        <span class="font-bold">₹${(Math.ceil(data.totalReceiptPaise / data.splitCount) / 100).toFixed(2)} / person</span>
+      </div>
+      ` : ""}
 
       ${data.advancePaise ? `
       <div style="display: flex; justify-content: space-between; font-size: 10px; margin-top: 2px;">
