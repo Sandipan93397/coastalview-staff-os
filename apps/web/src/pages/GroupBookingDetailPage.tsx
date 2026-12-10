@@ -118,6 +118,8 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [docBusyKey, setDocBusyKey] = useState<string | null>(null);
+  const [downloadAllProgress, setDownloadAllProgress] = useState<string | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
   const [allRooms, setAllRooms] = useState<any[]>([]);
@@ -280,6 +282,7 @@ export const GroupBookingDetailPage: React.FC = () => {
     opts: { format?: "a4" | "a5" | "80mm"; invoiceId?: string; unmask?: boolean; reason?: string } = {}
   ) => {
     setErr(null);
+    setDocBusyKey(`dl_${docType}_${opts.format || "a4"}`);
     try {
       const url = buildDocumentUrl(docType, opts);
       const res = await fetch(url, { credentials: "include" });
@@ -295,10 +298,75 @@ export const GroupBookingDetailPage: React.FC = () => {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(objUrl);
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
     } catch (e: any) {
       setErr(e.message || "Failed to download document");
+    } finally {
+      setDocBusyKey(null);
     }
+  };
+
+  const printGroupDoc = async (
+    docType: string,
+    opts: { format?: "a4" | "a5" | "80mm"; invoiceId?: string; unmask?: boolean; reason?: string } = {}
+  ) => {
+    setErr(null);
+    setDocBusyKey(`print_${docType}`);
+    try {
+      const url = buildDocumentUrl(docType, opts);
+      const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Print failed");
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const iframe = document.createElement("iframe");
+      iframe.style.position = "fixed";
+      iframe.style.right = "0";
+      iframe.style.bottom = "0";
+      iframe.style.width = "0";
+      iframe.style.height = "0";
+      iframe.style.border = "0";
+      iframe.src = objUrl;
+      iframe.onload = () => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch {
+          window.open(objUrl, "_blank", "noopener,noreferrer");
+        }
+        setTimeout(() => {
+          iframe.remove();
+          URL.revokeObjectURL(objUrl);
+        }, 60_000);
+      };
+      document.body.appendChild(iframe);
+    } catch (e: any) {
+      setErr(e.message || "Failed to print document");
+    } finally {
+      setDocBusyKey(null);
+    }
+  };
+
+  const downloadAllGroupDocs = async (format: "a4" | "a5" = "a4") => {
+    if (!detail?.group) return;
+    setErr(null);
+    const docs: Array<{ type: string; fmt: "a4" | "a5" }> = [
+      { type: "quotation", fmt: format },
+      { type: "confirmation_voucher", fmt: format },
+      { type: "advance_receipt", fmt: format },
+      { type: "grc_sheet", fmt: "a4" }
+    ];
+    for (let i = 0; i < docs.length; i++) {
+      const d = docs[i];
+      setDownloadAllProgress(`${i + 1}/${docs.length}`);
+      await downloadGroupDoc(d.type, `${detail.group.group_code}_${d.type}_${d.fmt}.pdf`, { format: d.fmt });
+      if (i < docs.length - 1) {
+        await new Promise(r => setTimeout(r, 300));
+      }
+    }
+    setDownloadAllProgress(null);
   };
 
   const refreshCheckoutPreview = async (mode: GstRateMode) => {
@@ -1417,23 +1485,40 @@ export const GroupBookingDetailPage: React.FC = () => {
               </div>
 
               {invoices.length === 0 ? (
-                <div className="p-4 rounded-xl border border-dashed border-[#cbd5e1] bg-slate-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="p-4 rounded-xl border border-dashed border-[#cbd5e1] bg-slate-50/90 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div>
                     <div className="font-bold text-slate-800">No GST Invoice Issued Yet</div>
                     <p className="text-slate-600 mt-0.5">
-                      The final GST Invoice is generated automatically when you check out the group. You can print a Proforma / Quotation before checkout.
+                      The final GST Invoice is generated automatically when you check out the group. You can preview, print, or download a Proforma / Quotation before checkout.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreviewFormat("a4");
-                      setPreviewDoc({ type: "quotation", title: `Proforma / Quotation — ${group.group_code}` });
-                    }}
-                    className="px-3 py-2 rounded-lg bg-[#14307a] text-white font-bold flex items-center gap-1.5 shrink-0"
-                  >
-                    <Eye size={14} /> Preview Proforma
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewFormat("a4");
+                        setPreviewDoc({ type: "quotation", title: `Proforma / Quotation — ${group.group_code}` });
+                      }}
+                      className="px-3 py-2 rounded-lg bg-[#14307a] hover:bg-[#0f255e] text-white font-bold flex items-center gap-1.5"
+                    >
+                      <Eye size={14} /> Preview Proforma
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => printGroupDoc("quotation", { format: "a4" })}
+                      disabled={docBusyKey === "print_quotation"}
+                      className="px-3 py-2 rounded-lg border border-[#14307a] bg-white hover:bg-blue-50 text-[#14307a] font-bold flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Printer size={14} /> {docBusyKey === "print_quotation" ? "Printing..." : "Print"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadGroupDoc("quotation", `${group.group_code}_quotation_a4.pdf`, { format: "a4" })}
+                      className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold flex items-center gap-1.5"
+                    >
+                      <Download size={14} /> A4 PDF
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -1528,79 +1613,137 @@ export const GroupBookingDetailPage: React.FC = () => {
             </div>
 
             {/* Standard Group Documents Grid */}
-            <div className="space-y-2.5">
-              <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5">
-                <FileText size={15} /> Pre-Arrival, Stay & Payment Documents
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-sm text-[#14307a] flex items-center gap-1.5">
+                    <FileText size={15} /> Pre-Arrival, Stay & Payment Documents
+                  </h3>
+                  <p className="text-[11px] text-[#6b7468] mt-0.5">
+                    Preview, print directly, or download individual or all group documents as PDF.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => downloadAllGroupDocs("a4")}
+                    disabled={Boolean(downloadAllProgress)}
+                    className="px-3 py-1.5 rounded-lg bg-[#14307a] hover:bg-[#0f255e] text-white font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                  >
+                    <Download size={13} />
+                    {downloadAllProgress ? `Downloading ${downloadAllProgress}...` : "Download All (A4)"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadAllGroupDocs("a5")}
+                    disabled={Boolean(downloadAllProgress)}
+                    className="px-3 py-1.5 rounded-lg border border-[#14307a] bg-white hover:bg-blue-50 text-[#14307a] font-bold flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Download size={13} /> Download All (A5)
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {[
                   {
                     docType: "quotation",
                     title: "Proforma / Quotation",
+                    badge: "Estimate",
+                    badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
                     desc: "Pre-checkout cost estimate with room & meal breakdown (Not a Tax Invoice).",
                     supportsA5: true
                   },
                   {
                     docType: "confirmation_voucher",
                     title: "Confirmation Voucher",
+                    badge: "Confirmed",
+                    badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
                     desc: "Official group reservation voucher with room block & check-in/out schedule.",
                     supportsA5: true
                   },
                   {
                     docType: "advance_receipt",
                     title: "Advance Payment Receipt",
+                    badge: "Payment",
+                    badgeClass: "bg-amber-50 text-amber-800 border-amber-200",
                     desc: `Receipt for advance payments collected (${fmtRs(pricing.advancePaidPaise)} paid).`,
                     supportsA5: true
                   },
                   {
                     docType: "grc_sheet",
                     title: "Group GRC Sheet",
+                    badge: "Front Desk",
+                    badgeClass: "bg-sky-50 text-sky-700 border-sky-200",
                     desc: "Group Guest Registration Card & rooming list for front-desk signature.",
                     supportsA5: false
                   }
-                ].map(card => (
-                  <div
-                    key={card.docType}
-                    className="p-3.5 rounded-xl border border-[#e1d8c6] bg-white flex flex-col justify-between gap-3"
-                  >
-                    <div>
-                      <div className="font-bold text-slate-900">{card.title}</div>
-                      <div className="text-[#6b7468] mt-0.5">{card.desc}</div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPreviewFormat("a4");
-                          setPreviewDoc({ type: card.docType, title: `${card.title} — ${group.group_code}` });
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-[#f3ece0] hover:bg-[#e7dcc9] text-[#14307a] font-bold flex items-center gap-1"
-                      >
-                        <Eye size={13} /> Preview
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadGroupDoc(card.docType, `${group.group_code}_${card.docType}_a4.pdf`, { format: "a4" })
-                        }
-                        className="px-2.5 py-1.5 rounded-lg border hover:bg-slate-50 font-bold flex items-center gap-1"
-                      >
-                        <Download size={13} /> A4 PDF
-                      </button>
-                      {card.supportsA5 && (
+                ].map(card => {
+                  const isPrinting = docBusyKey === `print_${card.docType}`;
+                  const isDownloadingA4 = docBusyKey === `dl_${card.docType}_a4`;
+                  const isDownloadingA5 = docBusyKey === `dl_${card.docType}_a5`;
+                  return (
+                    <div
+                      key={card.docType}
+                      className="p-4 rounded-xl border border-[#e1d8c6] bg-white shadow-sm hover:border-[#c9bda3] transition-colors flex flex-col justify-between gap-3.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                            <FileText size={14} className="text-[#14307a] shrink-0" />
+                            {card.title}
+                          </div>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${card.badgeClass}`}>
+                            {card.badge}
+                          </span>
+                        </div>
+                        <div className="text-[#6b7468] text-[12px] leading-relaxed">{card.desc}</div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreviewFormat("a4");
+                            setPreviewDoc({ type: card.docType, title: `${card.title} — ${group.group_code}` });
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#f3ece0] hover:bg-[#e7dcc9] text-[#14307a] font-bold flex items-center gap-1"
+                        >
+                          <Eye size={13} /> Preview
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => printGroupDoc(card.docType, { format: "a4" })}
+                          disabled={isPrinting}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <Printer size={13} /> {isPrinting ? "Printing..." : "Print"}
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
-                            downloadGroupDoc(card.docType, `${group.group_code}_${card.docType}_a5.pdf`, { format: "a5" })
+                            downloadGroupDoc(card.docType, `${group.group_code}_${card.docType}_a4.pdf`, { format: "a4" })
                           }
-                          className="px-2.5 py-1.5 rounded-lg border hover:bg-slate-50 font-bold"
+                          disabled={isDownloadingA4}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold flex items-center gap-1 disabled:opacity-50"
                         >
-                          A5
+                          <Download size={13} /> {isDownloadingA4 ? "..." : "A4 PDF"}
                         </button>
-                      )}
+                        {card.supportsA5 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadGroupDoc(card.docType, `${group.group_code}_${card.docType}_a5.pdf`, { format: "a5" })
+                            }
+                            disabled={isDownloadingA5}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 font-bold disabled:opacity-50"
+                          >
+                            {isDownloadingA5 ? "..." : "A5"}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
@@ -1628,6 +1771,13 @@ export const GroupBookingDetailPage: React.FC = () => {
                     className="px-3 py-1.5 rounded-lg border border-amber-500 bg-white text-amber-900 font-bold flex items-center gap-1"
                   >
                     <Eye size={13} /> Preview Masked
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => printGroupDoc("id_copy_sheet", { format: "a4" })}
+                    className="px-3 py-1.5 rounded-lg border border-amber-500 bg-white text-amber-900 font-bold flex items-center gap-1"
+                  >
+                    <Printer size={13} /> Print Masked
                   </button>
                   <button
                     type="button"
@@ -1949,9 +2099,17 @@ export const GroupBookingDetailPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    if (previewIframeRef.current?.contentWindow) {
-                      previewIframeRef.current.contentWindow.focus();
-                      previewIframeRef.current.contentWindow.print();
+                    try {
+                      if (previewIframeRef.current?.contentWindow) {
+                        previewIframeRef.current.contentWindow.focus();
+                        previewIframeRef.current.contentWindow.print();
+                        return;
+                      }
+                    } catch {
+                      // fallback below
+                    }
+                    if (previewBlobUrl) {
+                      window.open(previewBlobUrl, "_blank", "noopener,noreferrer");
                     }
                   }}
                   disabled={!previewBlobUrl || previewLoading}
