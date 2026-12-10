@@ -4712,7 +4712,7 @@ export class MemoryDbClient {
       stay_id: stay.id,
       group_booking_id: ((stay as any).group_booking_id ?? null),
       room_number: stay.room_number,
-      checkout_type: groupBooking ? "group" : "individual",
+      checkout_type: "individual",
       customer_name: customerName,
       customer_mobile: customerMobile,
       customer_gstin: customerGstin || null,
@@ -4752,7 +4752,7 @@ export class MemoryDbClient {
     this.data.invoices.push(invoiceRecord);
     this.recordCheckoutInvoice(invoiceRecord, {
       roomNumber: stay.room_number,
-      checkoutType: groupBooking ? "group" : "individual",
+      checkoutType: "individual",
       settledBy: staffUserId
     });
 
@@ -8982,8 +8982,18 @@ export class MemoryDbClient {
     if (!this.data.checkoutInvoices) this.data.checkoutInvoices = [];
     const invoiceId = inv.id || inv.invoice_number;
     const stay = inv.stay_id ? this.data.stays.find(s => s.id === inv.stay_id) : undefined;
+    const isSingleRoomBill = /^0?1\s+Room/i.test(String(inv.total_rooms || ""));
+    const groupRoomNumbers =
+      inv.group_booking_id && !isSingleRoomBill
+        ? (this.data.groupRooms || [])
+            .filter((gr: any) => gr.group_booking_id === inv.group_booking_id && gr.status !== "cancelled")
+            .map((gr: any) => gr.room_number)
+            .filter(Boolean)
+            .join(", ")
+        : "";
     const roomNumber =
       meta?.roomNumber ||
+      groupRoomNumbers ||
       (inv as any).room_number ||
       stay?.room_number ||
       inv.total_rooms ||
@@ -9001,7 +9011,10 @@ export class MemoryDbClient {
     const subtotalPaise = Number(inv.subtotal_paise || 0);
     const advancePaise = Number((inv as any).advance_paise ?? 0);
     const totalReceiptPaise = Number((inv as any).total_receipt_paise ?? inv.total_paise ?? subtotalPaise + totalTaxPaise);
-    const checkoutType = meta?.checkoutType || (inv as any).checkout_type || (inv.group_booking_id ? "group" : "individual");
+    const checkoutType =
+      meta?.checkoutType ||
+      (inv as any).checkout_type ||
+      (inv.group_booking_id && !isSingleRoomBill ? "group" : "individual");
     const paymentMode = String(inv.payment_mode || "Cash");
     const paymentStatus = String((inv as any).payment_status || (paymentMode.toLowerCase().includes("credit") ? "UNPAID" : "PAID"));
 
@@ -9011,6 +9024,7 @@ export class MemoryDbClient {
     if (existing) {
       existing.invoice_date = inv.invoice_date;
       existing.iso_date = isoDate;
+      existing.checkout_type = checkoutType;
       existing.room_number = roomNumber;
       existing.total_rooms = inv.total_rooms;
       existing.guest_name = inv.customer_name;
@@ -9067,18 +9081,27 @@ export class MemoryDbClient {
   getCheckoutInvoicesReport(startDate?: string, endDate?: string, search?: string) {
     if (!this.data.checkoutInvoices) this.data.checkoutInvoices = [];
 
-    // Backfill any invoices from this.data.invoices that aren't indexed yet
-    const existingIds = new Set(this.data.checkoutInvoices.map(c => c.invoice_id));
-    let backfilled = false;
+    // Backfill & keep existing checkoutInvoices synced with latest invoice metadata
+    const existingByInvId = new Map(this.data.checkoutInvoices.map(c => [c.invoice_id, c]));
+    let synced = false;
     for (const inv of this.getInvoices()) {
       const invId = inv.id || inv.invoice_number;
-      if (!invId || existingIds.has(invId)) continue;
+      if (!invId) continue;
       if (inv.status === "cancelled" || inv.status === "voided") continue;
-      this.recordCheckoutInvoice(inv);
-      existingIds.add(invId);
-      backfilled = true;
+      const existing = existingByInvId.get(invId);
+      if (!existing) {
+        this.recordCheckoutInvoice(inv);
+        synced = true;
+      } else {
+        const prevRoom = existing.room_number;
+        const prevType = existing.checkout_type;
+        this.recordCheckoutInvoice(inv);
+        if (existing.room_number !== prevRoom || existing.checkout_type !== prevType) {
+          synced = true;
+        }
+      }
     }
-    if (backfilled) {
+    if (synced) {
       this.save();
     }
 
@@ -9114,6 +9137,8 @@ export class MemoryDbClient {
       });
     }
 
+    let grossInvoiceTotalPaise = 0;
+    let totalAdvancePaise = 0;
     let totalAmountPaise = 0;
     let totalTaxPaise = 0;
     let cashPaise = 0;
@@ -9122,7 +9147,11 @@ export class MemoryDbClient {
     let creditPaise = 0;
 
     for (const r of rows) {
+      const gross = Number(r.subtotal_paise || 0) + Number(r.total_tax_paise || 0);
+      const adv = Number(r.advance_paise || 0);
       const amt = Number(r.total_receipt_paise || 0);
+      grossInvoiceTotalPaise += gross;
+      totalAdvancePaise += adv;
       totalAmountPaise += amt;
       totalTaxPaise += Number(r.total_tax_paise || 0);
       const mode = String(r.payment_mode || "").toLowerCase();
@@ -9141,6 +9170,8 @@ export class MemoryDbClient {
       startDate: sDate || "all",
       endDate: eDate || "all",
       totalCount: rows.length,
+      grossInvoiceTotalPaise,
+      totalAdvancePaise,
       totalAmountPaise,
       totalTaxPaise,
       cashPaise,
@@ -9170,6 +9201,7 @@ export class MemoryDbClient {
         sgstPaise: r.sgst_paise,
         igstPaise: r.igst_paise,
         totalTaxPaise: r.total_tax_paise,
+        grossTotalPaise: Number(r.subtotal_paise || 0) + Number(r.total_tax_paise || 0),
         advancePaise: r.advance_paise,
         totalReceiptPaise: r.total_receipt_paise,
         paymentMode: r.payment_mode,

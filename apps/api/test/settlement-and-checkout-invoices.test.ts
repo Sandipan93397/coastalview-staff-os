@@ -123,6 +123,8 @@ describe("Automatic Settlement Bills History & Checkout Invoices Archive", () =>
     expect(found.roomNumber).toBe(stay!.room_number);
     expect(found.paymentMode).toBe("card");
     expect(found.totalReceiptPaise).toBe(invoice.totalReceiptPaise);
+    expect(found.grossTotalPaise).toBe(found.subtotalPaise + found.totalTaxPaise);
+    expect(repRes.body.report.grossInvoiceTotalPaise).toBeGreaterThanOrEqual(found.grossTotalPaise);
 
     const csvRes = await request(app)
       .get("/api/v1/reports/checkout-invoices/export-csv")

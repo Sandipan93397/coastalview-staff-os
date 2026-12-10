@@ -2041,8 +2041,9 @@ export const ReportsPage: React.FC = () => {
                     subtext="Auto-saved on guest check-out"
                   />
                   <StatTile
-                    label="Total Billed & Settled"
-                    value={formatPaiseToINR(checkoutInvoicesReport.totalAmountPaise)}
+                    label="Total Invoice Value (Gross)"
+                    value={formatPaiseToINR(checkoutInvoicesReport.grossInvoiceTotalPaise ?? checkoutInvoicesReport.totalAmountPaise)}
+                    subtext="Subtotal + GST (matches GST Return)"
                     highlight
                   />
                   <StatTile
@@ -2051,9 +2052,9 @@ export const ReportsPage: React.FC = () => {
                     subtext="CGST + SGST"
                   />
                   <StatTile
-                    label="UPI / Card / Cash"
-                    value={`${formatPaiseToINR(checkoutInvoicesReport.upiPaise + checkoutInvoicesReport.cardPaise)}`}
-                    subtext={`Cash: ${formatPaiseToINR(checkoutInvoicesReport.cashPaise)}${checkoutInvoicesReport.creditPaise > 0 ? ` · Credit: ${formatPaiseToINR(checkoutInvoicesReport.creditPaise)}` : ""}`}
+                    label="Balance Collected at Checkout"
+                    value={formatPaiseToINR(checkoutInvoicesReport.totalAmountPaise)}
+                    subtext={`Advance Paid: ${formatPaiseToINR(checkoutInvoicesReport.totalAdvancePaise || 0)} · UPI: ${formatPaiseToINR(checkoutInvoicesReport.upiPaise)} · Cash: ${formatPaiseToINR(checkoutInvoicesReport.cashPaise)}`}
                   />
                 </div>
 
@@ -2082,7 +2083,8 @@ export const ReportsPage: React.FC = () => {
                         <th className="p-2.5">Check-In → Out</th>
                         <th className="p-2.5 text-right">Subtotal</th>
                         <th className="p-2.5 text-right">GST</th>
-                        <th className="p-2.5 text-right">Total Receipt</th>
+                        <th className="p-2.5 text-right">Invoice Total</th>
+                        <th className="p-2.5 text-right">Checkout Receipt</th>
                         <th className="p-2.5 text-center">Payment</th>
                         <th className="p-2.5 text-center print:hidden">Invoice</th>
                       </tr>
@@ -2126,9 +2128,12 @@ export const ReportsPage: React.FC = () => {
                           <td className="p-2.5 text-right font-mono">{formatPaiseToINR(inv.subtotalPaise)}</td>
                           <td className="p-2.5 text-right font-mono text-neutral-600">{formatPaiseToINR(inv.totalTaxPaise)}</td>
                           <td className="p-2.5 text-right font-mono font-bold text-[#14307a]">
+                            {formatPaiseToINR(inv.grossTotalPaise ?? (inv.subtotalPaise + inv.totalTaxPaise))}
+                          </td>
+                          <td className="p-2.5 text-right font-mono font-bold text-emerald-700">
                             {formatPaiseToINR(inv.totalReceiptPaise)}
                             {inv.advancePaise > 0 && (
-                              <div className="text-[10px] font-normal text-emerald-700">
+                              <div className="text-[10px] font-normal text-[#6b7468]">
                                 Adv: -{formatPaiseToINR(inv.advancePaise)}
                               </div>
                             )}
@@ -2166,7 +2171,7 @@ export const ReportsPage: React.FC = () => {
                       ))}
                       {filteredCheckoutInvoices.length === 0 && (
                         <tr>
-                          <td colSpan={10} className="p-6 text-center text-neutral-500">
+                          <td colSpan={11} className="p-6 text-center text-neutral-500">
                             No checkout invoices saved in this period. Invoices appear here automatically whenever a guest checks out.
                           </td>
                         </tr>

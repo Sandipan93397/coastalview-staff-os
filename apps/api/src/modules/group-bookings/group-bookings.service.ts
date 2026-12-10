@@ -2066,6 +2066,7 @@ export function checkOutGroup(
     sequence_number: sequenceNumber,
     stay_id: activeRooms[0]?.stay_id || null,
     group_booking_id: groupId,
+    checkout_type: "group",
     customer_name: customerName,
     company_name: company?.name || null,
     customer_mobile: customerMobile,

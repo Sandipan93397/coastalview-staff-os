@@ -245,8 +245,9 @@ reportsRouter.get("/checkout-invoices/export-csv", (req: Request, res: Response)
     "CGST (INR)",
     "SGST (INR)",
     "Total GST (INR)",
+    "Invoice Total (INR)",
     "Advance Paid (INR)",
-    "Total Receipt (INR)",
+    "Checkout Receipt (INR)",
     "Payment Mode",
     "Payment Status",
     "Settled By"
@@ -268,6 +269,7 @@ reportsRouter.get("/checkout-invoices/export-csv", (req: Request, res: Response)
     (inv.cgstPaise / 100).toFixed(2),
     (inv.sgstPaise / 100).toFixed(2),
     (inv.totalTaxPaise / 100).toFixed(2),
+    ((inv.grossTotalPaise ?? (inv.subtotalPaise + inv.totalTaxPaise)) / 100).toFixed(2),
     (inv.advancePaise / 100).toFixed(2),
     (inv.totalReceiptPaise / 100).toFixed(2),
     csvCell(inv.paymentMode),
