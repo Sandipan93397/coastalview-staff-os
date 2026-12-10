@@ -52,6 +52,7 @@ interface MonthlyPnl {
     extrasPaise: number;
     totalRevenuePaise: number;
     invoicesCount: number;
+    directPosOrdersCount?: number;
   };
   expenses: {
     totalExpensesPaise: number;
@@ -425,14 +426,15 @@ export default function ExpensesPage() {
                 {/* Revenue Breakdown */}
                 <div className="border border-neutral-200 rounded-xl p-4 space-y-2.5">
                   <b className="text-[#14307a] uppercase tracking-wider block">
-                    Revenue by Category ({pnl.revenue.invoicesCount} invoices)
+                    Revenue by Category ({pnl.revenue.invoicesCount} invoices
+                    {pnl.revenue.directPosOrdersCount ? ` + ${pnl.revenue.directPosOrdersCount} POS orders` : ""})
                   </b>
                   <div className="flex justify-between">
                     <span>Accommodation (Taxable):</span>
                     <b className="font-mono">{formatINR(pnl.revenue.accommodationPaise)}</b>
                   </div>
                   <div className="flex justify-between">
-                    <span>Restaurant &amp; F&amp;B (Taxable):</span>
+                    <span>Restaurant &amp; F&amp;B (Taxable — Invoices + Direct POS):</span>
                     <b className="font-mono">{formatINR(pnl.revenue.restaurantPaise)}</b>
                   </div>
                   <div className="flex justify-between">

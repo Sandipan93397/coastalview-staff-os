@@ -10324,16 +10324,31 @@ export class MemoryDbClient {
     const startDate = `${month}-01`;
     const endDate = `${month}-31`;
 
-    // 1. Revenue from invoices in that month by category
+    // 1. Revenue from invoices in that month by category + Direct Dine-In/Takeaway POS orders
     const gstReport = this.getGstComplianceReport(startDate, endDate);
     const accommodationRevenuePaise = gstReport.totals.accommodationTaxablePaise;
-    const restaurantRevenuePaise = gstReport.totals.foodTaxablePaise;
+    const billedFoodTaxablePaise = gstReport.totals.foodTaxablePaise;
     const extrasRevenuePaise = Math.max(
       0,
-      gstReport.totals.totalTaxablePaise - accommodationRevenuePaise - restaurantRevenuePaise
+      gstReport.totals.totalTaxablePaise - accommodationRevenuePaise - billedFoodTaxablePaise
     );
-    const totalRevenuePaise = gstReport.totals.totalTaxablePaise;
-    const outputGstPaise = gstReport.totals.totalGstPaise;
+
+    const directPosOrders = this.getOrders().filter(o => {
+      const d = o.created_at.split("T")[0];
+      return d >= startDate && d <= endDate && o.status !== "cancelled" && o.target_type !== "room";
+    });
+    const directPosTaxablePaise = directPosOrders.reduce(
+      (sum, o) => sum + Number(o.subtotal_paise || 0),
+      0
+    );
+    const directPosGstPaise = directPosOrders.reduce(
+      (sum, o) => sum + Number(o.tax_paise || 0),
+      0
+    );
+
+    const restaurantRevenuePaise = billedFoodTaxablePaise + directPosTaxablePaise;
+    const totalRevenuePaise = gstReport.totals.totalTaxablePaise + directPosTaxablePaise;
+    const outputGstPaise = gstReport.totals.totalGstPaise + directPosGstPaise;
 
     // 2. Expenses in that month by category
     const monthExpenses = (this.data.expenses || []).filter(e => e.date.startsWith(month));
@@ -10365,6 +10380,9 @@ export class MemoryDbClient {
       revenue: {
         accommodationPaise: accommodationRevenuePaise,
         restaurantPaise: restaurantRevenuePaise,
+        billedFoodTaxablePaise,
+        directPosTaxablePaise,
+        directPosOrdersCount: directPosOrders.length,
         extrasPaise: extrasRevenuePaise,
         totalRevenuePaise,
         invoicesCount: gstReport.invoicesCount
