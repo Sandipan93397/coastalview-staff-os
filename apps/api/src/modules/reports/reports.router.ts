@@ -393,6 +393,174 @@ reportsRouter.get("/pos-analytics/export-csv", (req: Request, res: Response) => 
   res.status(200).send(csvContent);
 });
 
+// 4b. Combined Total Sales Report (Hotel Invoices + Direct Dine-In/Takeaway POS + Open Room Service)
+function buildTotalSalesSummary(startDate?: string, endDate?: string) {
+  const sDate = startDate || "2026-01-01";
+  const eDate = endDate || "2026-12-31";
+  const gst = db.getGstComplianceReport(sDate, eDate);
+  const pos = db.getPosAnalytics(sDate, eDate);
+
+  const invoicedStayIds = new Set(
+    db.getInvoices()
+      .map(i => i.stay_id)
+      .filter((sid): sid is string => Boolean(sid))
+  );
+
+  const normalizeDate = (rawDate: string): string => {
+    if (!rawDate) return "";
+    if (rawDate.includes(".")) {
+      const parts = rawDate.split(".");
+      if (parts.length === 3) {
+        return `${parts[2]}-${parts[1].padStart(2, "0")}-${parts[0].padStart(2, "0")}`;
+      }
+    }
+    return rawDate.includes("T") ? rawDate.split("T")[0] : rawDate.slice(0, 10);
+  };
+
+  const ordersInRange = db.getOrders().filter(o => {
+    const d = o.created_at.split("T")[0];
+    return d >= sDate && d <= eDate && o.status !== "cancelled";
+  });
+
+  const openRoomOrders = ordersInRange.filter(
+    o => o.target_type === "room" && (!o.stay_id || !invoicedStayIds.has(o.stay_id))
+  );
+  const openRoomServiceCount = openRoomOrders.length;
+  const openRoomServicePaise = openRoomOrders.reduce((s, o) => s + Number(o.total_paise || 0), 0);
+
+  const hotelInvoicesGrandTotalPaise = gst.totals.grandTotalPaise || 0;
+  const directPosRevenuePaise = pos.directDineInRevenuePaise || 0;
+  const combinedTotalSalesPaise =
+    hotelInvoicesGrandTotalPaise + directPosRevenuePaise + openRoomServicePaise;
+
+  const dayMap = new Map<
+    string,
+    {
+      date: string;
+      hotelInvoicesCount: number;
+      hotelInvoicesPaise: number;
+      directPosCount: number;
+      directPosPaise: number;
+      openRoomServicePaise: number;
+      totalSalesPaise: number;
+    }
+  >();
+  const ensureDay = (date: string) => {
+    let row = dayMap.get(date);
+    if (!row) {
+      row = {
+        date,
+        hotelInvoicesCount: 0,
+        hotelInvoicesPaise: 0,
+        directPosCount: 0,
+        directPosPaise: 0,
+        openRoomServicePaise: 0,
+        totalSalesPaise: 0
+      };
+      dayMap.set(date, row);
+    }
+    return row;
+  };
+
+  for (const inv of gst.invoices) {
+    const d = normalizeDate(inv.invoiceDate) || sDate;
+    const row = ensureDay(d);
+    row.hotelInvoicesCount += 1;
+    row.hotelInvoicesPaise += inv.totalInvoicePaise || 0;
+    row.totalSalesPaise += inv.totalInvoicePaise || 0;
+  }
+
+  for (const ord of ordersInRange) {
+    const d = ord.created_at.split("T")[0];
+    if (ord.target_type !== "room") {
+      const row = ensureDay(d);
+      row.directPosCount += 1;
+      row.directPosPaise += Number(ord.total_paise || 0);
+      row.totalSalesPaise += Number(ord.total_paise || 0);
+    } else if (!ord.stay_id || !invoicedStayIds.has(ord.stay_id)) {
+      const row = ensureDay(d);
+      row.openRoomServicePaise += Number(ord.total_paise || 0);
+      row.totalSalesPaise += Number(ord.total_paise || 0);
+    }
+  }
+
+  const dailyBreakdown = Array.from(dayMap.values()).sort((a, b) => b.date.localeCompare(a.date));
+
+  return {
+    startDate: sDate,
+    endDate: eDate,
+    hotelInvoices: {
+      count: gst.invoices.length,
+      accommodationTaxablePaise: gst.totals.accommodationTaxablePaise || 0,
+      billedFoodTaxablePaise: gst.totals.foodTaxablePaise || 0,
+      totalGstPaise: gst.totals.totalGstPaise || 0,
+      grandTotalPaise: hotelInvoicesGrandTotalPaise
+    },
+    directPos: {
+      count: pos.directDineInCount || 0,
+      revenuePaise: directPosRevenuePaise
+    },
+    roomService: {
+      totalCount: pos.roomServiceCount || 0,
+      totalRevenuePaise: pos.roomServiceRevenuePaise || 0,
+      openUnbilledCount: openRoomServiceCount,
+      openUnbilledPaise: openRoomServicePaise
+    },
+    combined: {
+      realizedSalesPaise: hotelInvoicesGrandTotalPaise + directPosRevenuePaise,
+      grandTotalSalesPaise: combinedTotalSalesPaise,
+      totalFoodAndBeveragePaise: pos.totalRevenuePaise || 0,
+      totalAccommodationPaise: gst.totals.accommodationTaxablePaise || 0,
+      totalGstCollectedPaise: gst.totals.totalGstPaise || 0
+    },
+    dailyBreakdown
+  };
+}
+
+reportsRouter.get("/total-sales", (req: Request, res: Response) => {
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
+  const report = buildTotalSalesSummary(startDate, endDate);
+  res.json({ success: true, report });
+});
+
+reportsRouter.get("/total-sales/export-csv", (req: Request, res: Response) => {
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
+  const r = buildTotalSalesSummary(startDate, endDate);
+  const headers = [
+    "Date",
+    "Hotel Invoices (#)",
+    "Hotel Invoices Total (INR)",
+    "Direct POS Orders (#)",
+    "Direct POS Sales (INR)",
+    "Open Room Service (INR)",
+    "Total Sales (INR)"
+  ];
+  const rows = r.dailyBreakdown.map(d => [
+    csvCell(d.date),
+    d.hotelInvoicesCount,
+    (d.hotelInvoicesPaise / 100).toFixed(2),
+    d.directPosCount,
+    (d.directPosPaise / 100).toFixed(2),
+    (d.openRoomServicePaise / 100).toFixed(2),
+    (d.totalSalesPaise / 100).toFixed(2)
+  ].join(","));
+  const totalRow = [
+    csvCell("TOTAL"),
+    r.hotelInvoices.count,
+    (r.hotelInvoices.grandTotalPaise / 100).toFixed(2),
+    r.directPos.count,
+    (r.directPos.revenuePaise / 100).toFixed(2),
+    (r.roomService.openUnbilledPaise / 100).toFixed(2),
+    (r.combined.grandTotalSalesPaise / 100).toFixed(2)
+  ].join(",");
+  const csvContent = CSV_BOM + [headers.join(","), ...rows, totalRow].join("\r\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="CoastalView_Total_Sales_${r.startDate}_${r.endDate}.csv"`);
+  res.status(200).send(csvContent);
+});
+
 // 5. Automated Database Backup Endpoints (Owner & Manager Only)
 reportsRouter.post("/backups/create", (req: Request, res: Response) => {
   try {

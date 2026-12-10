@@ -14,6 +14,7 @@ import {
 type ReportTab =
   | "daily"
   | "closing"
+  | "total_sales"
   | "gst"
   | "pos"
   | "hourly"
@@ -24,6 +25,7 @@ type ReportTab =
 const VALID_TABS: ReportTab[] = [
   "daily",
   "closing",
+  "total_sales",
   "gst",
   "pos",
   "hourly",
@@ -35,6 +37,7 @@ const VALID_TABS: ReportTab[] = [
 const TAB_CONFIG: { id: ReportTab; label: string; icon: string }[] = [
   { id: "daily", label: "Daily Flash", icon: "☀️" },
   { id: "closing", label: "Daily Closing", icon: "📑" },
+  { id: "total_sales", label: "Total Sales", icon: "💰" },
   { id: "gst", label: "GST Return (CA Slabs)", icon: "🏛️" },
   { id: "pos", label: "Restaurant & POS", icon: "🍽️" },
   { id: "hourly", label: "Hourly Stays", icon: "⏱️" },
@@ -225,6 +228,7 @@ export const ReportsPage: React.FC = () => {
   const [voidsReport, setVoidsReport] = useState<any | null>(null);
   const [closingReport, setClosingReport] = useState<any | null>(null);
   const [hourlyReport, setHourlyReport] = useState<any>(null);
+  const [totalSalesReport, setTotalSalesReport] = useState<any | null>(null);
 
   // Local search filters
   const [registerSearch, setRegisterSearch] = useState<string>("");
@@ -317,14 +321,23 @@ export const ReportsPage: React.FC = () => {
     if (data) setHourlyReport(data);
   };
 
+  const fetchTotalSalesReport = async () => {
+    const data = await fetchJson(
+      `/api/v1/reports/total-sales?startDate=${startDate}&endDate=${endDate}`,
+      "Total Sales Report"
+    );
+    if (data) setTotalSalesReport(data.report);
+  };
+
   const refreshActiveTab = () => {
     if (activeTab === "daily") fetchFlashReport();
+    else if (activeTab === "closing") fetchDailyClosing();
+    else if (activeTab === "total_sales") fetchTotalSalesReport();
     else if (activeTab === "gst") fetchGstReport();
     else if (activeTab === "pos") fetchPosReport();
     else if (activeTab === "register") fetchGuestRegister();
     else if (activeTab === "outstanding") fetchOutstandingFolios();
     else if (activeTab === "voids") fetchVoidsDiscounts();
-    else if (activeTab === "closing") fetchDailyClosing();
     else if (activeTab === "hourly") fetchHourlyReport();
   };
 
@@ -612,6 +625,205 @@ export const ReportsPage: React.FC = () => {
               </div>
             ) : (
               !loading && <p className="text-xs text-[#6b7468] py-4 text-center">No daily flash data loaded.</p>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* TAB: COMBINED TOTAL SALES */}
+      {activeTab === "total_sales" && (
+        <div className="space-y-4">
+          <Card>
+            <div className="flex justify-between items-center flex-wrap gap-3 mb-4 print:hidden">
+              <DateRangeBar
+                label="Sales Period:"
+                startDate={startDate}
+                endDate={endDate}
+                onStartChange={setStartDate}
+                onEndChange={setEndDate}
+                onRefresh={fetchTotalSalesReport}
+                includeAllTime
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#2fa36b] hover:bg-[#258255] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/total-sales/export-csv?startDate=${startDate}&endDate=${endDate}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  📥 Export Total Sales CSV
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => window.print()}>
+                  🖨️ Print Total Sales
+                </Button>
+              </div>
+            </div>
+
+            {totalSalesReport ? (
+              <div className="space-y-4">
+                {/* Grand Total Hero Banner */}
+                <div className="p-4 rounded-xl border border-[#14307a]/20 bg-gradient-to-r from-[#14307a] to-[#1e40af] text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-blue-200">
+                      Combined Total Sales (Hotel Check-Out Invoices + Direct POS + Open Room Service)
+                    </div>
+                    <div className="text-3xl font-black mt-1">
+                      {formatPaiseToINR(totalSalesReport.combined.grandTotalSalesPaise)}
+                    </div>
+                    <div className="text-xs text-blue-100 mt-1">
+                      Realized (Invoiced + Direct POS):{" "}
+                      <strong>{formatPaiseToINR(totalSalesReport.combined.realizedSalesPaise)}</strong>
+                      {" · "}
+                      Total GST Collected (Invoices):{" "}
+                      <strong>{formatPaiseToINR(totalSalesReport.combined.totalGstCollectedPaise)}</strong>
+                    </div>
+                  </div>
+                  <div className="text-left sm:text-right text-xs text-blue-100 space-y-0.5">
+                    <div>
+                      Invoices: <strong>{totalSalesReport.hotelInvoices.count}</strong>
+                    </div>
+                    <div>
+                      Direct POS Orders: <strong>{totalSalesReport.directPos.count}</strong>
+                    </div>
+                    <div>
+                      Open Room Service: <strong>{totalSalesReport.roomService.openUnbilledCount}</strong>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4 Breakdown Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="bg-blue-50 p-4 rounded-xl border border-blue-200">
+                    <b className="text-xs uppercase text-blue-900 block mb-1">
+                      Hotel Check-Out Invoices ({totalSalesReport.hotelInvoices.count})
+                    </b>
+                    <div className="text-2xl font-black text-[#14307a]">
+                      {formatPaiseToINR(totalSalesReport.hotelInvoices.grandTotalPaise)}
+                    </div>
+                    <div className="text-[11px] text-blue-800 mt-1">
+                      Rooms: {formatPaiseToINR(totalSalesReport.hotelInvoices.accommodationTaxablePaise)} · Billed Food:{" "}
+                      {formatPaiseToINR(totalSalesReport.hotelInvoices.billedFoodTaxablePaise)} · GST:{" "}
+                      {formatPaiseToINR(totalSalesReport.hotelInvoices.totalGstPaise)}
+                    </div>
+                  </div>
+
+                  <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
+                    <b className="text-xs uppercase text-emerald-900 block mb-1">
+                      Direct Dine-In &amp; Takeaway POS ({totalSalesReport.directPos.count})
+                    </b>
+                    <div className="text-2xl font-black text-emerald-800">
+                      {formatPaiseToINR(totalSalesReport.directPos.revenuePaise)}
+                    </div>
+                    <div className="text-[11px] text-emerald-800 mt-1">
+                      Table &amp; takeaway KOT bills (separate from room check-out invoices)
+                    </div>
+                  </div>
+
+                  <div className="bg-amber-50 p-4 rounded-xl border border-amber-200">
+                    <b className="text-xs uppercase text-amber-900 block mb-1">
+                      Open Room Service ({totalSalesReport.roomService.openUnbilledCount})
+                    </b>
+                    <div className="text-2xl font-black text-amber-900">
+                      {formatPaiseToINR(totalSalesReport.roomService.openUnbilledPaise)}
+                    </div>
+                    <div className="text-[11px] text-amber-800 mt-1">
+                      In-room orders not yet checked out (avoids double-counting invoiced room food)
+                    </div>
+                  </div>
+
+                  <div className="bg-purple-50 p-4 rounded-xl border border-purple-200">
+                    <b className="text-xs uppercase text-purple-900 block mb-1">
+                      All F&amp;B Orders Total ({totalSalesReport.directPos.count + totalSalesReport.roomService.totalCount})
+                    </b>
+                    <div className="text-2xl font-black text-purple-900">
+                      {formatPaiseToINR(totalSalesReport.combined.totalFoodAndBeveragePaise)}
+                    </div>
+                    <div className="text-[11px] text-purple-800 mt-1">
+                      Direct POS + all Room Service orders combined
+                    </div>
+                  </div>
+                </div>
+
+                {/* Revenue Share Bars */}
+                <div className="p-4 rounded-xl border border-[#e1d8c6] bg-[#faf8f4] space-y-2.5">
+                  <div className="text-xs font-bold uppercase text-[#14307a]">Revenue Mix</div>
+                  <ShareBar
+                    label={`Hotel Check-Out Invoices (${totalSalesReport.hotelInvoices.count})`}
+                    amountPaise={totalSalesReport.hotelInvoices.grandTotalPaise}
+                    totalPaise={totalSalesReport.combined.grandTotalSalesPaise}
+                    colorClass="bg-[#14307a]"
+                  />
+                  <ShareBar
+                    label={`Direct Dine-In & Takeaway POS (${totalSalesReport.directPos.count})`}
+                    amountPaise={totalSalesReport.directPos.revenuePaise}
+                    totalPaise={totalSalesReport.combined.grandTotalSalesPaise}
+                    colorClass="bg-[#2fa36b]"
+                  />
+                  {totalSalesReport.roomService.openUnbilledPaise > 0 && (
+                    <ShareBar
+                      label={`Open Unbilled Room Service (${totalSalesReport.roomService.openUnbilledCount})`}
+                      amountPaise={totalSalesReport.roomService.openUnbilledPaise}
+                      totalPaise={totalSalesReport.combined.grandTotalSalesPaise}
+                      colorClass="bg-amber-600"
+                    />
+                  )}
+                </div>
+
+                {/* Day-by-Day Combined Sales Table */}
+                <div className="overflow-x-auto rounded-xl border border-[#e1d8c6]">
+                  <b className="text-xs uppercase text-[#14307a] p-3 block bg-[#f3ece0] border-b border-[#e1d8c6]">
+                    📅 Day-by-Day Combined Sales Breakdown
+                  </b>
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-neutral-50 text-neutral-600 border-b border-neutral-200">
+                      <tr>
+                        <th className="p-2.5">Date</th>
+                        <th className="p-2.5 text-center">Invoices</th>
+                        <th className="p-2.5 text-right">Hotel Invoices</th>
+                        <th className="p-2.5 text-center">POS Orders</th>
+                        <th className="p-2.5 text-right">Direct POS Sales</th>
+                        <th className="p-2.5 text-right">Open Room Service</th>
+                        <th className="p-2.5 text-right font-bold text-[#14307a]">Daily Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-200 bg-white">
+                      {totalSalesReport.dailyBreakdown.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-6 text-center text-[#6b7468]">
+                            No sales recorded for {startDate} to {endDate}.
+                          </td>
+                        </tr>
+                      ) : (
+                        totalSalesReport.dailyBreakdown.map((row: any) => (
+                          <tr key={row.date} className="hover:bg-neutral-50">
+                            <td className="p-2.5 font-mono font-semibold text-neutral-800">{row.date}</td>
+                            <td className="p-2.5 text-center">{row.hotelInvoicesCount}</td>
+                            <td className="p-2.5 text-right font-mono">{formatPaiseToINR(row.hotelInvoicesPaise)}</td>
+                            <td className="p-2.5 text-center">{row.directPosCount}</td>
+                            <td className="p-2.5 text-right font-mono text-emerald-800">
+                              {formatPaiseToINR(row.directPosPaise)}
+                            </td>
+                            <td className="p-2.5 text-right font-mono text-amber-800">
+                              {formatPaiseToINR(row.openRoomServicePaise)}
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-black text-[#14307a]">
+                              {formatPaiseToINR(row.totalSalesPaise)}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              !loading && <p className="text-xs text-[#6b7468] py-4 text-center">No sales data loaded.</p>
             )}
           </Card>
         </div>
