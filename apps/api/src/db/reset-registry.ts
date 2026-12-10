@@ -125,6 +125,7 @@ export const RESET_REGISTRY: ResetRegistryEntry[] = [
   // ======================== BILLING, INVOICES & PAYMENTS (CLEAR) ========================
   { jsonKey: "externalPayments", pgTable: "external_payments", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 95, appendOnly: true },
   { jsonKey: "invoices", pgTable: "invoices", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90, appendOnly: true },
+  { jsonKey: "checkoutInvoices", pgTable: null, defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90 },
   { jsonKey: "idempotencyRecords", pgTable: "idempotency_records", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90 },
   { jsonKey: null, pgTable: "invoice_sequences", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90, note: "Reset invoice numbering to 000001" },
 
@@ -137,6 +138,7 @@ export const RESET_REGISTRY: ResetRegistryEntry[] = [
   { jsonKey: "orderDraftKeys", pgTable: "order_draft_keys", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 92 },
   { jsonKey: "tips", pgTable: "tips", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 92 },
   { jsonKey: "waiterCashCollections", pgTable: "waiter_cash_collections", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 92 },
+  { jsonKey: "settlementBills", pgTable: null, defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90 },
   { jsonKey: "tableAssignments", pgTable: "table_assignments", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90 },
   { jsonKey: "tableReservations", pgTable: "table_reservations", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90 },
   { jsonKey: "orders", pgTable: "orders", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 88 },

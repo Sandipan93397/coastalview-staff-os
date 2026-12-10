@@ -1563,6 +1563,7 @@ export class MemoryDbClient {
   public filePath: string | null = null;
   private orderSequence = 0;
   private invoiceSequence = 0;
+  private invoiceSequenceByFy = new Map<string, number>();
   private saveHook: (() => void) | null = null;
 
   public setSaveHook(hook: (() => void) | null) {
@@ -4274,6 +4275,7 @@ export class MemoryDbClient {
     };
     this.orderSequence = 0;
     this.invoiceSequence = 0;
+    this.invoiceSequenceByFy.clear();
     this.save();
   }
 
@@ -4310,8 +4312,10 @@ export class MemoryDbClient {
         maxSeq = inv.sequence_number;
       }
     }
-    const nextSeq = Math.max(maxSeq, this.invoiceSequence) + 1;
+    const prevInFy = this.invoiceSequenceByFy.get(financialYear) || 0;
+    const nextSeq = Math.max(maxSeq, prevInFy) + 1;
     this.invoiceSequence = nextSeq;
+    this.invoiceSequenceByFy.set(financialYear, nextSeq);
     const formattedSeq = String(nextSeq).padStart(6, "0");
     const invoiceNumber = `CV/${financialYear}/${formattedSeq}`;
     return { invoiceNumber, sequenceNumber: nextSeq };
