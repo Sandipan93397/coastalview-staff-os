@@ -664,6 +664,13 @@ ordersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager", 
     return res.status(404).json({ error: "Order not found." });
   }
   if (status === "cancelled") {
+    const cancelledOrd = db.findOrderById(orderId);
+    if (cancelledOrd?.table_number) {
+      const tbl = db.getRestaurantTables().find(t => t.table_number === cancelledOrd.table_number);
+      if (tbl && tbl.current_order_id === orderId) {
+        db.updateTableStatus(cancelledOrd.table_number, "free", null);
+      }
+    }
     syncOrderLifecycleWithKitchenAndAlarms(
       orderId,
       "cancelled",

@@ -1236,6 +1236,17 @@ export interface PosAnalyticsDTO {
   directDineInRevenuePaise: number;
   openTableOrdersCount?: number;
   openTableOrdersPaise?: number;
+  openTableOrders?: Array<{
+    id: string;
+    orderNumber: string;
+    targetType: string;
+    tableNumber?: string | null;
+    status: string;
+    paymentStatus: string;
+    totalPaise: number;
+    createdAt: string;
+    itemsSummary: string;
+  }>;
   billedInvoiceFoodTaxablePaise?: number;
   billedInvoiceFoodGstPaise?: number;
   billedInvoiceFoodGrossPaise?: number;

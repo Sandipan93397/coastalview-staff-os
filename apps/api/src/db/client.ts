@@ -5714,6 +5714,17 @@ export class MemoryDbClient {
     let directDineInRevenuePaise = 0;
     let openTableOrdersCount = 0;
     let openTableOrdersPaise = 0;
+    const openTableOrders: Array<{
+      id: string;
+      orderNumber: string;
+      targetType: string;
+      tableNumber?: string | null;
+      status: string;
+      paymentStatus: string;
+      totalPaise: number;
+      createdAt: string;
+      itemsSummary: string;
+    }> = [];
     let realizedOrdersCount = 0;
     let posOrdersTaxablePaise = 0;
     let posOrdersGstPaise = 0;
@@ -5739,6 +5750,18 @@ export class MemoryDbClient {
       } else {
         openTableOrdersCount++;
         openTableOrdersPaise += Number(ord.total_paise || 0);
+        const ordItems = this.getOrderItems(ord.id).filter(it => !it.is_cancelled);
+        openTableOrders.push({
+          id: ord.id,
+          orderNumber: ord.order_number,
+          targetType: ord.target_type,
+          tableNumber: ord.table_number || null,
+          status: ord.status,
+          paymentStatus: ord.payment_status,
+          totalPaise: Number(ord.total_paise || 0),
+          createdAt: ord.created_at,
+          itemsSummary: ordItems.map(it => `${it.quantity}x ${it.item_name}`).join(", ") || "No items"
+        });
         continue;
       }
 
@@ -5808,6 +5831,9 @@ export class MemoryDbClient {
       directDineInRevenuePaise,
       openTableOrdersCount,
       openTableOrdersPaise,
+      openTableOrders: openTableOrders.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      ),
       billedInvoiceFoodTaxablePaise,
       billedInvoiceFoodGstPaise,
       billedInvoiceFoodGrossPaise,

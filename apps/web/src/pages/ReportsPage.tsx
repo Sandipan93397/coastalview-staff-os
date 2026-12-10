@@ -1122,6 +1122,113 @@ export const ReportsPage: React.FC = () => {
                   />
                 </div>
 
+                {(posReport.openTableOrders?.length ?? 0) > 0 && (
+                  <div className="overflow-x-auto rounded-xl border border-amber-300 bg-amber-50/40">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-100/80 px-3 py-2 border-b border-amber-200">
+                      <div>
+                        <b className="text-xs uppercase text-amber-900">
+                          ⏳ Open / Unsettled Direct Orders ({posReport.openTableOrdersCount}) — Total: {formatPaiseToINR(posReport.openTableOrdersPaise || 0)}
+                        </b>
+                        <p className="text-[11px] text-amber-800">
+                          These orders are not settled yet, so they are excluded from Direct Dine-In Sales &amp; Settlement Bills History until settled.
+                        </p>
+                      </div>
+                    </div>
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-amber-50 text-amber-900 border-b border-amber-200">
+                        <tr>
+                          <th className="p-2.5">Order / KOT #</th>
+                          <th className="p-2.5">Table / Channel</th>
+                          <th className="p-2.5">Date &amp; Time</th>
+                          <th className="p-2.5">Items</th>
+                          <th className="p-2.5">Status</th>
+                          <th className="p-2.5 text-right">Amount</th>
+                          <th className="p-2.5 text-center print:hidden">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-amber-200/70 bg-white">
+                        {posReport.openTableOrders!.map((ord) => (
+                          <tr key={ord.id} className="hover:bg-amber-50/40">
+                            <td className="p-2.5 font-mono font-bold text-[#14307a]">{ord.orderNumber}</td>
+                            <td className="p-2.5 font-semibold">
+                              {ord.tableNumber ? `Table ${ord.tableNumber}` : ord.targetType}
+                            </td>
+                            <td className="p-2.5 text-neutral-600 whitespace-nowrap">
+                              {new Date(ord.createdAt).toLocaleString("en-IN", {
+                                timeZone: "Asia/Kolkata",
+                                day: "2-digit",
+                                month: "short",
+                                hour: "2-digit",
+                                minute: "2-digit"
+                              })}
+                            </td>
+                            <td className="p-2.5 text-neutral-700 max-w-xs truncate" title={ord.itemsSummary}>
+                              {ord.itemsSummary}
+                            </td>
+                            <td className="p-2.5">
+                              <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                                {ord.status} · {ord.paymentStatus}
+                              </span>
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-bold text-amber-900">
+                              {formatPaiseToINR(ord.totalPaise)}
+                            </td>
+                            <td className="p-2.5 text-center whitespace-nowrap print:hidden">
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!window.confirm(`Settle ${ord.orderNumber} (${formatPaiseToINR(ord.totalPaise)}) as Cash?`)) return;
+                                    const res = await fetch(`/api/v1/orders/${ord.id}/settle`, {
+                                      method: "POST",
+                                      headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ paymentMode: "cash" })
+                                    });
+                                    if (res.ok) fetchPosReport();
+                                  }}
+                                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Settle Cash
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!window.confirm(`Settle ${ord.orderNumber} (${formatPaiseToINR(ord.totalPaise)}) as UPI?`)) return;
+                                    const res = await fetch(`/api/v1/orders/${ord.id}/settle`, {
+                                      method: "POST",
+                                      headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ paymentMode: "upi" })
+                                    });
+                                    if (res.ok) fetchPosReport();
+                                  }}
+                                  className="px-2 py-1 rounded bg-[#14307a] hover:bg-[#0f245c] text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Settle UPI
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!window.confirm(`Cancel open order ${ord.orderNumber} (${formatPaiseToINR(ord.totalPaise)})?`)) return;
+                                    const res = await fetch(`/api/v1/orders/${ord.id}/status`, {
+                                      method: "PATCH",
+                                      headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ status: "cancelled" })
+                                    });
+                                    if (res.ok) fetchPosReport();
+                                  }}
+                                  className="px-2 py-1 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 text-[10px] font-bold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
                 <div className="overflow-x-auto rounded-xl border border-[#e1d8c6] mt-4">
                   <b className="text-xs uppercase text-[#14307a] p-3 block bg-[#f3ece0] border-b border-[#e1d8c6]">
                     🍳 Top Selling Menu Items &amp; Dishes
