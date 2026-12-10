@@ -4,10 +4,12 @@ import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { StatTile } from "../components/ui/Tiles";
 import { TaxTreatmentReportPanel } from "../components/reports/TaxTreatmentReportPanel";
+import { InvoicePreviewModal } from "../components/ui/InvoicePreviewModal";
 import {
   DailyFlashReportDTO,
   GstComplianceReportDTO,
   PosAnalyticsDTO,
+  InvoiceDTO,
   formatPaiseToINR
 } from "@coastal-view/shared";
 
@@ -15,6 +17,7 @@ type ReportTab =
   | "daily"
   | "closing"
   | "total_sales"
+  | "checkout_invoices"
   | "gst"
   | "pos"
   | "hourly"
@@ -26,6 +29,7 @@ const VALID_TABS: ReportTab[] = [
   "daily",
   "closing",
   "total_sales",
+  "checkout_invoices",
   "gst",
   "pos",
   "hourly",
@@ -38,6 +42,7 @@ const TAB_CONFIG: { id: ReportTab; label: string; icon: string }[] = [
   { id: "daily", label: "Daily Flash", icon: "☀️" },
   { id: "closing", label: "Daily Closing", icon: "📑" },
   { id: "total_sales", label: "Total Sales", icon: "💰" },
+  { id: "checkout_invoices", label: "Checkout Invoices", icon: "🧾" },
   { id: "gst", label: "GST Return (CA Slabs)", icon: "🏛️" },
   { id: "pos", label: "Restaurant & POS", icon: "🍽️" },
   { id: "hourly", label: "Hourly Stays", icon: "⏱️" },
@@ -229,11 +234,15 @@ export const ReportsPage: React.FC = () => {
   const [closingReport, setClosingReport] = useState<any | null>(null);
   const [hourlyReport, setHourlyReport] = useState<any>(null);
   const [totalSalesReport, setTotalSalesReport] = useState<any | null>(null);
+  const [checkoutInvoicesReport, setCheckoutInvoicesReport] = useState<any | null>(null);
+  const [previewInvoice, setPreviewInvoice] = useState<InvoiceDTO | null>(null);
+  const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
 
   // Local search filters
   const [registerSearch, setRegisterSearch] = useState<string>("");
   const [gstSearch, setGstSearch] = useState<string>("");
   const [outstandingSearch, setOutstandingSearch] = useState<string>("");
+  const [checkoutInvoiceSearch, setCheckoutInvoiceSearch] = useState<string>("");
 
   const [selectedVaultModal, setSelectedVaultModal] = useState<{
     guestName: string;
@@ -329,10 +338,36 @@ export const ReportsPage: React.FC = () => {
     if (data) setTotalSalesReport(data.report);
   };
 
+  const fetchCheckoutInvoices = async () => {
+    const data = await fetchJson(
+      `/api/v1/reports/checkout-invoices?startDate=${startDate}&endDate=${endDate}`,
+      "Checkout Invoices"
+    );
+    if (data) setCheckoutInvoicesReport(data.report);
+  };
+
+  const openCheckoutInvoicePreview = async (invoiceId: string) => {
+    setLoadingPreviewId(invoiceId);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`/api/v1/checkout/invoice/${encodeURIComponent(invoiceId)}`);
+      const data = await res.json();
+      if (!res.ok || !data.invoice) {
+        throw new Error(data.error || "Failed to load checkout invoice details");
+      }
+      setPreviewInvoice(data.invoice);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to load invoice preview");
+    } finally {
+      setLoadingPreviewId(null);
+    }
+  };
+
   const refreshActiveTab = () => {
     if (activeTab === "daily") fetchFlashReport();
     else if (activeTab === "closing") fetchDailyClosing();
     else if (activeTab === "total_sales") fetchTotalSalesReport();
+    else if (activeTab === "checkout_invoices") fetchCheckoutInvoices();
     else if (activeTab === "gst") fetchGstReport();
     else if (activeTab === "pos") fetchPosReport();
     else if (activeTab === "register") fetchGuestRegister();
@@ -344,6 +379,26 @@ export const ReportsPage: React.FC = () => {
   useEffect(() => {
     refreshActiveTab();
   }, [activeTab, flashDate, startDate, endDate, registerSearch]);
+
+  const filteredCheckoutInvoices = useMemo(() => {
+    if (!checkoutInvoicesReport?.invoices) return [];
+    const q = checkoutInvoiceSearch.trim().toLowerCase();
+    if (!q) return checkoutInvoicesReport.invoices;
+    return checkoutInvoicesReport.invoices.filter((inv: any) =>
+      [
+        inv.invoiceNumber,
+        inv.guestName,
+        inv.customerMobile,
+        inv.customerGstin || "",
+        inv.roomNumber || "",
+        inv.totalRooms || "",
+        inv.paymentMode || ""
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [checkoutInvoicesReport, checkoutInvoiceSearch]);
 
   const filteredGstInvoices = useMemo(() => {
     if (!gstReport?.invoices) return [];
@@ -1894,46 +1949,244 @@ export const ReportsPage: React.FC = () => {
                     </table>
                   </div>
 
-                  <div className="overflow-x-auto rounded-xl border border-[#e1d8c6]">
-                    <div className="bg-[#14307a] text-white px-3 py-2 text-xs font-bold">Breakdown by Room</div>
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead className="bg-neutral-50 text-neutral-600 border-b border-neutral-200">
-                        <tr>
-                          <th className="p-2">Room</th>
-                          <th className="p-2 text-center">Stays</th>
-                          <th className="p-2 text-center">Hours</th>
-                          <th className="p-2 text-right">Revenue</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-neutral-200 bg-white">
-                        {(hourlyReport.byRoom || []).map((r: any) => (
-                          <tr key={r.roomNumber}>
-                            <td className="p-2 font-bold text-[#14307a]">Room {r.roomNumber}</td>
-                            <td className="p-2 text-center font-bold">{r.stays}</td>
-                            <td className="p-2 text-center">{r.hoursSold}h</td>
-                            <td className="p-2 text-right font-mono font-bold text-[#14307a]">
-                              {formatPaiseToINR(r.revenuePaise)}
-                            </td>
-                          </tr>
-                        ))}
-                        {(!hourlyReport.byRoom || hourlyReport.byRoom.length === 0) && (
+                    <div className="overflow-x-auto rounded-xl border border-[#e1d8c6]">
+                      <div className="bg-[#14307a] text-white px-3 py-2 text-xs font-bold">Breakdown by Room</div>
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-neutral-50 text-neutral-600 border-b border-neutral-200">
                           <tr>
-                            <td colSpan={4} className="p-4 text-center text-[#6b7468]">
-                              No room breakdown in selected range.
-                            </td>
+                            <th className="p-2">Room</th>
+                            <th className="p-2 text-center">Stays</th>
+                            <th className="p-2 text-center">Hours</th>
+                            <th className="p-2 text-right">Revenue</th>
                           </tr>
-                        )}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-200 bg-white">
+                          {(hourlyReport.byRoom || []).map((r: any) => (
+                            <tr key={r.roomNumber}>
+                              <td className="p-2 font-bold text-[#14307a]">Room {r.roomNumber}</td>
+                              <td className="p-2 text-center font-bold">{r.stays}</td>
+                              <td className="p-2 text-center">{r.hoursSold}h</td>
+                              <td className="p-2 text-right font-mono font-bold text-[#14307a]">
+                                {formatPaiseToINR(r.revenuePaise)}
+                              </td>
+                            </tr>
+                          ))}
+                          {(!hourlyReport.byRoom || hourlyReport.byRoom.length === 0) && (
+                            <tr>
+                              <td colSpan={4} className="p-4 text-center text-[#6b7468]">
+                                No room breakdown in selected range.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
+                </div>
+              ) : (
+                <p className="text-xs text-[#6b7468]">Loading hourly stay report...</p>
+              )}
+            </Card>
+          </div>
+        )}
+
+      {/* TAB 9: CHECKOUT INVOICES ARCHIVE */}
+      {activeTab === "checkout_invoices" && (
+        <div className="space-y-4">
+          <Card>
+            <div className="flex justify-between items-center flex-wrap gap-3 mb-4 print:hidden">
+              <div>
+                <h2 className="text-base font-bold text-[#14307a]">🧾 Guest Checkout Invoices</h2>
+                <p className="text-xs text-[#6b7468]">
+                  Automatically saved GST &amp; stay invoices whenever a guest or group checks out.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#2fa36b] hover:bg-[#258255] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/checkout-invoices/export-csv?startDate=${startDate}&endDate=${endDate}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  📥 Export Invoices CSV
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => window.print()}>
+                  🖨️ Print List
+                </Button>
+              </div>
+            </div>
+
+            <div className="mb-4 print:hidden">
+              <DateRangeBar
+                startDate={startDate}
+                endDate={endDate}
+                onStartChange={setStartDate}
+                onEndChange={setEndDate}
+                onRefresh={fetchCheckoutInvoices}
+                includeAllTime
+              />
+            </div>
+
+            {checkoutInvoicesReport ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <StatTile
+                    label="Saved Checkout Invoices"
+                    value={checkoutInvoicesReport.totalCount}
+                    subtext="Auto-saved on guest check-out"
+                  />
+                  <StatTile
+                    label="Total Billed & Settled"
+                    value={formatPaiseToINR(checkoutInvoicesReport.totalAmountPaise)}
+                    highlight
+                  />
+                  <StatTile
+                    label="Total GST Collected"
+                    value={formatPaiseToINR(checkoutInvoicesReport.totalTaxPaise)}
+                    subtext="CGST + SGST"
+                  />
+                  <StatTile
+                    label="UPI / Card / Cash"
+                    value={`${formatPaiseToINR(checkoutInvoicesReport.upiPaise + checkoutInvoicesReport.cardPaise)}`}
+                    subtext={`Cash: ${formatPaiseToINR(checkoutInvoicesReport.cashPaise)}${checkoutInvoicesReport.creditPaise > 0 ? ` · Credit: ${formatPaiseToINR(checkoutInvoicesReport.creditPaise)}` : ""}`}
+                  />
+                </div>
+
+                {/* Search bar */}
+                <div className="flex items-center justify-between flex-wrap gap-2 print:hidden">
+                  <input
+                    type="text"
+                    placeholder="Filter by invoice #, guest name, mobile, GSTIN, or room..."
+                    value={checkoutInvoiceSearch}
+                    onChange={(e) => setCheckoutInvoiceSearch(e.target.value)}
+                    className="w-full max-w-md bg-[#f3ece0]/60 border border-[#e1d8c6] rounded-lg px-3 py-1.5 text-xs focus:outline-hidden focus:bg-white"
+                  />
+                  <span className="text-[11px] text-[#6b7468]">
+                    Showing <b>{filteredCheckoutInvoices.length}</b> of {checkoutInvoicesReport.invoices.length} saved invoices
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto rounded-xl border border-[#e1d8c6]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#14307a] text-white">
+                      <tr>
+                        <th className="p-2.5">Invoice #</th>
+                        <th className="p-2.5">Checkout Date</th>
+                        <th className="p-2.5">Guest / Company</th>
+                        <th className="p-2.5">Room / Stay</th>
+                        <th className="p-2.5">Check-In → Out</th>
+                        <th className="p-2.5 text-right">Subtotal</th>
+                        <th className="p-2.5 text-right">GST</th>
+                        <th className="p-2.5 text-right">Total Receipt</th>
+                        <th className="p-2.5 text-center">Payment</th>
+                        <th className="p-2.5 text-center print:hidden">Invoice</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-200 bg-white">
+                      {filteredCheckoutInvoices.map((inv: any) => (
+                        <tr key={inv.id} className="hover:bg-amber-50/40">
+                          <td className="p-2.5 font-mono font-bold text-[#14307a]">
+                            <div>{inv.invoiceNumber}</div>
+                            <div className="text-[10px] font-sans font-semibold uppercase text-[#6b7468]">
+                              {inv.checkoutType === "group" ? "Group Checkout" : inv.stayType === "hourly" ? "Hourly Stay" : "Room Checkout"}
+                            </div>
+                          </td>
+                          <td className="p-2.5 text-neutral-700 whitespace-nowrap">
+                            <div>{inv.invoiceDate}</div>
+                            {inv.settledByName && (
+                              <div className="text-[10px] text-[#6b7468]">By: {inv.settledByName}</div>
+                            )}
+                          </td>
+                          <td className="p-2.5">
+                            <div className="font-semibold text-neutral-900">{inv.guestName}</div>
+                            {inv.customerMobile && (
+                              <div className="text-[10px] text-[#6b7468]">{inv.customerMobile}</div>
+                            )}
+                            {inv.customerGstin && (
+                              <div className="text-[10px] font-mono text-blue-700">GSTIN: {inv.customerGstin}</div>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-neutral-700">
+                            <div className="font-bold text-[#14307a]">
+                              {inv.roomNumber ? `Room ${inv.roomNumber}` : inv.totalRooms}
+                            </div>
+                            <div className="text-[10px] text-[#6b7468]">{inv.totalRooms}</div>
+                          </td>
+                          <td className="p-2.5 text-[11px] text-neutral-600 whitespace-nowrap">
+                            <div>{inv.checkInDate} → {inv.checkOutDate}</div>
+                            <div className="text-[10px] text-[#6b7468]">
+                              {inv.nights > 0 ? `${inv.nights} Night(s)` : "Day-Use"}
+                            </div>
+                          </td>
+                          <td className="p-2.5 text-right font-mono">{formatPaiseToINR(inv.subtotalPaise)}</td>
+                          <td className="p-2.5 text-right font-mono text-neutral-600">{formatPaiseToINR(inv.totalTaxPaise)}</td>
+                          <td className="p-2.5 text-right font-mono font-bold text-[#14307a]">
+                            {formatPaiseToINR(inv.totalReceiptPaise)}
+                            {inv.advancePaise > 0 && (
+                              <div className="text-[10px] font-normal text-emerald-700">
+                                Adv: -{formatPaiseToINR(inv.advancePaise)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            <span className={`text-[10px] uppercase px-1.5 py-0.5 rounded font-bold ${
+                              inv.paymentStatus === "UNPAID"
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-emerald-100 text-emerald-800"
+                            }`}>
+                              {inv.paymentMode}
+                            </span>
+                          </td>
+                          <td className="p-2.5 text-center whitespace-nowrap print:hidden">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={loadingPreviewId === inv.invoiceId}
+                                onClick={() => openCheckoutInvoicePreview(inv.invoiceId)}
+                                className="px-2 py-1 rounded bg-[#14307a] hover:bg-[#0f245c] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                {loadingPreviewId === inv.invoiceId ? "Opening..." : "View / Print"}
+                              </button>
+                              <a
+                                href={`/api/v1/printing/pdf/${encodeURIComponent(inv.invoiceId)}?format=a4`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-2 py-1 rounded bg-[#f3ece0] hover:bg-[#e7decb] text-[#14307a] text-[11px] font-semibold"
+                              >
+                                PDF
+                              </a>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {filteredCheckoutInvoices.length === 0 && (
+                        <tr>
+                          <td colSpan={10} className="p-6 text-center text-neutral-500">
+                            No checkout invoices saved in this period. Invoices appear here automatically whenever a guest checks out.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             ) : (
-              <p className="text-xs text-[#6b7468]">Loading hourly stay report...</p>
+              <p className="text-xs text-[#6b7468]">Loading checkout invoices...</p>
             )}
           </Card>
         </div>
       )}
+
+      <InvoicePreviewModal
+        isOpen={Boolean(previewInvoice)}
+        onClose={() => setPreviewInvoice(null)}
+        invoice={previewInvoice}
+      />
     </div>
   );
 };

@@ -151,6 +151,71 @@ export interface InvoiceRecord {
   updated_at: string;
 }
 
+export interface SettlementBillRecord {
+  id: string;
+  bill_number: string;
+  order_id: string;
+  order_number: string;
+  kot_numbers: string[];
+  target_type: "table" | "room" | "takeaway" | string;
+  table_number?: string | null;
+  room_number?: string | null;
+  guest_name?: string | null;
+  items: Array<{
+    itemName: string;
+    quantity: number;
+    unitPricePaise: number;
+    totalPaise: number;
+    taxPercent?: number;
+  }>;
+  subtotal_paise: number;
+  tax_paise: number;
+  cgst_paise: number;
+  sgst_paise: number;
+  discount_paise: number;
+  discount_reason?: string | null;
+  total_paise: number;
+  payment_mode: string;
+  payment_status: string;
+  split_payment?: { cashPaise: number; upiPaise: number } | null;
+  settled_by?: string | null;
+  settled_by_name?: string | null;
+  settled_at: string;
+  created_at: string;
+}
+
+export interface CheckoutInvoiceRecord {
+  id: string;
+  invoice_id: string;
+  invoice_number: string;
+  invoice_date: string;
+  iso_date: string;
+  stay_id?: string | null;
+  group_booking_id?: string | null;
+  checkout_type: "individual" | "group" | string;
+  stay_type: string;
+  room_number: string;
+  total_rooms: string;
+  guest_name: string;
+  customer_mobile: string;
+  customer_gstin?: string | null;
+  check_in_date: string;
+  check_out_date: string;
+  nights: number;
+  subtotal_paise: number;
+  cgst_paise: number;
+  sgst_paise: number;
+  igst_paise: number;
+  total_tax_paise: number;
+  advance_paise: number;
+  total_receipt_paise: number;
+  payment_mode: string;
+  payment_status: string;
+  settled_by?: string | null;
+  settled_by_name?: string | null;
+  created_at: string;
+}
+
 export interface RoleRecord {
   [key: string]: any;
   id: string;
@@ -1271,6 +1336,8 @@ export interface DatabaseState {
   inventorySettings?: InventorySettingsRecord;
   stayExtensions?: any[];
   scheduledRoomMoves?: any[];
+  settlementBills?: SettlementBillRecord[];
+  checkoutInvoices?: CheckoutInvoiceRecord[];
 }
 
 export interface ExpenseCategoryRecord {
@@ -1488,7 +1555,9 @@ export class MemoryDbClient {
     inventoryAlerts: [],
     ingredientPriceHistory: [],
     stayExtensions: [],
-    scheduledRoomMoves: []
+    scheduledRoomMoves: [],
+    settlementBills: [],
+    checkoutInvoices: []
   };
 
   public filePath: string | null = null;
@@ -4199,7 +4268,9 @@ export class MemoryDbClient {
       orderDraftKeys: [],
       waiterCashCollections: [],
       lostAndFoundItems: [],
-      linenRequests: []
+      linenRequests: [],
+      settlementBills: [],
+      checkoutInvoices: []
     };
     this.orderSequence = 0;
     this.invoiceSequence = 0;
@@ -4640,6 +4711,8 @@ export class MemoryDbClient {
       sequence_number: sequenceNumber,
       stay_id: stay.id,
       group_booking_id: ((stay as any).group_booking_id ?? null),
+      room_number: stay.room_number,
+      checkout_type: groupBooking ? "group" : "individual",
       customer_name: customerName,
       customer_mobile: customerMobile,
       customer_gstin: customerGstin || null,
@@ -4665,11 +4738,23 @@ export class MemoryDbClient {
       total_in_words: totalInWords,
       payment_mode: payload.paymentMode,
       payment_reference: payload.paymentReference || null,
+      payment_status: "PAID",
+      hotel_name: hotelName,
+      hotel_address: hotelAddress,
+      hotel_phones: hotelPhones,
+      hotel_email: hotelEmail,
+      hotel_gstin: hotelGstin,
+      checkout_time: checkoutTime,
       settled_by: staffUserId,
       created_at: today.toISOString()
     };
 
     this.data.invoices.push(invoiceRecord);
+    this.recordCheckoutInvoice(invoiceRecord, {
+      roomNumber: stay.room_number,
+      checkoutType: groupBooking ? "group" : "individual",
+      settledBy: staffUserId
+    });
 
     // Update Stay status to checked_out
     stay.status = "checked_out";
@@ -5114,6 +5199,7 @@ export class MemoryDbClient {
       noOfPax: inv.no_of_pax,
       totalRooms: inv.total_rooms,
       gstin: inv.customer_gstin || getVal("gstin", "19BDJPD6308M1Z9"),
+      customerGstin: inv.customer_gstin || undefined,
       checkInDate: inv.check_in_date,
       checkOutDate: inv.check_out_date,
       nights: Number(inv.nights || 0),
@@ -5125,6 +5211,7 @@ export class MemoryDbClient {
       advancePaise: Number((inv as any).advance_paise ?? 0),
       guestChargesPaise: Number((inv as any).guest_charges_paise ?? 0),
       cancellationChargesPaise: Number((inv as any).cancellation_charges_paise ?? 0),
+      roundOffPaise: Number((inv as any).round_off_paise ?? 0),
       totalReceiptPaise: Number((inv as any).total_receipt_paise ?? inv.total_paise ?? 0),
       totalInWords: ((inv as any).total_in_words ?? (inv as any).amount_in_words),
       paymentMode: inv.payment_mode || "Cash",
@@ -8685,6 +8772,412 @@ export class MemoryDbClient {
         }))
       };
     });
+  }
+
+  private normalizeAnyDateToIso(rawDate?: string | null): string {
+    const raw = String(rawDate || "").trim();
+    if (!raw) return "";
+    if (/^\d{2}\.\d{2}\.\d{4}$/.test(raw)) {
+      const [dd, mm, yyyy] = raw.split(".");
+      return `${yyyy}-${mm}-${dd}`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+      return raw.slice(0, 10);
+    }
+    const parsed = new Date(raw);
+    if (!isNaN(parsed.getTime())) {
+      return formatIstDateIso(parsed.getTime());
+    }
+    return "";
+  }
+
+  recordSettlementBill(
+    order: OrderRecord,
+    opts?: {
+      settledBy?: string | null;
+      settledByName?: string | null;
+      paymentMode?: string;
+      paymentStatus?: string;
+      discountPaise?: number;
+      discountReason?: string | null;
+      splitPayment?: { cashPaise: number; upiPaise: number } | null;
+      settledAt?: string;
+    }
+  ): SettlementBillRecord {
+    if (!this.data.settlementBills) this.data.settlementBills = [];
+    const settledAt = opts?.settledAt || order.updated_at || new Date().toISOString();
+    const settledBy = opts?.settledBy ?? (order as any).settled_by ?? order.placed_by ?? null;
+    const actor = settledBy ? this.findUserById(settledBy) : undefined;
+    const settledByName = opts?.settledByName ?? actor?.full_name ?? order.placed_by_name ?? null;
+
+    const orderItems = this.getOrderItems(order.id).filter(oi => !oi.is_cancelled);
+    const kots = (this.data.kots || []).filter((k: any) => k.order_id === order.id);
+    const kotNumbers = Array.from(new Set(kots.map((k: any) => k.kot_number).filter(Boolean))) as string[];
+
+    const subtotalPaise =
+      order.subtotal_paise !== undefined
+        ? Number(order.subtotal_paise)
+        : orderItems.reduce((sum, oi) => sum + Number(oi.total_paise || 0), 0);
+    const taxPaise = Number(order.tax_paise ?? 0);
+    const cgstPaise = Math.floor(taxPaise / 2);
+    const sgstPaise = taxPaise - cgstPaise;
+    const discountPaise = Number(opts?.discountPaise ?? (order as any).discount_paise ?? 0);
+    const discountReason = opts?.discountReason ?? (order as any).discount_reason ?? null;
+    const paymentMode = String(opts?.paymentMode || order.payment_mode || (order.payment_status === "paid_upi" ? "upi" : "cash"));
+    const paymentStatus = String(opts?.paymentStatus || order.payment_status || "paid");
+    const splitPayment = opts?.splitPayment ?? (order as any).split_payment ?? null;
+    const totalPaise = Number(order.total_paise ?? Math.max(0, subtotalPaise + taxPaise - discountPaise));
+
+    const itemsSnapshot = orderItems.map(oi => ({
+      itemName: oi.item_name,
+      quantity: oi.quantity,
+      unitPricePaise: oi.unit_price_paise,
+      totalPaise: oi.total_paise,
+      taxPercent: oi.tax_percent ?? 5
+    }));
+
+    const existing = this.data.settlementBills.find(b => b.order_id === order.id);
+    if (existing) {
+      existing.kot_numbers = kotNumbers.length > 0 ? kotNumbers : existing.kot_numbers;
+      existing.table_number = order.table_number || existing.table_number || null;
+      existing.room_number = order.room_number || existing.room_number || null;
+      existing.guest_name = order.guest_name || existing.guest_name || null;
+      existing.items = itemsSnapshot;
+      existing.subtotal_paise = subtotalPaise;
+      existing.tax_paise = taxPaise;
+      existing.cgst_paise = cgstPaise;
+      existing.sgst_paise = sgstPaise;
+      existing.discount_paise = discountPaise;
+      existing.discount_reason = discountReason;
+      existing.total_paise = totalPaise;
+      existing.payment_mode = paymentMode;
+      existing.payment_status = paymentStatus;
+      existing.split_payment = splitPayment;
+      existing.settled_by = settledBy;
+      existing.settled_by_name = settledByName;
+      existing.settled_at = settledAt;
+      return existing;
+    }
+
+    const compactDate = formatIstDateCompact(settledAt);
+    const sameDayCount = this.data.settlementBills.filter(
+      b => formatIstDateCompact(b.settled_at) === compactDate
+    ).length;
+    const billNumber = `BILL-${compactDate}-${String(sameDayCount + 1).padStart(3, "0")}`;
+
+    const record: SettlementBillRecord = {
+      id: "sb_" + crypto.randomUUID(),
+      bill_number: billNumber,
+      order_id: order.id,
+      order_number: order.order_number,
+      kot_numbers: kotNumbers,
+      target_type: order.target_type,
+      table_number: order.table_number || null,
+      room_number: order.room_number || null,
+      guest_name: order.guest_name || null,
+      items: itemsSnapshot,
+      subtotal_paise: subtotalPaise,
+      tax_paise: taxPaise,
+      cgst_paise: cgstPaise,
+      sgst_paise: sgstPaise,
+      discount_paise: discountPaise,
+      discount_reason: discountReason,
+      total_paise: totalPaise,
+      payment_mode: paymentMode,
+      payment_status: paymentStatus,
+      split_payment: splitPayment,
+      settled_by: settledBy,
+      settled_by_name: settledByName,
+      settled_at: settledAt,
+      created_at: order.created_at || settledAt
+    };
+
+    this.data.settlementBills.push(record);
+    return record;
+  }
+
+  getSettlementBills(opts?: { limit?: number; date?: string; search?: string }) {
+    if (!this.data.settlementBills) this.data.settlementBills = [];
+
+    // Backfill any previously settled or direct-paid non-room orders that do not yet have a settlement bill
+    const existingOrderIds = new Set(this.data.settlementBills.map(b => b.order_id));
+    let backfilled = false;
+    for (const ord of this.data.orders || []) {
+      if (existingOrderIds.has(ord.id) || ord.status === "cancelled" || ord.status === "rejected") continue;
+      const pStatus = String(ord.payment_status || "").toLowerCase();
+      const isDirectPaid = ord.target_type !== "room" && pStatus.startsWith("paid");
+      if (ord.status === "settled" || isDirectPaid) {
+        this.recordSettlementBill(ord);
+        existingOrderIds.add(ord.id);
+        backfilled = true;
+      }
+    }
+    if (backfilled) {
+      this.save();
+    }
+
+    const dateFilter = (opts?.date || "").trim();
+    const search = (opts?.search || "").trim().toLowerCase();
+    const limit = opts?.limit ?? 100;
+
+    let list = [...this.data.settlementBills].sort(
+      (a, b) => new Date(b.settled_at).getTime() - new Date(a.settled_at).getTime()
+    );
+
+    if (dateFilter) {
+      list = list.filter(b => this.normalizeAnyDateToIso(b.settled_at) === dateFilter);
+    }
+
+    if (search) {
+      list = list.filter(b => {
+        const hay = [
+          b.bill_number,
+          b.order_number,
+          b.table_number ? `table ${b.table_number}` : "",
+          b.room_number ? `room ${b.room_number}` : "",
+          b.guest_name || "",
+          b.payment_mode,
+          b.settled_by_name || "",
+          ...(b.kot_numbers || []),
+          ...(b.items || []).map(i => i.itemName)
+        ]
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(search);
+      });
+    }
+
+    return list.slice(0, limit).map(b => ({
+      id: b.id,
+      billNumber: b.bill_number,
+      orderId: b.order_id,
+      orderNumber: b.order_number,
+      kotNumbers: b.kot_numbers || [],
+      targetType: b.target_type,
+      tableNumber: b.table_number || undefined,
+      roomNumber: b.room_number || undefined,
+      guestName: b.guest_name || undefined,
+      items: b.items || [],
+      subtotalPaise: b.subtotal_paise,
+      taxPaise: b.tax_paise,
+      cgstPaise: b.cgst_paise,
+      sgstPaise: b.sgst_paise,
+      discountPaise: b.discount_paise,
+      discountReason: b.discount_reason || undefined,
+      totalPaise: b.total_paise,
+      paymentMode: b.payment_mode,
+      paymentStatus: b.payment_status,
+      splitPayment: b.split_payment || undefined,
+      settledBy: b.settled_by || undefined,
+      settledByName: b.settled_by_name || undefined,
+      settledAt: b.settled_at,
+      createdAt: b.created_at
+    }));
+  }
+
+  recordCheckoutInvoice(
+    inv: InvoiceRecord,
+    meta?: { roomNumber?: string; checkoutType?: "individual" | "group"; settledBy?: string | null }
+  ): CheckoutInvoiceRecord {
+    if (!this.data.checkoutInvoices) this.data.checkoutInvoices = [];
+    const invoiceId = inv.id || inv.invoice_number;
+    const stay = inv.stay_id ? this.data.stays.find(s => s.id === inv.stay_id) : undefined;
+    const roomNumber =
+      meta?.roomNumber ||
+      (inv as any).room_number ||
+      stay?.room_number ||
+      inv.total_rooms ||
+      "";
+    const settledBy = meta?.settledBy ?? (inv as any).settled_by ?? inv.created_by ?? null;
+    const actor = settledBy ? this.findUserById(settledBy) : undefined;
+    const isoDate =
+      this.normalizeAnyDateToIso(inv.invoice_date) ||
+      this.normalizeAnyDateToIso(inv.created_at) ||
+      formatIstDateIso(Date.now());
+    const cgstPaise = Number(inv.cgst_paise || 0);
+    const sgstPaise = Number(inv.sgst_paise || 0);
+    const igstPaise = Number(inv.igst_paise || 0);
+    const totalTaxPaise = cgstPaise + sgstPaise + igstPaise;
+    const subtotalPaise = Number(inv.subtotal_paise || 0);
+    const advancePaise = Number((inv as any).advance_paise ?? 0);
+    const totalReceiptPaise = Number((inv as any).total_receipt_paise ?? inv.total_paise ?? subtotalPaise + totalTaxPaise);
+    const checkoutType = meta?.checkoutType || (inv as any).checkout_type || (inv.group_booking_id ? "group" : "individual");
+    const paymentMode = String(inv.payment_mode || "Cash");
+    const paymentStatus = String((inv as any).payment_status || (paymentMode.toLowerCase().includes("credit") ? "UNPAID" : "PAID"));
+
+    const existing = this.data.checkoutInvoices.find(
+      c => c.invoice_id === invoiceId || c.invoice_number === inv.invoice_number
+    );
+    if (existing) {
+      existing.invoice_date = inv.invoice_date;
+      existing.iso_date = isoDate;
+      existing.room_number = roomNumber;
+      existing.total_rooms = inv.total_rooms;
+      existing.guest_name = inv.customer_name;
+      existing.customer_mobile = inv.customer_mobile || "";
+      existing.customer_gstin = inv.customer_gstin || null;
+      existing.subtotal_paise = subtotalPaise;
+      existing.cgst_paise = cgstPaise;
+      existing.sgst_paise = sgstPaise;
+      existing.igst_paise = igstPaise;
+      existing.total_tax_paise = totalTaxPaise;
+      existing.advance_paise = advancePaise;
+      existing.total_receipt_paise = totalReceiptPaise;
+      existing.payment_mode = paymentMode;
+      existing.payment_status = paymentStatus;
+      return existing;
+    }
+
+    const record: CheckoutInvoiceRecord = {
+      id: "cinv_" + crypto.randomUUID(),
+      invoice_id: invoiceId,
+      invoice_number: inv.invoice_number,
+      invoice_date: inv.invoice_date,
+      iso_date: isoDate,
+      stay_id: inv.stay_id || null,
+      group_booking_id: inv.group_booking_id || null,
+      checkout_type: checkoutType,
+      stay_type: String((inv as any).stay_type || stay?.stay_type || "overnight"),
+      room_number: roomNumber,
+      total_rooms: inv.total_rooms || "1 Room",
+      guest_name: inv.customer_name || "Guest",
+      customer_mobile: inv.customer_mobile || "",
+      customer_gstin: inv.customer_gstin || null,
+      check_in_date: inv.check_in_date || "",
+      check_out_date: inv.check_out_date || "",
+      nights: Number(inv.nights || 0),
+      subtotal_paise: subtotalPaise,
+      cgst_paise: cgstPaise,
+      sgst_paise: sgstPaise,
+      igst_paise: igstPaise,
+      total_tax_paise: totalTaxPaise,
+      advance_paise: advancePaise,
+      total_receipt_paise: totalReceiptPaise,
+      payment_mode: paymentMode,
+      payment_status: paymentStatus,
+      settled_by: settledBy,
+      settled_by_name: actor?.full_name || null,
+      created_at: inv.created_at || new Date().toISOString()
+    };
+
+    this.data.checkoutInvoices.push(record);
+    return record;
+  }
+
+  getCheckoutInvoicesReport(startDate?: string, endDate?: string, search?: string) {
+    if (!this.data.checkoutInvoices) this.data.checkoutInvoices = [];
+
+    // Backfill any invoices from this.data.invoices that aren't indexed yet
+    const existingIds = new Set(this.data.checkoutInvoices.map(c => c.invoice_id));
+    let backfilled = false;
+    for (const inv of this.getInvoices()) {
+      const invId = inv.id || inv.invoice_number;
+      if (!invId || existingIds.has(invId)) continue;
+      if (inv.status === "cancelled" || inv.status === "voided") continue;
+      this.recordCheckoutInvoice(inv);
+      existingIds.add(invId);
+      backfilled = true;
+    }
+    if (backfilled) {
+      this.save();
+    }
+
+    const sDate = (startDate || "").trim();
+    const eDate = (endDate || "").trim();
+    const q = (search || "").trim().toLowerCase();
+
+    let rows = [...this.data.checkoutInvoices].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+
+    if (sDate) {
+      rows = rows.filter(r => !r.iso_date || r.iso_date >= sDate);
+    }
+    if (eDate) {
+      rows = rows.filter(r => !r.iso_date || r.iso_date <= eDate);
+    }
+    if (q) {
+      rows = rows.filter(r => {
+        const hay = [
+          r.invoice_number,
+          r.guest_name,
+          r.customer_mobile,
+          r.customer_gstin || "",
+          r.room_number,
+          r.total_rooms,
+          r.payment_mode,
+          r.checkout_type
+        ]
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    let totalAmountPaise = 0;
+    let totalTaxPaise = 0;
+    let cashPaise = 0;
+    let upiPaise = 0;
+    let cardPaise = 0;
+    let creditPaise = 0;
+
+    for (const r of rows) {
+      const amt = Number(r.total_receipt_paise || 0);
+      totalAmountPaise += amt;
+      totalTaxPaise += Number(r.total_tax_paise || 0);
+      const mode = String(r.payment_mode || "").toLowerCase();
+      if (r.payment_status === "UNPAID" || mode.includes("credit")) {
+        creditPaise += amt;
+      } else if (mode.includes("upi") || mode.includes("qr")) {
+        upiPaise += amt;
+      } else if (mode.includes("card")) {
+        cardPaise += amt;
+      } else {
+        cashPaise += amt;
+      }
+    }
+
+    return {
+      startDate: sDate || "all",
+      endDate: eDate || "all",
+      totalCount: rows.length,
+      totalAmountPaise,
+      totalTaxPaise,
+      cashPaise,
+      upiPaise,
+      cardPaise,
+      creditPaise,
+      invoices: rows.map(r => ({
+        id: r.id,
+        invoiceId: r.invoice_id,
+        invoiceNumber: r.invoice_number,
+        invoiceDate: r.invoice_date,
+        isoDate: r.iso_date,
+        stayId: r.stay_id || undefined,
+        groupBookingId: r.group_booking_id || undefined,
+        checkoutType: r.checkout_type,
+        stayType: r.stay_type,
+        roomNumber: r.room_number,
+        totalRooms: r.total_rooms,
+        guestName: r.guest_name,
+        customerMobile: r.customer_mobile,
+        customerGstin: r.customer_gstin || undefined,
+        checkInDate: r.check_in_date,
+        checkOutDate: r.check_out_date,
+        nights: r.nights,
+        subtotalPaise: r.subtotal_paise,
+        cgstPaise: r.cgst_paise,
+        sgstPaise: r.sgst_paise,
+        igstPaise: r.igst_paise,
+        totalTaxPaise: r.total_tax_paise,
+        advancePaise: r.advance_paise,
+        totalReceiptPaise: r.total_receipt_paise,
+        paymentMode: r.payment_mode,
+        paymentStatus: r.payment_status,
+        settledByName: r.settled_by_name || undefined,
+        createdAt: r.created_at
+      }))
+    };
   }
 
   // ==========================================

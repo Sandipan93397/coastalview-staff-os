@@ -1156,6 +1156,14 @@ waiterRouter.post("/orders/:id/collect-payment", (req: Request, res: Response) =
   db.data.waiterCashCollections.push(rec);
   order.payment_status = "paid";
   order.payment_mode = String(paymentMode);
+  order.updated_at = rec.created_at;
+  db.recordSettlementBill(order, {
+    settledBy: req.user!.id,
+    settledByName: req.user!.fullName,
+    paymentMode: String(paymentMode),
+    paymentStatus: "paid",
+    settledAt: rec.created_at
+  });
   db.save();
   res.status(201).json({ success: true, collection: rec });
 });

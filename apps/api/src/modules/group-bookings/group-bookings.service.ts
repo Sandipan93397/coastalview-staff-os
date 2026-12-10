@@ -2105,6 +2105,11 @@ export function checkOutGroup(
   };
 
   db.data.invoices.push(invoiceRecord);
+  db.recordCheckoutInvoice(invoiceRecord, {
+    roomNumber: targetRooms.map(r => r.room_number).join(", "),
+    checkoutType: "group",
+    settledBy: staffUserId || "system"
+  });
 
   // Release rooms, close stays, sync reservationRooms & groupMembers
   for (const r of targetRooms) {

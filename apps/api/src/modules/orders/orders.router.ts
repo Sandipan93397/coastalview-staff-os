@@ -235,6 +235,17 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
       }
 
       reconcileInventoryAlerts(db);
+      if (
+        order.target_type !== "room" &&
+        ["paid", "paid_cash", "paid_upi"].includes(String(order.payment_status || "").toLowerCase())
+      ) {
+        db.recordSettlementBill(order, {
+          settledBy: req.user?.id,
+          settledByName: req.user?.fullName,
+          paymentMode: payload.paymentMethod || order.payment_status,
+          paymentStatus: order.payment_status
+        });
+      }
       db.save();
     } catch (stockErr: any) {
       // Roll back order/items/KOT on insufficient stock
@@ -1429,6 +1440,15 @@ ordersRouter.get("/kot-history", requireAuth, requireRole(["owner", "manager", "
   res.json({ success: true, kots });
 });
 
+// GET /api/v1/orders/settlement-bills — List automatically saved POS settlement bills
+ordersRouter.get("/settlement-bills", requireAuth, requireRole(["owner", "manager", "cook", "waiter", "reception"]), (req: Request, res: Response) => {
+  const limit = req.query.limit ? Math.min(500, Math.max(1, Number(req.query.limit))) : 100;
+  const date = typeof req.query.date === "string" ? req.query.date : undefined;
+  const search = typeof req.query.search === "string" ? req.query.search : undefined;
+  const bills = db.getSettlementBills({ limit, date, search });
+  res.json({ success: true, bills });
+});
+
 // GET /api/v1/orders/daily-sales — Today's F&B sales summary, revenue breakdown, category stats
 ordersRouter.get("/daily-sales", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const dateStr = typeof req.query.date === "string" ? req.query.date : undefined;
@@ -1525,17 +1545,28 @@ ordersRouter.post("/:id/settle", requireAuth, requireRole(["waiter", "reception"
     db.updateTableStatus(prevTable, "free", null);
   }
 
+  const settlementBill = db.recordSettlementBill(order, {
+    settledBy: req.user?.id,
+    settledByName: req.user?.fullName,
+    paymentMode: String(paymentMode),
+    paymentStatus: order.payment_status,
+    discountPaise: disc,
+    discountReason: disc > 0 ? String(discountReason).trim() : null,
+    splitPayment: paymentMode === "split" ? (order as any).split_payment : null,
+    settledAt: order.updated_at
+  });
+
   logAudit({
     userId: req.user?.id,
     action: "order:settled",
     entityType: "order",
     entityId: order.id,
-    afterState: { paymentMode, paymentStatus: order.payment_status, discountPaise: disc, totalPaise: order.total_paise, freedTable: prevTable },
+    afterState: { paymentMode, paymentStatus: order.payment_status, discountPaise: disc, totalPaise: order.total_paise, freedTable: prevTable, billNumber: settlementBill.bill_number },
     ipAddress: req.ip
   });
   db.save();
 
-  res.json({ success: true, orderId: order.id, totalPaise: order.total_paise, paymentStatus: order.payment_status, freedTable: prevTable || null });
+  res.json({ success: true, orderId: order.id, totalPaise: order.total_paise, paymentStatus: order.payment_status, freedTable: prevTable || null, settlementBill });
 });
 
 // GET /api/v1/orders/:id/bill-pdf — Generate 80mm / A5 / A4 PDF KOT bill

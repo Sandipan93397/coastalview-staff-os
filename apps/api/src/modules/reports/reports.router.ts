@@ -214,6 +214,73 @@ reportsRouter.get("/gst-compliance/export-pdf", async (req: Request, res: Respon
   }
 });
 
+// 3c. Checkout Invoices Archive Report (Automatically Saved on Guest Checkout)
+reportsRouter.get("/checkout-invoices", (req: Request, res: Response) => {
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
+  const search = req.query.search as string | undefined;
+  const report = db.getCheckoutInvoicesReport(startDate, endDate, search);
+  res.json({ success: true, report });
+});
+
+reportsRouter.get("/checkout-invoices/export-csv", (req: Request, res: Response) => {
+  const startDate = req.query.startDate as string | undefined;
+  const endDate = req.query.endDate as string | undefined;
+  const search = req.query.search as string | undefined;
+  const report = db.getCheckoutInvoicesReport(startDate, endDate, search);
+
+  const headers = [
+    "Invoice Number",
+    "Invoice Date",
+    "Checkout Type",
+    "Stay Type",
+    "Guest / Company",
+    "Mobile",
+    "Customer GSTIN",
+    "Room(s)",
+    "Check-In Date",
+    "Check-Out Date",
+    "Nights",
+    "Subtotal (INR)",
+    "CGST (INR)",
+    "SGST (INR)",
+    "Total GST (INR)",
+    "Advance Paid (INR)",
+    "Total Receipt (INR)",
+    "Payment Mode",
+    "Payment Status",
+    "Settled By"
+  ];
+
+  const rows = report.invoices.map(inv => [
+    csvCell(inv.invoiceNumber),
+    csvCell(inv.invoiceDate),
+    csvCell(inv.checkoutType),
+    csvCell(inv.stayType),
+    csvCell(inv.guestName),
+    csvCell(inv.customerMobile || "N/A"),
+    csvCell(inv.customerGstin || "N/A"),
+    csvCell(inv.roomNumber || inv.totalRooms),
+    csvCell(inv.checkInDate),
+    csvCell(inv.checkOutDate),
+    inv.nights,
+    (inv.subtotalPaise / 100).toFixed(2),
+    (inv.cgstPaise / 100).toFixed(2),
+    (inv.sgstPaise / 100).toFixed(2),
+    (inv.totalTaxPaise / 100).toFixed(2),
+    (inv.advancePaise / 100).toFixed(2),
+    (inv.totalReceiptPaise / 100).toFixed(2),
+    csvCell(inv.paymentMode),
+    csvCell(inv.paymentStatus),
+    csvCell(inv.settledByName || "Staff")
+  ].join(","));
+
+  const csvContent = CSV_BOM + [headers.join(","), ...rows].join("\r\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="CoastalView_Checkout_Invoices_${report.startDate}_${report.endDate}.csv"`);
+  res.status(200).send(csvContent);
+});
+
 // 3c. Outstanding Folios Report
 reportsRouter.get("/outstanding-folios", (_req: Request, res: Response) => {
   const report = db.getOutstandingFoliosReport();

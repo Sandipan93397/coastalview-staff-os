@@ -16,7 +16,10 @@ import {
   AlertCircle,
   ExternalLink,
   ArrowLeft,
-  X
+  X,
+  Receipt,
+  Printer,
+  Download
 } from "lucide-react";
 
 interface TableData {
@@ -32,24 +35,36 @@ interface TableData {
   updatedAt: string;
 }
 
-interface KotItem {
+interface SettlementBillItem {
   id: string;
-  kotNumber: string;
+  billNumber: string;
   orderId: string;
-  targetType: "room" | "table" | "takeaway";
+  orderNumber: string;
+  kotNumbers: string[];
+  targetType: "room" | "table" | "takeaway" | string;
   roomNumber?: string;
   tableNumber?: string;
-  status: "placed" | "preparing" | "ready" | "delivered";
-  acceptedByName?: string;
-  estimatedPrepMinutes?: number;
-  createdAt: string;
-  acceptedAt?: string;
-  readyAt?: string;
+  guestName?: string;
   items: {
-    name: string;
+    itemName: string;
     quantity: number;
-    isCancelled?: boolean;
+    unitPricePaise: number;
+    totalPaise: number;
+    taxPercent?: number;
   }[];
+  subtotalPaise: number;
+  taxPaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  discountPaise: number;
+  discountReason?: string;
+  totalPaise: number;
+  paymentMode: string;
+  paymentStatus: string;
+  splitPayment?: { cashPaise: number; upiPaise: number };
+  settledByName?: string;
+  settledAt: string;
+  createdAt: string;
 }
 
 interface DailySalesData {
@@ -71,7 +86,7 @@ interface DailySalesData {
 
 export const RestaurantPage: React.FC = () => {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"tables" | "menu" | "kots" | "sales">("tables");
+  const [activeTab, setActiveTab] = useState<"tables" | "menu" | "settlements" | "sales">("tables");
 
   // State for Tables
   const [tables, setTables] = useState<TableData[]>([]);
@@ -84,9 +99,17 @@ export const RestaurantPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [loadingMenu, setLoadingMenu] = useState(false);
 
-  // State for KOT History
-  const [kots, setKots] = useState<KotItem[]>([]);
-  const [loadingKots, setLoadingKots] = useState(false);
+  // State for Settlement Bills History
+  const [settlementBills, setSettlementBills] = useState<SettlementBillItem[]>([]);
+  const [loadingBills, setLoadingBills] = useState(false);
+  const [billsSearch, setBillsSearch] = useState("");
+  const [billsDate, setBillsDate] = useState("");
+  const [billPreviewModal, setBillPreviewModal] = useState<{
+    bill: SettlementBillItem;
+    format: "80mm" | "A5" | "A4";
+    html: string;
+  } | null>(null);
+  const [loadingBillPreview, setLoadingBillPreview] = useState(false);
 
   // State for Daily Sales
   const [dailySales, setDailySales] = useState<DailySalesData | null>(null);
@@ -155,19 +178,47 @@ export const RestaurantPage: React.FC = () => {
     }
   }, []);
 
-  // Fetch KOTs
-  const loadKots = useCallback(async () => {
-    setLoadingKots(true);
+  // Fetch Settlement Bills
+  const loadSettlementBills = useCallback(async (dateOverride?: string, searchOverride?: string) => {
+    setLoadingBills(true);
     try {
-      const res = await fetch("/api/v1/orders/kot-history?limit=50");
+      const params = new URLSearchParams({ limit: "100" });
+      const d = dateOverride !== undefined ? dateOverride : billsDate;
+      const s = searchOverride !== undefined ? searchOverride : billsSearch;
+      if (d) params.set("date", d);
+      if (s.trim()) params.set("search", s.trim());
+      const res = await fetch(`/api/v1/orders/settlement-bills?${params.toString()}`);
       const data = await res.json();
-      if (data.kots) setKots(data.kots);
+      if (data.bills) setSettlementBills(data.bills);
     } catch {
-      showBanner("Failed to load KOT tickets.", true);
+      showBanner("Failed to load settlement bills.", true);
     } finally {
-      setLoadingKots(false);
+      setLoadingBills(false);
     }
-  }, []);
+  }, [billsDate, billsSearch]);
+
+  const openSavedBillPreview = async (bill: SettlementBillItem, fmt: "80mm" | "A5" | "A4" = "80mm") => {
+    setLoadingBillPreview(true);
+    try {
+      const params = new URLSearchParams({
+        format: fmt,
+        discountPaise: String(bill.discountPaise || 0),
+        output: "html"
+      });
+      const res = await fetch(`/api/v1/orders/${bill.orderId}/bill-pdf?${params.toString()}`, {
+        credentials: "include"
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.html) {
+        throw new Error(json.error || "Failed to load settlement bill preview");
+      }
+      setBillPreviewModal({ bill, format: fmt, html: json.html });
+    } catch (e: any) {
+      showBanner(e.message || "Failed to open bill preview.", true);
+    } finally {
+      setLoadingBillPreview(false);
+    }
+  };
 
   // Fetch Sales
   const loadDailySales = useCallback(async (date: string) => {
@@ -184,11 +235,15 @@ export const RestaurantPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    loadSettlementBills();
+  }, []);
+
+  useEffect(() => {
     if (activeTab === "tables") loadTables();
     if (activeTab === "menu") loadMenu();
-    if (activeTab === "kots") loadKots();
+    if (activeTab === "settlements") loadSettlementBills();
     if (activeTab === "sales") loadDailySales(salesDate);
-  }, [activeTab, loadTables, loadMenu, loadKots, loadDailySales, salesDate]);
+  }, [activeTab, loadTables, loadMenu, loadSettlementBills, loadDailySales, salesDate]);
 
   // Table status toggle
   // Toggle Sold Out
@@ -293,7 +348,7 @@ export const RestaurantPage: React.FC = () => {
                 Restaurant & POS Operations
               </h1>
               <p className="text-xs text-white/70">
-                10 Tables (8 Restaurant · 2 Mocktail Counter) · Live Menu Control · KOT Stream · Daily Revenue Analytics
+                10 Tables (8 Restaurant · 2 Mocktail Counter) · Live Menu Control · Settlement Bills History · Daily Revenue Analytics
               </p>
             </div>
           </div>
@@ -359,14 +414,14 @@ export const RestaurantPage: React.FC = () => {
             <Utensils size={15} /> Menu Management ({menuItems.length})
           </button>
           <button
-            onClick={() => setActiveTab("kots")}
+            onClick={() => setActiveTab("settlements")}
             className={`px-4 py-2.5 text-xs font-semibold flex items-center gap-2 border-b-2 whitespace-nowrap transition-all ${
-              activeTab === "kots"
+              activeTab === "settlements"
                 ? "border-[#14307a] text-[#14307a] bg-blue-50/50"
                 : "border-transparent text-neutral-500 hover:text-neutral-800"
             }`}
           >
-            <ChefHat size={15} /> Kitchen & KOT History ({kots.length})
+            <Receipt size={15} /> Settlement Bills History ({settlementBills.length})
           </button>
           <button
             onClick={() => setActiveTab("sales")}
@@ -740,93 +795,208 @@ export const RestaurantPage: React.FC = () => {
         )}
 
         {/* ========================================================= */}
-        {/* TAB 3: KITCHEN & KOT HISTORY                               */}
+        {/* TAB 3: SETTLEMENT BILLS HISTORY                           */}
         {/* ========================================================= */}
-        {activeTab === "kots" && (
+        {activeTab === "settlements" && (
           <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-neutral-900">Kitchen Order Tickets (KOT) History</h2>
+                <h2 className="text-base font-bold text-neutral-900">Settlement Bills History</h2>
                 <p className="text-xs text-neutral-500">
-                  Recent 50 kitchen tickets with preparation time and destination tracking.
+                  Automatically saved restaurant &amp; POS settlement bills with payment details, GST, and printable receipts.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search size={13} className="absolute left-2.5 top-2 text-neutral-400" />
+                  <input
+                    type="text"
+                    value={billsSearch}
+                    onChange={e => setBillsSearch(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === "Enter") loadSettlementBills(billsDate, e.currentTarget.value);
+                    }}
+                    placeholder="Search bill #, table, item, mode..."
+                    className="pl-8 pr-2.5 py-1 text-xs bg-white border border-neutral-300 rounded-lg focus:outline-hidden focus:border-[#14307a] w-56"
+                  />
+                </div>
+                <input
+                  type="date"
+                  value={billsDate}
+                  onChange={e => {
+                    setBillsDate(e.target.value);
+                    loadSettlementBills(e.target.value, billsSearch);
+                  }}
+                  className="px-2.5 py-1 text-xs bg-white border border-neutral-300 rounded-lg focus:outline-hidden focus:border-[#14307a]"
+                />
+                {billsDate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillsDate("");
+                      loadSettlementBills("", billsSearch);
+                    }}
+                    className="px-2 py-1 text-xs bg-neutral-100 hover:bg-neutral-200 text-neutral-700 rounded-lg font-medium"
+                  >
+                    All Dates
+                  </button>
+                )}
                 <button
-                  onClick={() => navigate("/kitchen-kds")}
-                  className="px-3 py-1.5 bg-[#e8825a] hover:bg-[#d9734b] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5"
+                  type="button"
+                  onClick={() => loadSettlementBills(billsDate, billsSearch)}
+                  className="px-2.5 py-1 bg-[#14307a] hover:bg-[#0f245c] text-white text-xs font-semibold rounded-lg"
                 >
-                  <ChefHat size={14} /> Fullscreen Cook KDS
+                  Filter
                 </button>
                 <button
-                  onClick={loadKots}
+                  onClick={() => loadSettlementBills(billsDate, billsSearch)}
                   className="p-1.5 text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100 rounded-md"
-                  title="Refresh KOTs"
+                  title="Refresh settlement bills"
                 >
-                  <RefreshCw size={14} className={loadingKots ? "animate-spin" : ""} />
+                  <RefreshCw size={14} className={loadingBills ? "animate-spin" : ""} />
                 </button>
               </div>
             </div>
 
-            {/* KOT Tickets Grid */}
+            {/* Summary Strip */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="bg-white p-3 rounded-xl border border-neutral-200 shadow-xs">
+                <span className="text-[10px] text-neutral-500 font-semibold uppercase block">Saved Settlement Bills</span>
+                <span className="text-lg font-bold font-mono text-[#14307a] mt-0.5 block">{settlementBills.length}</span>
+              </div>
+              <div className="bg-white p-3 rounded-xl border border-neutral-200 shadow-xs">
+                <span className="text-[10px] text-neutral-500 font-semibold uppercase block">Total Settled Amount</span>
+                <span className="text-lg font-bold font-mono text-emerald-700 mt-0.5 block">
+                  {formatPaiseToINR(settlementBills.reduce((s, b) => s + (b.totalPaise || 0), 0))}
+                </span>
+              </div>
+              <div className="bg-white p-3 rounded-xl border border-neutral-200 shadow-xs">
+                <span className="text-[10px] text-neutral-500 font-semibold uppercase block">Total GST Collected</span>
+                <span className="text-lg font-bold font-mono text-amber-700 mt-0.5 block">
+                  {formatPaiseToINR(settlementBills.reduce((s, b) => s + (b.taxPaise || 0), 0))}
+                </span>
+              </div>
+              <div className="bg-white p-3 rounded-xl border border-neutral-200 shadow-xs">
+                <span className="text-[10px] text-neutral-500 font-semibold uppercase block">Total Discounts</span>
+                <span className="text-lg font-bold font-mono text-rose-700 mt-0.5 block">
+                  {formatPaiseToINR(settlementBills.reduce((s, b) => s + (b.discountPaise || 0), 0))}
+                </span>
+              </div>
+            </div>
+
+            {/* Settlement Bills Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {kots.length === 0 ? (
+              {settlementBills.length === 0 ? (
                 <div className="col-span-full py-12 text-center text-neutral-400 bg-white rounded-xl border border-neutral-200">
-                  No KOT tickets placed yet today.
+                  No settlement bills saved yet. Settled table and takeaway bills appear here automatically.
                 </div>
               ) : (
-                kots.map(kot => {
-                  let statusBadge = "bg-neutral-100 text-neutral-700";
-                  if (kot.status === "placed") statusBadge = "bg-sky-100 text-sky-800 border border-sky-300";
-                  if (kot.status === "preparing") statusBadge = "bg-amber-100 text-amber-800 border border-amber-300";
-                  if (kot.status === "ready") statusBadge = "bg-emerald-100 text-emerald-800 border border-emerald-300";
-                  if (kot.status === "delivered") statusBadge = "bg-neutral-100 text-neutral-600";
-
+                settlementBills.map(bill => {
                   const dest =
-                    kot.targetType === "room"
-                      ? `Room ${kot.roomNumber}`
-                      : kot.targetType === "table"
-                      ? `Table ${kot.tableNumber}`
+                    bill.targetType === "table" && bill.tableNumber
+                      ? bill.tableNumber.startsWith("MC-")
+                        ? `Mocktail Counter ${bill.tableNumber.replace("MC-", "")}`
+                        : `Table ${bill.tableNumber}`
+                      : bill.targetType === "room" && bill.roomNumber
+                      ? `Room ${bill.roomNumber}`
                       : "Takeaway";
+
+                  const modeLabel = (bill.paymentMode || "cash").toUpperCase();
+                  const modeBadge =
+                    modeLabel === "UPI"
+                      ? "bg-indigo-100 text-indigo-800 border border-indigo-300"
+                      : modeLabel === "CARD"
+                      ? "bg-sky-100 text-sky-800 border border-sky-300"
+                      : modeLabel === "SPLIT"
+                      ? "bg-amber-100 text-amber-800 border border-amber-300"
+                      : "bg-emerald-100 text-emerald-800 border border-emerald-300";
 
                   return (
                     <div
-                      key={kot.id}
+                      key={bill.id}
                       className="bg-white rounded-xl border border-neutral-200 p-4 shadow-xs flex flex-col justify-between"
                     >
                       <div>
-                        <div className="flex items-center justify-between border-b border-neutral-100 pb-2 mb-2">
+                        <div className="flex items-start justify-between border-b border-neutral-100 pb-2 mb-2 gap-2">
                           <div>
-                            <span className="font-mono font-bold text-sm text-[#14307a]">{kot.kotNumber}</span>
-                            <span className="text-[11px] text-neutral-400 ml-2">Dest: <b>{dest}</b></span>
+                            <div className="font-mono font-bold text-sm text-[#14307a]">{bill.billNumber}</div>
+                            <div className="text-[11px] text-neutral-500">
+                              {bill.orderNumber} · Dest: <b className="text-neutral-700">{dest}</b>
+                            </div>
                           </div>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${statusBadge}`}>
-                            {kot.status}
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase whitespace-nowrap ${modeBadge}`}>
+                            PAID · {modeLabel}
                           </span>
                         </div>
 
                         {/* Items list */}
-                        <div className="space-y-1 py-1 text-xs">
-                          {kot.items.map((it, idx) => (
-                            <div key={idx} className="flex justify-between items-center text-neutral-800">
-                              <span className={it.isCancelled ? "line-through text-neutral-400" : ""}>
-                                {it.name}
+                        <div className="space-y-1 py-1 text-xs max-h-36 overflow-y-auto">
+                          {bill.items.map((it, idx) => (
+                            <div key={idx} className="flex justify-between items-center text-neutral-800 gap-2">
+                              <span className="truncate">
+                                {it.itemName} <span className="text-neutral-400">×{it.quantity}</span>
                               </span>
-                              <b className="font-mono bg-neutral-100 px-1.5 py-0.5 rounded text-[11px]">
-                                ×{it.quantity}
+                              <b className="font-mono text-[11px] whitespace-nowrap">
+                                {formatPaiseToINR(it.totalPaise)}
                               </b>
                             </div>
                           ))}
                         </div>
+
+                        {/* Bill Totals */}
+                        <div className="mt-2 pt-2 border-t border-dashed border-neutral-200 space-y-0.5 text-[11px] text-neutral-600">
+                          <div className="flex justify-between">
+                            <span>Subtotal</span>
+                            <span className="font-mono">{formatPaiseToINR(bill.subtotalPaise)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span>GST (CGST + SGST)</span>
+                            <span className="font-mono">{formatPaiseToINR(bill.taxPaise)}</span>
+                          </div>
+                          {bill.discountPaise > 0 && (
+                            <div className="flex justify-between text-emerald-700">
+                              <span>Discount{bill.discountReason ? ` (${bill.discountReason})` : ""}</span>
+                              <span className="font-mono">-{formatPaiseToINR(bill.discountPaise)}</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between font-bold text-xs text-[#14307a] pt-1 border-t border-neutral-100">
+                            <span>Grand Total</span>
+                            <span className="font-mono">{formatPaiseToINR(bill.totalPaise)}</span>
+                          </div>
+                        </div>
                       </div>
 
-                      <div className="border-t border-neutral-100 pt-2 mt-3 text-[10px] text-neutral-500 flex justify-between items-center">
-                        <span className="flex items-center gap-1">
-                          <Clock size={12} />
-                          {new Date(kot.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
-                        </span>
-                        {kot.acceptedByName && <span>Chef: <b>{kot.acceptedByName}</b></span>}
-                        {kot.estimatedPrepMinutes && <span>Prep: ~{kot.estimatedPrepMinutes}m</span>}
+                      <div className="border-t border-neutral-100 pt-2.5 mt-3 flex items-center justify-between gap-2 text-[10px] text-neutral-500">
+                        <div>
+                          <div className="flex items-center gap-1">
+                            <Clock size={11} />
+                            {new Date(bill.settledAt).toLocaleString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
+                              hour: "2-digit",
+                              minute: "2-digit"
+                            })}
+                          </div>
+                          {bill.settledByName && <div>By: <b>{bill.settledByName}</b></div>}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={loadingBillPreview}
+                            onClick={() => openSavedBillPreview(bill, "80mm")}
+                            className="px-2 py-1 rounded bg-[#14307a]/10 hover:bg-[#14307a]/20 text-[#14307a] font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Printer size={11} /> View / Print
+                          </button>
+                          <a
+                            href={`/api/v1/orders/${bill.orderId}/bill-pdf?format=80mm`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold flex items-center gap-1"
+                          >
+                            <Download size={11} /> PDF
+                          </a>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1003,7 +1173,7 @@ export const RestaurantPage: React.FC = () => {
         onOrderSuccess={() => {
           showBanner("Order submitted to kitchen successfully!");
           loadTables();
-          loadKots();
+          loadSettlementBills();
         }}
       />
 
@@ -1127,7 +1297,7 @@ export const RestaurantPage: React.FC = () => {
         onSuccess={msg => {
           showBanner(msg);
           loadTables();
-          loadKots();
+          loadSettlementBills();
           loadDailySales(salesDate);
         }}
         onAddMoreItems={(tblNum) => {
@@ -1135,6 +1305,72 @@ export const RestaurantPage: React.FC = () => {
           setPosModalOpen(true);
         }}
       />
+
+      {/* Saved Settlement Bill Preview Modal */}
+      {billPreviewModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden border border-neutral-200">
+            <div className="bg-[#14307a] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-sm">{billPreviewModal.bill.billNumber} · {billPreviewModal.bill.orderNumber}</div>
+                <div className="text-[11px] text-white/75">
+                  Paid ({billPreviewModal.bill.paymentMode.toUpperCase()}) · {formatPaiseToINR(billPreviewModal.bill.totalPaise)}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {(["80mm", "A5", "A4"] as const).map(fmt => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => openSavedBillPreview(billPreviewModal.bill, fmt)}
+                    className={`px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
+                      billPreviewModal.format === fmt ? "bg-[#e8825a] text-white" : "bg-white/15 text-white hover:bg-white/25"
+                    }`}
+                  >
+                    {fmt}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const frame = document.getElementById("settlement-bill-preview-frame") as HTMLIFrameElement | null;
+                    frame?.contentWindow?.focus();
+                    frame?.contentWindow?.print();
+                  }}
+                  className="px-2.5 py-1 rounded bg-white text-[#14307a] text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <Printer size={12} /> Print
+                </button>
+                <a
+                  href={`/api/v1/orders/${billPreviewModal.bill.orderId}/bill-pdf?format=${billPreviewModal.format}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2.5 py-1 rounded bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
+                >
+                  <Download size={12} /> PDF
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setBillPreviewModal(null)}
+                  className="p-1 text-white/80 hover:text-white cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto bg-neutral-100 p-4 flex justify-center">
+              <iframe
+                id="settlement-bill-preview-frame"
+                title="Settlement Bill Preview"
+                srcDoc={billPreviewModal.html}
+                className={`bg-white shadow border border-neutral-300 h-[65vh] ${
+                  billPreviewModal.format === "80mm" ? "w-[330px]" : billPreviewModal.format === "A5" ? "w-[540px]" : "w-full"
+                }`}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
