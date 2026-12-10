@@ -5670,33 +5670,75 @@ export class MemoryDbClient {
     };
   }
 
+  private isValidReportOrder(o: OrderRecord): boolean {
+    if (!o) return false;
+    if (["cancelled", "rejected"].includes(String(o.status || "").toLowerCase())) return false;
+    if ((o as any).is_unoccupied_room_request) return false;
+    if (String(o.payment_status || "").toLowerCase() === "waived") return false;
+    return true;
+  }
+
+  private isSettledDirectPosOrder(o: OrderRecord): boolean {
+    if (!this.isValidReportOrder(o)) return false;
+    if (o.target_type === "room") return false;
+    const status = String(o.status || "").toLowerCase();
+    const pStatus = String(o.payment_status || "").toLowerCase();
+    return status === "settled" || pStatus.startsWith("paid");
+  }
+
+  private getOrderIstDate(o: OrderRecord): string {
+    const raw = o.created_at || "";
+    const ms = new Date(raw).getTime();
+    if (!Number.isNaN(ms)) return formatIstDateIso(ms);
+    return raw.split("T")[0];
+  }
+
   // Stage 9: Kitchen & POS Analytics
   getPosAnalytics(startDate?: string, endDate?: string): PosAnalyticsDTO {
     const sDate = startDate || "2026-01-01";
     const eDate = endDate || "2026-12-31";
 
     const orders = this.getOrders().filter(o => {
-      const d = o.created_at.split("T")[0];
-      return d >= sDate && d <= eDate && o.status !== "cancelled";
+      if (!this.isValidReportOrder(o)) return false;
+      const d = this.getOrderIstDate(o);
+      return d >= sDate && d <= eDate;
     });
 
     let roomServiceCount = 0;
     let roomServiceRevenuePaise = 0;
     let directDineInCount = 0;
     let directDineInRevenuePaise = 0;
+    let openTableOrdersCount = 0;
+    let openTableOrdersPaise = 0;
+    let realizedOrdersCount = 0;
+    let posOrdersTaxablePaise = 0;
+    let posOrdersGstPaise = 0;
 
     const itemMap = new Map<string, { name: string; categoryName: string; quantitySold: number; revenuePaise: number }>();
 
     for (const ord of orders) {
-      if (ord.target_type === "room") {
+      const isRoom = ord.target_type === "room";
+      const isSettledDirect = this.isSettledDirectPosOrder(ord);
+
+      if (isRoom) {
         roomServiceCount++;
         roomServiceRevenuePaise += ord.total_paise;
-      } else {
+        realizedOrdersCount++;
+        posOrdersTaxablePaise += Number(ord.subtotal_paise || 0);
+        posOrdersGstPaise += Number(ord.tax_paise || 0);
+      } else if (isSettledDirect) {
         directDineInCount++;
         directDineInRevenuePaise += ord.total_paise;
+        realizedOrdersCount++;
+        posOrdersTaxablePaise += Number(ord.subtotal_paise || 0);
+        posOrdersGstPaise += Number(ord.tax_paise || 0);
+      } else {
+        openTableOrdersCount++;
+        openTableOrdersPaise += Number(ord.total_paise || 0);
+        continue;
       }
 
-      const items = this.getOrderItems(ord.id);
+      const items = this.getOrderItems(ord.id).filter(it => !it.is_cancelled);
       for (const it of items) {
         const existing = itemMap.get(it.menu_item_id);
         const revenue = it.total_paise;
@@ -5706,7 +5748,7 @@ export class MemoryDbClient {
         } else {
           const menuItem = this.getMenuItems().find(m => m.id === it.menu_item_id);
           itemMap.set(it.menu_item_id, {
-            name: menuItem?.name || "Special Dish",
+            name: menuItem?.name || it.item_name || "Special Dish",
             categoryName: menuItem ? this.getMenuCategories().find(c => c.id === menuItem.category_id)?.name || "Food" : "Food",
             quantitySold: it.quantity,
             revenuePaise: revenue
@@ -5749,13 +5791,10 @@ export class MemoryDbClient {
     const additionalInvoiceFoodTaxablePaise = Math.max(0, billedInvoiceFoodTaxablePaise - invoicedRoomServiceTaxablePaise);
     const additionalInvoiceFoodGstPaise = Math.max(0, billedInvoiceFoodGstPaise - invoicedRoomServiceGstPaise);
 
-    const posOrdersTaxablePaise = orders.reduce((s, o) => s + Number(o.subtotal_paise || 0), 0);
-    const posOrdersGstPaise = orders.reduce((s, o) => s + Number(o.tax_paise || 0), 0);
-
     return {
       startDate: sDate,
       endDate: eDate,
-      totalOrdersCount: orders.length,
+      totalOrdersCount: realizedOrdersCount,
       totalRevenuePaise: roomServiceRevenuePaise + directDineInRevenuePaise + additionalInvoiceFoodGrossPaise,
       totalTaxableRevenuePaise: posOrdersTaxablePaise + additionalInvoiceFoodTaxablePaise,
       totalGstPaise: posOrdersGstPaise + additionalInvoiceFoodGstPaise,
@@ -5763,6 +5802,8 @@ export class MemoryDbClient {
       roomServiceRevenuePaise,
       directDineInCount,
       directDineInRevenuePaise,
+      openTableOrdersCount,
+      openTableOrdersPaise,
       billedInvoiceFoodTaxablePaise,
       billedInvoiceFoodGstPaise,
       billedInvoiceFoodGrossPaise,
@@ -8903,10 +8944,8 @@ export class MemoryDbClient {
     const existingOrderIds = new Set(this.data.settlementBills.map(b => b.order_id));
     let backfilled = false;
     for (const ord of this.data.orders || []) {
-      if (existingOrderIds.has(ord.id) || ord.status === "cancelled" || ord.status === "rejected") continue;
-      const pStatus = String(ord.payment_status || "").toLowerCase();
-      const isDirectPaid = ord.target_type !== "room" && pStatus.startsWith("paid");
-      if (ord.status === "settled" || isDirectPaid) {
+      if (existingOrderIds.has(ord.id) || !this.isValidReportOrder(ord)) continue;
+      if (this.isSettledDirectPosOrder(ord) || ord.status === "settled") {
         this.recordSettlementBill(ord);
         existingOrderIds.add(ord.id);
         backfilled = true;
@@ -8918,7 +8957,7 @@ export class MemoryDbClient {
 
     const dateFilter = (opts?.date || "").trim();
     const search = (opts?.search || "").trim().toLowerCase();
-    const limit = opts?.limit ?? 100;
+    const limit = opts?.limit ?? 500;
 
     let list = [...this.data.settlementBills].sort(
       (a, b) => new Date(b.settled_at).getTime() - new Date(a.settled_at).getTime()
@@ -10900,8 +10939,9 @@ export class MemoryDbClient {
     );
 
     const directPosOrders = this.getOrders().filter(o => {
-      const d = o.created_at.split("T")[0];
-      return d >= startDate && d <= endDate && o.status !== "cancelled" && o.target_type !== "room";
+      if (!this.isSettledDirectPosOrder(o)) return false;
+      const d = this.getOrderIstDate(o);
+      return d >= startDate && d <= endDate;
     });
     const directPosTaxablePaise = directPosOrders.reduce(
       (sum, o) => sum + Number(o.subtotal_paise || 0),

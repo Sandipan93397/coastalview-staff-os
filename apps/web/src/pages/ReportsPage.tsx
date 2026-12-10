@@ -1103,7 +1103,11 @@ export const ReportsPage: React.FC = () => {
                   <StatTile
                     label="Direct Dine-In Sales"
                     value={formatPaiseToINR(posReport.directDineInRevenuePaise)}
-                    subtext={`${posReport.directDineInCount} table/takeaway`}
+                    subtext={
+                      (posReport.openTableOrdersCount ?? 0) > 0
+                        ? `${posReport.directDineInCount} settled · +${posReport.openTableOrdersCount} open (${formatPaiseToINR(posReport.openTableOrdersPaise || 0)})`
+                        : `${posReport.directDineInCount} settled bills (table/takeaway)`
+                    }
                   />
                   <StatTile
                     label="Billed Room / Group Food"

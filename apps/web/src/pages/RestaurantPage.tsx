@@ -182,7 +182,7 @@ export const RestaurantPage: React.FC = () => {
   const loadSettlementBills = useCallback(async (dateOverride?: string, searchOverride?: string) => {
     setLoadingBills(true);
     try {
-      const params = new URLSearchParams({ limit: "100" });
+      const params = new URLSearchParams({ limit: "500" });
       const d = dateOverride !== undefined ? dateOverride : billsDate;
       const s = searchOverride !== undefined ? searchOverride : billsSearch;
       if (d) params.set("date", d);

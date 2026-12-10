@@ -487,11 +487,20 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
   };
 
   const ordersInRange = db.getOrders().filter(o => {
-    const d = o.created_at.split("T")[0];
-    return d >= sDate && d <= eDate && o.status !== "cancelled";
+    if (["cancelled", "rejected"].includes(String(o.status || "").toLowerCase())) return false;
+    if ((o as any).is_unoccupied_room_request) return false;
+    if (String(o.payment_status || "").toLowerCase() === "waived") return false;
+    const ms = new Date(o.created_at).getTime();
+    const d = Number.isNaN(ms) ? o.created_at.split("T")[0] : formatIstDateIso(ms);
+    return d >= sDate && d <= eDate;
   });
 
-  const directPosOrders = ordersInRange.filter(o => o.target_type !== "room");
+  const directPosOrders = ordersInRange.filter(o => {
+    if (o.target_type === "room") return false;
+    const st = String(o.status || "").toLowerCase();
+    const ps = String(o.payment_status || "").toLowerCase();
+    return st === "settled" || ps.startsWith("paid");
+  });
   const directPosTaxablePaise = directPosOrders.reduce((s, o) => s + Number(o.subtotal_paise || 0), 0);
   const directPosGstPaise = directPosOrders.reduce((s, o) => s + Number(o.tax_paise || 0), 0);
 
@@ -549,18 +558,20 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
     row.totalSalesPaise += inv.totalInvoicePaise || 0;
   }
 
-  for (const ord of ordersInRange) {
-    const d = ord.created_at.split("T")[0];
-    if (ord.target_type !== "room") {
-      const row = ensureDay(d);
-      row.directPosCount += 1;
-      row.directPosPaise += Number(ord.total_paise || 0);
-      row.totalSalesPaise += Number(ord.total_paise || 0);
-    } else if (!ord.stay_id || !invoicedStayIds.has(ord.stay_id)) {
-      const row = ensureDay(d);
-      row.openRoomServicePaise += Number(ord.total_paise || 0);
-      row.totalSalesPaise += Number(ord.total_paise || 0);
-    }
+  for (const ord of directPosOrders) {
+    const ms = new Date(ord.created_at).getTime();
+    const d = Number.isNaN(ms) ? ord.created_at.split("T")[0] : formatIstDateIso(ms);
+    const row = ensureDay(d);
+    row.directPosCount += 1;
+    row.directPosPaise += Number(ord.total_paise || 0);
+    row.totalSalesPaise += Number(ord.total_paise || 0);
+  }
+  for (const ord of openRoomOrders) {
+    const ms = new Date(ord.created_at).getTime();
+    const d = Number.isNaN(ms) ? ord.created_at.split("T")[0] : formatIstDateIso(ms);
+    const row = ensureDay(d);
+    row.openRoomServicePaise += Number(ord.total_paise || 0);
+    row.totalSalesPaise += Number(ord.total_paise || 0);
   }
 
   const dailyBreakdown = Array.from(dayMap.values()).sort((a, b) => b.date.localeCompare(a.date));

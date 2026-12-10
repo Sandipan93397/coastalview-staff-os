@@ -1234,6 +1234,8 @@ export interface PosAnalyticsDTO {
   roomServiceRevenuePaise: number;
   directDineInCount: number;
   directDineInRevenuePaise: number;
+  openTableOrdersCount?: number;
+  openTableOrdersPaise?: number;
   billedInvoiceFoodTaxablePaise?: number;
   billedInvoiceFoodGstPaise?: number;
   billedInvoiceFoodGrossPaise?: number;

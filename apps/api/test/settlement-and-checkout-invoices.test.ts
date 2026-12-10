@@ -90,6 +90,29 @@ describe("Automatic Settlement Bills History & Checkout Invoices Archive", () =>
     expect(saved).toBeDefined();
     expect(saved.targetType).toBe("takeaway");
     expect(saved.paymentMode).toBe("cash");
+
+    // Verify open/unsettled table order does NOT inflate Direct Dine-In Sales vs Settlement Bills History
+    const openOrdRes = await request(app)
+      .post("/api/v1/orders")
+      .set("Cookie", waiterCookie)
+      .send({
+        targetType: "table",
+        tableNumber: "4",
+        items: [{ menuItemId, quantity: 2 }]
+      });
+    expect(openOrdRes.status).toBe(201);
+
+    const posRes = await request(app)
+      .get("/api/v1/reports/pos-analytics")
+      .set("Cookie", managerCookie)
+      .query({ startDate: "2020-01-01", endDate: "2030-12-31" });
+    expect(posRes.status).toBe(200);
+    const analytics = posRes.body.analytics;
+    const totalSettledPaise = histRes.body.bills.reduce((s: number, b: any) => s + b.totalPaise, 0);
+    expect(analytics.directDineInCount).toBe(histRes.body.bills.length);
+    expect(analytics.directDineInRevenuePaise).toBe(totalSettledPaise);
+    expect(analytics.openTableOrdersCount).toBeGreaterThanOrEqual(1);
+    expect(analytics.openTableOrdersPaise).toBeGreaterThan(0);
   });
 
   it("3. Automatically saves checkout invoice in Reports when individual guest checks out", async () => {
