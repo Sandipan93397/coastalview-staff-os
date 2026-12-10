@@ -5630,15 +5630,56 @@ export class MemoryDbClient {
 
     const topSellingItems = Array.from(itemMap.values()).sort((a, b) => b.quantitySold - a.quantitySold);
 
+    // Include Billed Room / Group Meal Plan & Folio Food from Check-Out GST Invoices
+    // without double-counting Room Service orders already included in those invoices.
+    const gstReport = this.getGstComplianceReport(sDate, eDate);
+    const invoicedStayIds = new Set(
+      this.getInvoices()
+        .map(i => i.stay_id)
+        .filter((sid): sid is string => Boolean(sid))
+    );
+    const invoicedRoomServiceOrders = orders.filter(
+      o => o.target_type === "room" && o.stay_id && invoicedStayIds.has(o.stay_id)
+    );
+    const invoicedRoomServiceGrossPaise = invoicedRoomServiceOrders.reduce(
+      (s, o) => s + Number(o.total_paise || 0),
+      0
+    );
+    const invoicedRoomServiceTaxablePaise = invoicedRoomServiceOrders.reduce(
+      (s, o) => s + Number(o.subtotal_paise || 0),
+      0
+    );
+    const invoicedRoomServiceGstPaise = invoicedRoomServiceOrders.reduce(
+      (s, o) => s + Number(o.tax_paise || 0),
+      0
+    );
+
+    const billedInvoiceFoodTaxablePaise = gstReport.totals.foodTaxablePaise || 0;
+    const billedInvoiceFoodGstPaise = gstReport.totals.foodGstPaise || 0;
+    const billedInvoiceFoodGrossPaise = billedInvoiceFoodTaxablePaise + billedInvoiceFoodGstPaise;
+
+    const additionalInvoiceFoodGrossPaise = Math.max(0, billedInvoiceFoodGrossPaise - invoicedRoomServiceGrossPaise);
+    const additionalInvoiceFoodTaxablePaise = Math.max(0, billedInvoiceFoodTaxablePaise - invoicedRoomServiceTaxablePaise);
+    const additionalInvoiceFoodGstPaise = Math.max(0, billedInvoiceFoodGstPaise - invoicedRoomServiceGstPaise);
+
+    const posOrdersTaxablePaise = orders.reduce((s, o) => s + Number(o.subtotal_paise || 0), 0);
+    const posOrdersGstPaise = orders.reduce((s, o) => s + Number(o.tax_paise || 0), 0);
+
     return {
       startDate: sDate,
       endDate: eDate,
       totalOrdersCount: orders.length,
-      totalRevenuePaise: roomServiceRevenuePaise + directDineInRevenuePaise,
+      totalRevenuePaise: roomServiceRevenuePaise + directDineInRevenuePaise + additionalInvoiceFoodGrossPaise,
+      totalTaxableRevenuePaise: posOrdersTaxablePaise + additionalInvoiceFoodTaxablePaise,
+      totalGstPaise: posOrdersGstPaise + additionalInvoiceFoodGstPaise,
       roomServiceCount,
       roomServiceRevenuePaise,
       directDineInCount,
       directDineInRevenuePaise,
+      billedInvoiceFoodTaxablePaise,
+      billedInvoiceFoodGstPaise,
+      billedInvoiceFoodGrossPaise,
+      additionalInvoiceFoodGrossPaise,
       topSellingItems
     };
   }

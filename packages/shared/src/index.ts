@@ -1228,10 +1228,16 @@ export interface PosAnalyticsDTO {
   endDate: string;
   totalOrdersCount: number;
   totalRevenuePaise: number;
+  totalTaxableRevenuePaise?: number;
+  totalGstPaise?: number;
   roomServiceCount: number;
   roomServiceRevenuePaise: number;
   directDineInCount: number;
   directDineInRevenuePaise: number;
+  billedInvoiceFoodTaxablePaise?: number;
+  billedInvoiceFoodGstPaise?: number;
+  billedInvoiceFoodGrossPaise?: number;
+  additionalInvoiceFoodGrossPaise?: number;
   topSellingItems: MenuItemAnalytics[];
 }
 

@@ -1034,7 +1034,7 @@ export const ReportsPage: React.FC = () => {
 
             {posReport && (
               <div className="space-y-4">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                   <StatTile
                     label="Total F&B Orders"
                     value={posReport.totalOrdersCount}
@@ -1051,8 +1051,14 @@ export const ReportsPage: React.FC = () => {
                     subtext={`${posReport.directDineInCount} table/takeaway`}
                   />
                   <StatTile
+                    label="Billed Room / Group Food"
+                    value={formatPaiseToINR((posReport as any).billedInvoiceFoodGrossPaise || 0)}
+                    subtext={`Taxable: ${formatPaiseToINR((posReport as any).billedInvoiceFoodTaxablePaise || 0)} + GST: ${formatPaiseToINR((posReport as any).billedInvoiceFoodGstPaise || 0)}`}
+                  />
+                  <StatTile
                     label="Total Restaurant Sales"
                     value={formatPaiseToINR(posReport.totalRevenuePaise)}
+                    subtext={`Taxable: ${formatPaiseToINR((posReport as any).totalTaxableRevenuePaise || 0)} + GST: ${formatPaiseToINR((posReport as any).totalGstPaise || 0)}`}
                     highlight
                   />
                 </div>
