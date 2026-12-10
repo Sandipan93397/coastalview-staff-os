@@ -671,17 +671,19 @@ export const ReportsPage: React.FC = () => {
                 <div className="p-4 rounded-xl border border-[#14307a]/20 bg-gradient-to-r from-[#14307a] to-[#1e40af] text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div>
                     <div className="text-[11px] font-bold uppercase tracking-wider text-blue-200">
-                      Combined Total Sales (Hotel Check-Out Invoices + Direct POS + Open Room Service)
+                      Combined Total Sales (Incl. GST — Hotel Invoices + Direct POS + Open Room Service)
                     </div>
                     <div className="text-3xl font-black mt-1">
                       {formatPaiseToINR(totalSalesReport.combined.grandTotalSalesPaise)}
                     </div>
                     <div className="text-xs text-blue-100 mt-1">
-                      Realized (Invoiced + Direct POS):{" "}
-                      <strong>{formatPaiseToINR(totalSalesReport.combined.realizedSalesPaise)}</strong>
-                      {" · "}
-                      Total GST Collected (Invoices):{" "}
+                      Before GST (Taxable):{" "}
+                      <strong>{formatPaiseToINR(totalSalesReport.combined.totalTaxableRevenuePaise)}</strong>
+                      {" + "}
+                      Total GST (Invoices + POS):{" "}
                       <strong>{formatPaiseToINR(totalSalesReport.combined.totalGstCollectedPaise)}</strong>
+                      {" = "}
+                      <strong>{formatPaiseToINR(totalSalesReport.combined.grandTotalSalesPaise)}</strong>
                     </div>
                   </div>
                   <div className="text-left sm:text-right text-xs text-blue-100 space-y-0.5">
@@ -721,7 +723,8 @@ export const ReportsPage: React.FC = () => {
                       {formatPaiseToINR(totalSalesReport.directPos.revenuePaise)}
                     </div>
                     <div className="text-[11px] text-emerald-800 mt-1">
-                      Table &amp; takeaway KOT bills (separate from room check-out invoices)
+                      Before GST: {formatPaiseToINR(totalSalesReport.directPos.taxablePaise || 0)} · GST:{" "}
+                      {formatPaiseToINR(totalSalesReport.directPos.gstPaise || 0)}
                     </div>
                   </div>
 

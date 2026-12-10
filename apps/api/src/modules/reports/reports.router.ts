@@ -422,16 +422,26 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
     return d >= sDate && d <= eDate && o.status !== "cancelled";
   });
 
+  const directPosOrders = ordersInRange.filter(o => o.target_type !== "room");
+  const directPosTaxablePaise = directPosOrders.reduce((s, o) => s + Number(o.subtotal_paise || 0), 0);
+  const directPosGstPaise = directPosOrders.reduce((s, o) => s + Number(o.tax_paise || 0), 0);
+
   const openRoomOrders = ordersInRange.filter(
     o => o.target_type === "room" && (!o.stay_id || !invoicedStayIds.has(o.stay_id))
   );
   const openRoomServiceCount = openRoomOrders.length;
   const openRoomServicePaise = openRoomOrders.reduce((s, o) => s + Number(o.total_paise || 0), 0);
+  const openRoomServiceTaxablePaise = openRoomOrders.reduce((s, o) => s + Number(o.subtotal_paise || 0), 0);
+  const openRoomServiceGstPaise = openRoomOrders.reduce((s, o) => s + Number(o.tax_paise || 0), 0);
 
   const hotelInvoicesGrandTotalPaise = gst.totals.grandTotalPaise || 0;
   const directPosRevenuePaise = pos.directDineInRevenuePaise || 0;
   const combinedTotalSalesPaise =
     hotelInvoicesGrandTotalPaise + directPosRevenuePaise + openRoomServicePaise;
+  const totalGstCollectedPaise =
+    (gst.totals.totalGstPaise || 0) + directPosGstPaise + openRoomServiceGstPaise;
+  const totalTaxableRevenuePaise =
+    (gst.totals.totalTaxablePaise || 0) + directPosTaxablePaise + openRoomServiceTaxablePaise;
 
   const dayMap = new Map<
     string,
@@ -498,6 +508,8 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
     },
     directPos: {
       count: pos.directDineInCount || 0,
+      taxablePaise: directPosTaxablePaise,
+      gstPaise: directPosGstPaise,
       revenuePaise: directPosRevenuePaise
     },
     roomService: {
@@ -509,9 +521,10 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
     combined: {
       realizedSalesPaise: hotelInvoicesGrandTotalPaise + directPosRevenuePaise,
       grandTotalSalesPaise: combinedTotalSalesPaise,
+      totalTaxableRevenuePaise,
       totalFoodAndBeveragePaise: pos.totalRevenuePaise || 0,
       totalAccommodationPaise: gst.totals.accommodationTaxablePaise || 0,
-      totalGstCollectedPaise: gst.totals.totalGstPaise || 0
+      totalGstCollectedPaise
     },
     dailyBreakdown
   };

@@ -442,8 +442,18 @@ export default function ExpensesPage() {
                     <b className="font-mono">{formatINR(pnl.revenue.extrasPaise)}</b>
                   </div>
                   <div className="flex justify-between pt-2 border-t border-neutral-200 font-bold text-sm">
-                    <span>Total Revenue:</span>
+                    <span>Total Revenue (Before GST):</span>
                     <span className="font-mono text-[#14307a]">{formatINR(pnl.revenue.totalRevenuePaise)}</span>
+                  </div>
+                  <div className="flex justify-between text-[11px] text-neutral-600">
+                    <span>+ Output GST (Invoices + POS):</span>
+                    <span className="font-mono">{formatINR(pnl.gstSummary.outputGstPaise)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs font-bold text-emerald-800 bg-emerald-50 px-2 py-1 rounded">
+                    <span>Gross Total Collected (With GST):</span>
+                    <span className="font-mono">
+                      {formatINR(pnl.revenue.totalRevenuePaise + pnl.gstSummary.outputGstPaise)}
+                    </span>
                   </div>
                 </div>
 
@@ -453,7 +463,7 @@ export default function ExpensesPage() {
                     GST Summary (Output vs Input ITC)
                   </b>
                   <div className="flex justify-between">
-                    <span>Output GST (Collected on Invoices):</span>
+                    <span>Output GST (Invoices + Direct POS):</span>
                     <b className="font-mono">{formatINR(pnl.gstSummary.outputGstPaise)}</b>
                   </div>
                   <div className="flex justify-between text-emerald-700">
