@@ -869,7 +869,8 @@ export function listGroupBookings(filters: {
       const gb = g as any;
       const lead = db.findGuestById(gb.lead_guest_id);
       const company = gb.company_id ? (db.data.companies || []).find(c => c.id === gb.company_id) : undefined;
-      const rooms = (db.data.groupRooms || []).filter(r => r.group_booking_id === gb.id && r.status !== "cancelled");
+      const allGroupRooms = (db.data.groupRooms || []).filter(r => r.group_booking_id === gb.id);
+      const rooms = allGroupRooms.filter(r => r.status !== "cancelled");
       const guests = (db.data.groupGuests || []).filter(gg => gg.group_booking_id === gb.id);
       const summary = computeSummaryForGroupRecord(gb, rooms, company);
       return {
@@ -886,12 +887,14 @@ export function listGroupBookings(filters: {
         companyGstin: company?.gstin || null,
         checkInAt: gb.check_in_at,
         checkOutAt: gb.check_out_at,
-        roomsCount: rooms.length,
-        guestsCount: Math.max(guests.length, rooms.reduce((s, r) => s + (r.adults_count || 0) + (r.children_count || 0), 0)),
+        roomsCount: gb.status === "cancelled" ? allGroupRooms.length : rooms.length,
+        guestsCount: Math.max(guests.length, (gb.status === "cancelled" ? allGroupRooms : rooms).reduce((s, r) => s + (r.adults_count || 0) + (r.children_count || 0), 0)),
         totalPaise: summary.grandTotalPaise,
         paidPaise: summary.advancePaidPaise,
         balancePaise: summary.balanceDuePaise,
         isCreditSale: Boolean(gb.is_credit_sale),
+        cancelReason: gb.cancel_reason || null,
+        cancelledAt: gb.cancelled_at || null,
         createdAt: gb.created_at
       };
     });
@@ -1320,13 +1323,20 @@ export function cancelGroupBooking(groupId: string, reason: string, staffUserId?
   if (!reason || !reason.trim()) throw new Error("Cancellation reason is required.");
   const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
   if (!gb) throw new Error("Group booking not found.");
-  if (["checked_in", "checked_out"].includes(gb.status)) {
+  if (["checked_in", "partly_checked_in", "checked_out"].includes(gb.status)) {
     throw new Error("Cannot cancel a group that is already checked in or checked out.");
+  }
+  if (gb.status === "cancelled") {
+    throw new Error("Group booking is already cancelled.");
   }
 
   const now = new Date().toISOString();
   const prev = gb.status;
+  const trimmedReason = reason.trim();
   gb.status = "cancelled";
+  gb.cancel_reason = trimmedReason;
+  gb.cancelled_at = now;
+  gb.cancelled_by_user_id = staffUserId || null;
   gb.updated_at = now;
 
   const rooms = (db.data.groupRooms || []).filter(r => r.group_booking_id === groupId);
@@ -1338,13 +1348,31 @@ export function cancelGroupBooking(groupId: string, reason: string, staffUserId?
     }
   }
   if (gb.reservation_id) {
-    const res = db.findReservationById(gb.reservation_id);
-    if (res) res.status = "cancelled";
+    const res = db.findReservationById(gb.reservation_id) as any;
+    if (res) {
+      res.status = "cancelled";
+      res.cancel_reason = trimmedReason;
+      res.updated_at = now;
+    }
+    for (const rr of db.data.reservationRooms.filter(x => x.reservation_id === gb.reservation_id)) {
+      rr.status = "cancelled";
+    }
+  }
+  for (const m of (db.data.groupMeals || []) as any[]) {
+    if (m.group_booking_id === groupId && !["served", "cancelled"].includes(m.status)) {
+      m.status = "cancelled";
+      m.cancel_reason = trimmedReason;
+    }
+  }
+  for (const s of (db.data.groupServices || []) as any[]) {
+    if (s.group_booking_id === groupId && !["done", "cancelled"].includes(s.status)) {
+      s.status = "cancelled";
+    }
   }
 
-  appendStatusHistory(groupId, prev, "cancelled", staffUserId, reason.trim());
+  appendStatusHistory(groupId, prev, "cancelled", staffUserId, trimmedReason);
   db.save();
-  logAudit({ userId: staffUserId, action: "group_booking:cancelled", entityType: "group_booking", entityId: groupId, reason: reason.trim() });
+  logAudit({ userId: staffUserId, action: "group_booking:cancelled", entityType: "group_booking", entityId: groupId, reason: trimmedReason });
   return getGroupBookingDetail(groupId);
 }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { CancelGroupBookingModal, CancelGroupTarget } from "../components/CancelGroupBookingModal";
 import { GstRateMode, parseGstOverridePercent } from "@coastal-view/shared";
 import {
   ArrowLeft,
@@ -104,6 +105,7 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [checkoutGstRateMode, setCheckoutGstRateMode] = useState<GstRateMode>("auto");
   const [checkoutPreviewPricing, setCheckoutPreviewPricing] = useState<any | null>(null);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
+  const [cancelModalGroup, setCancelModalGroup] = useState<CancelGroupTarget | null>(null);
 
   // Document / Invoice Preview Modal State
   const [previewDoc, setPreviewDoc] = useState<{
@@ -510,6 +512,23 @@ export const GroupBookingDetailPage: React.FC = () => {
               Check-In Group
             </button>
           )}
+          {!["checked_in", "partly_checked_in", "checked_out", "cancelled"].includes(group.status) && (
+            <button
+              onClick={() =>
+                setCancelModalGroup({
+                  id: group.id,
+                  groupCode: group.group_code,
+                  groupName: group.group_name,
+                  companyName: company?.name || null,
+                  leadGuestName: leadGuest?.fullName || null,
+                  roomsCount: rooms.filter((r: any) => r.status !== "cancelled").length
+                })
+              }
+              className="px-3 py-2 text-xs font-bold rounded-lg bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1"
+            >
+              <X size={14} /> Cancel Group
+            </button>
+          )}
           {["partly_checked_in", "checked_in"].includes(group.status) && (
             <button
               onClick={() => {
@@ -547,6 +566,11 @@ export const GroupBookingDetailPage: React.FC = () => {
 
       {msg && <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-lg">{msg}</div>}
       {err && <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg">{err}</div>}
+      {group.status === "cancelled" && (
+        <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-lg font-semibold">
+          Group booking cancelled{(group as any).cancel_reason ? ` — Reason: ${(group as any).cancel_reason}` : ""}.
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -2197,6 +2221,15 @@ export const GroupBookingDetailPage: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Cancel Group Booking Modal */}
+      <CancelGroupBookingModal
+        group={cancelModalGroup}
+        onClose={() => setCancelModalGroup(null)}
+        onCancelled={async (_data, cancelledReason) => {
+          setMsg(`Group booking cancelled (${cancelledReason}). Rooms released back to inventory.`);
+          await loadDetail();
+        }}
+      />
     </div>
   );
 };

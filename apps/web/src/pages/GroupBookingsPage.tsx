@@ -11,7 +11,8 @@ import {
   parseGstOverridePercent,
   validateGstin
 } from "@coastal-view/shared";
-import { Users, Plus, Search, Download, Sparkles, Check, ChevronRight, ChevronLeft, AlertTriangle } from "lucide-react";
+import { Users, Plus, Search, Download, Sparkles, Check, ChevronRight, ChevronLeft, AlertTriangle, XCircle } from "lucide-react";
+import { CancelGroupBookingModal, CancelGroupTarget } from "../components/CancelGroupBookingModal";
 
 function fmtRs(paise: number): string {
   return `₹${(Number(paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -54,6 +55,8 @@ export const GroupBookingsPage: React.FC = () => {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [cancelGroupTarget, setCancelGroupTarget] = useState<CancelGroupTarget | null>(null);
+  const [cancelBanner, setCancelBanner] = useState<string | null>(null);
 
   // Reference data
   const [roomTypes, setRoomTypes] = useState<any[]>([]);
@@ -484,6 +487,12 @@ export const GroupBookingsPage: React.FC = () => {
         </button>
       </div>
 
+      {cancelBanner && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+          {cancelBanner}
+        </div>
+      )}
+
       {/* Group List */}
       <div className="bg-white rounded-xl border border-[#e1d8c6] overflow-hidden">
         {loading ? (
@@ -502,6 +511,7 @@ export const GroupBookingsPage: React.FC = () => {
                   <th className="p-3">Total</th>
                   <th className="p-3">Balance</th>
                   <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#e1d8c6]/60">
@@ -525,9 +535,39 @@ export const GroupBookingsPage: React.FC = () => {
                     <td className="p-3 font-semibold">{fmtRs(g.totalPaise)}</td>
                     <td className="p-3 font-semibold text-amber-700">{fmtRs(g.balancePaise)}</td>
                     <td className="p-3">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-blue-100 text-blue-800">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        g.status === "cancelled" ? "bg-rose-100 text-rose-800" :
+                        g.status === "checked_out" ? "bg-slate-200 text-slate-800" :
+                        ["checked_in", "partly_checked_in"].includes(g.status) ? "bg-emerald-100 text-emerald-800" :
+                        "bg-blue-100 text-blue-800"
+                      }`}>
                         {String(g.status).replace(/_/g, " ")}
                       </span>
+                      {g.status === "cancelled" && g.cancelReason && (
+                        <div className="text-[10px] text-rose-600 mt-0.5 max-w-[180px] truncate" title={g.cancelReason}>
+                          {g.cancelReason}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3 text-right" onClick={e => e.stopPropagation()}>
+                      {!["checked_in", "partly_checked_in", "checked_out", "cancelled"].includes(g.status) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCancelGroupTarget({
+                              id: g.id,
+                              groupCode: g.groupCode,
+                              groupName: g.groupName,
+                              companyName: g.companyName,
+                              leadGuestName: g.leadGuestName,
+                              roomsCount: g.roomsCount
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[11px]"
+                        >
+                          <XCircle size={12} /> Cancel
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1113,6 +1153,18 @@ export const GroupBookingsPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Cancel Group Booking Modal */}
+      <CancelGroupBookingModal
+        group={cancelGroupTarget}
+        onClose={() => setCancelGroupTarget(null)}
+        onCancelled={async (_data, cancelledReason) => {
+          const code = cancelGroupTarget?.groupCode || "";
+          setCancelBanner(`Group booking ${code} cancelled (${cancelledReason}). Rooms released to inventory.`);
+          setTimeout(() => setCancelBanner(null), 5000);
+          await fetchGroups();
+        }}
+      />
     </div>
   );
 };

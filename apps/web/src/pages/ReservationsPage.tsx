@@ -3,6 +3,11 @@ import { useNavigate } from "react-router-dom";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { Dialog } from "../components/ui/Dialog";
+import {
+  CancelGroupBookingModal,
+  CancelGroupTarget,
+  GROUP_CANCEL_REASON_OPTIONS
+} from "../components/CancelGroupBookingModal";
 import { formatPaiseToINR } from "@coastal-view/shared";
 import {
   Calendar,
@@ -130,6 +135,7 @@ export const ReservationsPage: React.FC = () => {
   const [extendModalRes, setExtendModalRes] = useState<ReservationItem | null>(null);
   const [changeRoomModalRes, setChangeRoomModalRes] = useState<ReservationItem | null>(null);
   const [cancelModalRes, setCancelModalRes] = useState<ReservationItem | null>(null);
+  const [cancelGroupTarget, setCancelGroupTarget] = useState<CancelGroupTarget | null>(null);
 
   // Form states
   const [availableRoomsList, setAvailableRoomsList] = useState<any[]>([]);
@@ -179,6 +185,7 @@ export const ReservationsPage: React.FC = () => {
   const [extendDate, setExtendDate] = useState("");
   const [targetRoomId, setTargetRoomId] = useState("");
   const [changeRoomReason, setChangeRoomReason] = useState("");
+  const [cancelReasonOption, setCancelReasonOption] = useState("");
   const [cancelReason, setCancelReason] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -751,11 +758,35 @@ export const ReservationsPage: React.FC = () => {
                       <span>Total: <strong>{formatPaiseToINR(gb.totalPaise)}</strong></span>
                       <span className="text-amber-700 font-semibold">Balance: {formatPaiseToINR(gb.balancePaise)}</span>
                     </div>
+                    {gb.status === "cancelled" && gb.cancelReason && (
+                      <div className="text-[11px] text-rose-600 font-medium">
+                        Cancellation reason: {gb.cancelReason}
+                      </div>
+                    )}
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {!["checked_out", "cancelled"].includes(gb.status) && (
                       <Button size="sm" variant="secondary" onClick={() => openEditGroupModal(gb.id)}>
                         <Edit2 className="w-3.5 h-3.5 mr-1" /> Edit
+                      </Button>
+                    )}
+                    {!["checked_in", "partly_checked_in", "checked_out", "cancelled"].includes(gb.status) && (
+                      <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() =>
+                          setCancelGroupTarget({
+                            id: gb.id,
+                            groupCode: gb.groupCode,
+                            groupName: gb.groupName,
+                            companyName: gb.companyName,
+                            leadGuestName: gb.leadGuestName,
+                            roomsCount: gb.roomsCount
+                          })
+                        }
+                        className="text-xs flex items-center gap-1"
+                      >
+                        <XCircle className="w-3.5 h-3.5" /> Cancel
                       </Button>
                     )}
                     <Button size="sm" variant="primary" onClick={() => navigate(`/group-bookings/${gb.id}`)}>
@@ -1031,6 +1062,7 @@ export const ReservationsPage: React.FC = () => {
                           size="sm"
                           variant="destructive"
                           onClick={() => {
+                            setCancelReasonOption("");
                             setCancelReason("");
                             setCancelModalRes(res);
                           }}
@@ -1727,6 +1759,28 @@ export const ReservationsPage: React.FC = () => {
           </p>
 
           <div>
+            <label className="text-xs font-bold text-gray-700 block mb-1">Reason Option</label>
+            <select
+              value={cancelReasonOption}
+              onChange={e => {
+                const val = e.target.value;
+                setCancelReasonOption(val);
+                if (val && val !== "__other__") setCancelReason(val);
+                else if (val === "__other__") setCancelReason("");
+              }}
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+            >
+              <option value="">-- Choose a reason option --</option>
+              {GROUP_CANCEL_REASON_OPTIONS.map(opt => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+              <option value="__other__">Other (write custom reason)</option>
+            </select>
+          </div>
+
+          <div>
             <label className="text-xs font-bold text-gray-700 block mb-1">Cancellation Reason *</label>
             <textarea
               required
@@ -1748,6 +1802,18 @@ export const ReservationsPage: React.FC = () => {
           </div>
         </form>
       </Dialog>
+
+      {/* CANCEL GROUP MODAL */}
+      <CancelGroupBookingModal
+        group={cancelGroupTarget}
+        onClose={() => setCancelGroupTarget(null)}
+        onCancelled={async (_data, cancelledReason) => {
+          const code = cancelGroupTarget?.groupCode || "";
+          setActionSuccess(`Group booking ${code} cancelled (${cancelledReason}). Rooms released to inventory.`);
+          setTimeout(() => setActionSuccess(null), 5000);
+          await Promise.all([fetchGroupBookings(), fetchReservations(), fetchCalendar()]);
+        }}
+      />
 
       {/* EDIT MODAL — ALL RESERVATION INFORMATION EDITABLE */}
       <Dialog

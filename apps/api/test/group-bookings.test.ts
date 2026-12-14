@@ -253,4 +253,87 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
     expect(idPdf.buffer.subarray(0, 4).toString()).toBe("%PDF");
     expect(generateGroupCode()).toMatch(/^GRP-\d{8}-\d{4}$/);
   });
+
+  it("7. Cancels a group booking with required reason, releases rooms, blocks re-cancel/checked-in cancel", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const room = db.getRooms()[0];
+
+    const created = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Cancel Test Group", mobile: "9830001122" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "phone",
+        checkInAt: "2026-12-26T12:00:00+05:30",
+        checkOutAt: "2026-12-27T09:30:00+05:30",
+        rooms: [{ roomId: room.id }]
+      },
+      manager.userId
+    );
+    const groupId = created.group.id;
+
+    // Missing reason returns 400
+    const missingRes = await request(app)
+      .post(`/api/v1/group-bookings/${groupId}/cancel`)
+      .set("Cookie", manager.cookie)
+      .send({ reason: "   " });
+    expect(missingRes.status).toBe(400);
+
+    // Valid cancel succeeds and releases room lock
+    const cancelRes = await request(app)
+      .post(`/api/v1/group-bookings/${groupId}/cancel`)
+      .set("Cookie", manager.cookie)
+      .send({ reason: "Guest / group cancelled travel plans" });
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.body.group.status).toBe("cancelled");
+    expect(cancelRes.body.group.cancel_reason).toBe("Guest / group cancelled travel plans");
+
+    // Listing exposes cancelReason & original roomsCount
+    const listRes = await request(app)
+      .get("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie);
+    expect(listRes.status).toBe(200);
+    const listed = listRes.body.groups.find((g: any) => g.id === groupId);
+    expect(listed.status).toBe("cancelled");
+    expect(listed.cancelReason).toBe("Guest / group cancelled travel plans");
+    expect(listed.roomsCount).toBe(1);
+
+    // Room is immediately available to book again for same dates
+    const availRes = await request(app)
+      .get("/api/v1/group-bookings/availability?checkInDate=2026-12-26&checkOutDate=2026-12-27")
+      .set("Cookie", manager.cookie);
+    expect(availRes.status).toBe(200);
+    const roomAvail = availRes.body.rooms.find((r: any) => r.roomId === room.id);
+    expect(roomAvail.available).toBe(true);
+
+    // Re-cancelling fails
+    const reCancelRes = await request(app)
+      .post(`/api/v1/group-bookings/${groupId}/cancel`)
+      .set("Cookie", manager.cookie)
+      .send({ reason: "Duplicate cancel" });
+    expect(reCancelRes.status).toBe(400);
+
+    // Checked-in group cannot be cancelled
+    const checkedInGroup = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Checked In Group", mobile: "9830001123" },
+        billToType: "lead_guest",
+        purpose: "tour",
+        source: "phone",
+        checkInAt: "2026-12-28T12:00:00+05:30",
+        checkOutAt: "2026-12-29T09:30:00+05:30",
+        rooms: [{ roomId: room.id }]
+      },
+      manager.userId
+    );
+    checkInGroup(checkedInGroup.group.id, { skipIdReason: "Desk check" }, manager.userId);
+
+    const checkedInCancelRes = await request(app)
+      .post(`/api/v1/group-bookings/${checkedInGroup.group.id}/cancel`)
+      .set("Cookie", manager.cookie)
+      .send({ reason: "Too late" });
+    expect(checkedInCancelRes.status).toBe(400);
+  });
 });
