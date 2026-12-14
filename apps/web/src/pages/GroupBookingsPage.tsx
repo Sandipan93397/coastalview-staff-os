@@ -11,8 +11,9 @@ import {
   parseGstOverridePercent,
   validateGstin
 } from "@coastal-view/shared";
-import { Users, Plus, Search, Download, Sparkles, Check, ChevronRight, ChevronLeft, AlertTriangle, XCircle } from "lucide-react";
+import { Users, Plus, Search, Download, Sparkles, Check, ChevronRight, ChevronLeft, AlertTriangle, XCircle, Trash2 } from "lucide-react";
 import { CancelGroupBookingModal, CancelGroupTarget } from "../components/CancelGroupBookingModal";
+import { DeleteBookingConfirmModal, DeleteBookingTarget } from "../components/DeleteBookingConfirmModal";
 
 function fmtRs(paise: number): string {
   return `₹${(Number(paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -56,6 +57,7 @@ export const GroupBookingsPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState("all");
   const [wizardOpen, setWizardOpen] = useState(false);
   const [cancelGroupTarget, setCancelGroupTarget] = useState<CancelGroupTarget | null>(null);
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<DeleteBookingTarget | null>(null);
   const [cancelBanner, setCancelBanner] = useState<string | null>(null);
 
   // Reference data
@@ -550,24 +552,43 @@ export const GroupBookingsPage: React.FC = () => {
                       )}
                     </td>
                     <td className="p-3 text-right" onClick={e => e.stopPropagation()}>
-                      {!["checked_in", "partly_checked_in", "checked_out", "cancelled"].includes(g.status) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCancelGroupTarget({
-                              id: g.id,
-                              groupCode: g.groupCode,
-                              groupName: g.groupName,
-                              companyName: g.companyName,
-                              leadGuestName: g.leadGuestName,
-                              roomsCount: g.roomsCount
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[11px]"
-                        >
-                          <XCircle size={12} /> Cancel
-                        </button>
-                      )}
+                      <div className="inline-flex items-center gap-1.5 justify-end">
+                        {!["checked_in", "partly_checked_in", "checked_out", "cancelled"].includes(g.status) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCancelGroupTarget({
+                                id: g.id,
+                                groupCode: g.groupCode,
+                                groupName: g.groupName,
+                                companyName: g.companyName,
+                                leadGuestName: g.leadGuestName,
+                                roomsCount: g.roomsCount
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[11px]"
+                          >
+                            <XCircle size={12} /> Cancel
+                          </button>
+                        )}
+                        {!["checked_in", "partly_checked_in", "checked_out"].includes(g.status) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteGroupTarget({
+                                kind: "group",
+                                id: g.id,
+                                label: `${g.groupCode} (${g.companyName || g.leadGuestName})`,
+                                advancePaise: Number(g.paidPaise || 0)
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[11px]"
+                            title="Permanently delete group reservation"
+                          >
+                            <Trash2 size={12} /> Delete
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1161,6 +1182,17 @@ export const GroupBookingsPage: React.FC = () => {
         onCancelled={async (_data, cancelledReason) => {
           const code = cancelGroupTarget?.groupCode || "";
           setCancelBanner(`Group booking ${code} cancelled (${cancelledReason}). Rooms released to inventory.`);
+          setTimeout(() => setCancelBanner(null), 5000);
+          await fetchGroups();
+        }}
+      />
+
+      {/* Delete Group Booking Modal */}
+      <DeleteBookingConfirmModal
+        target={deleteGroupTarget}
+        onClose={() => setDeleteGroupTarget(null)}
+        onDeleted={async (_data, deletedTarget) => {
+          setCancelBanner(`Group booking "${deletedTarget.label}" deleted cleanly.`);
           setTimeout(() => setCancelBanner(null), 5000);
           await fetchGroups();
         }}

@@ -483,6 +483,32 @@ reservationsRouter.post("/:id/cancel", requireAuth, requirePermission(Permission
   }
 });
 
+// 7b. Delete individual reservation (removes booking, room locks, and linked advances)
+reservationsRouter.delete("/:id", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
+  const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
+  const existing = db.findReservationById(reservationId);
+  if (!existing) {
+    return res.status(404).json({ error: "Reservation not found." });
+  }
+
+  try {
+    const result = db.deleteReservation(reservationId);
+    logAudit({
+      userId: req.user?.id,
+      action: "reservation:deleted",
+      entityType: "reservation",
+      entityId: reservationId,
+      reason: req.body?.reason || `Deleted reservation ${result.bookingReference || reservationId} (Advance removed: ₹${(result.removedAdvancePaise / 100).toFixed(2)})`
+    });
+    res.json({
+      ...result,
+      message: "Reservation deleted successfully."
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || "Failed to delete reservation." });
+  }
+});
+
 // 8. Extend reservation stay dates
 reservationsRouter.post("/:id/extend", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
   const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);

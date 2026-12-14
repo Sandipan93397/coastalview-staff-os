@@ -737,6 +737,7 @@ export function createGroupBooking(payload: CreateGroupBookingPayload, staffUser
     db.data.externalPayments.push({
       id: "pay_" + crypto.randomUUID(),
       group_booking_id: groupId,
+      reservation_id: reservationId || groupId,
       booking_reference: groupCode,
       amount_paise: groupRecord.advance_paid_paise,
       payment_mode: groupRecord.payment_mode,
@@ -1386,6 +1387,101 @@ export function cancelGroupBooking(groupId: string, reason: string, staffUserId?
   return getGroupBookingDetail(groupId);
 }
 
+export function deleteGroupBooking(groupId: string, staffUserId?: string, reason?: string) {
+  ensureGroupCollections();
+  const idx = db.data.groupBookings.findIndex(g => g.id === groupId);
+  if (idx === -1) throw new Error("Group booking not found.");
+  const gb = db.data.groupBookings[idx] as any;
+
+  if (["checked_in", "partly_checked_in"].includes(gb.status)) {
+    throw new Error("Cannot delete a group booking while rooms are checked in. Please check out first.");
+  }
+  const hasActiveStay = (db.data.stays || []).some(
+    s => s.group_booking_id === groupId && s.status === "active"
+  );
+  if (hasActiveStay) {
+    throw new Error("Cannot delete a group booking with active stays.");
+  }
+  const hasInvoice = (db.data.invoices || []).some(i => (i as any).group_booking_id === groupId);
+  if (gb.status === "checked_out" || hasInvoice) {
+    throw new Error("Cannot delete a checked-out group booking with an issued invoice.");
+  }
+
+  const groupCode = gb.group_code || null;
+  const linkedResId = gb.reservation_id || null;
+  const removedAdvancePaise = Math.max(0, Number(gb.advance_paid_paise || 0));
+
+  db.data.groupBookings.splice(idx, 1);
+
+  const removedRoomIds = new Set(
+    (db.data.groupRooms || []).filter(r => r.group_booking_id === groupId).map(r => r.id)
+  );
+  const removedResRoomIds = new Set(
+    (db.data.groupRooms || [])
+      .filter(r => r.group_booking_id === groupId && r.reservation_room_id)
+      .map(r => r.reservation_room_id!)
+  );
+  db.data.groupRooms = (db.data.groupRooms || []).filter(r => r.group_booking_id !== groupId);
+  db.data.groupGuests = (db.data.groupGuests || []).filter(gg => gg.group_booking_id !== groupId);
+
+  const removedMemberIds = new Set(
+    (db.data.groupMembers || []).filter(m => m.group_booking_id === groupId).map(m => m.id)
+  );
+  db.data.groupMembers = (db.data.groupMembers || []).filter(m => m.group_booking_id !== groupId);
+  db.data.memberDocuments = (db.data.memberDocuments || []).filter(
+    (d: any) => !removedMemberIds.has(d.member_id) && d.group_booking_id !== groupId
+  );
+  db.data.memberUploadLinks = (db.data.memberUploadLinks || []).filter(
+    (l: any) => l.group_booking_id !== groupId
+  );
+
+  db.data.groupPaymentSchedule = (db.data.groupPaymentSchedule || []).filter(p => p.group_booking_id !== groupId);
+  db.data.groupFolioRules = (db.data.groupFolioRules || []).filter(fr => fr.group_booking_id !== groupId);
+  db.data.groupStatusHistory = (db.data.groupStatusHistory || []).filter(h => h.group_booking_id !== groupId);
+  db.data.groupDocuments = (db.data.groupDocuments || []).filter(d => d.group_booking_id !== groupId);
+
+  const removedMealIds = new Set(
+    (db.data.groupMeals || []).filter((m: any) => m.group_booking_id === groupId).map((m: any) => m.id)
+  );
+  db.data.groupMeals = (db.data.groupMeals || []).filter((m: any) => m.group_booking_id !== groupId);
+  db.data.groupMealItems = (db.data.groupMealItems || []).filter((mi: any) => !removedMealIds.has(mi.group_meal_id));
+  db.data.groupServices = (db.data.groupServices || []).filter((s: any) => s.group_booking_id !== groupId);
+  db.data.groupTasks = (db.data.groupTasks || []).filter((t: any) => t.group_booking_id !== groupId);
+
+  if (linkedResId) {
+    db.data.reservations = db.data.reservations.filter(r => r.id !== linkedResId);
+  }
+  db.data.reservationRooms = (db.data.reservationRooms || []).filter(
+    rr => (!linkedResId || rr.reservation_id !== linkedResId) && !removedResRoomIds.has(rr.id) && !removedRoomIds.has(rr.id)
+  );
+
+  const beforePayCount = (db.data.externalPayments || []).length;
+  db.data.externalPayments = (db.data.externalPayments || []).filter((p: any) => {
+    if (p.group_booking_id === groupId) return false;
+    if (linkedResId && p.reservation_id === linkedResId) return false;
+    if (groupCode && p.booking_reference === groupCode) return false;
+    return true;
+  });
+  const removedPaymentsCount = beforePayCount - (db.data.externalPayments || []).length;
+
+  db.save();
+  logAudit({
+    userId: staffUserId,
+    action: "group_booking:deleted",
+    entityType: "group_booking",
+    entityId: groupId,
+    reason: reason?.trim() || `Deleted group booking ${groupCode || groupId} (Advance removed: ₹${(removedAdvancePaise / 100).toFixed(2)})`
+  });
+
+  return {
+    success: true,
+    deletedGroupId: groupId,
+    groupCode,
+    removedAdvancePaise,
+    removedPaymentsCount
+  };
+}
+
 export function addGroupRoom(
   groupId: string,
   roomInput: {
@@ -1910,6 +2006,7 @@ export function recordGroupPayment(
   const payment = {
     id: "pay_" + crypto.randomUUID(),
     group_booking_id: groupId,
+    reservation_id: gb.reservation_id || groupId,
     booking_reference: gb.group_code,
     amount_paise: amount,
     payment_mode: payload.paymentMode || "Cash",

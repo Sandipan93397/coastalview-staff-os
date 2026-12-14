@@ -296,7 +296,7 @@ async function hydrateFromPostgres(targetDb: MemoryDbClient, client: pg.PoolClie
     targetDb.data.invoices = mergeById(targetDb.data.invoices, pgInvoices);
   }
 
-  if (payRes.rows.length > 0) {
+  if (payRes.rows.length > 0 && !loadedKeys.has("externalPayments")) {
     const pgPayments = payRes.rows.map((p: any) => ({
       ...p,
       amount_paise: Number(p.amount_paise ?? 0),

@@ -284,4 +284,76 @@ describe("Tile 1: Reservations Module & Availability Matrix Tests", () => {
       expect(audit.length).toBeGreaterThan(0);
     });
   });
+
+  describe("8. Delete Reservation and Exclude Advance from Sales Reports", () => {
+    it("deletes individual reservation, removes linked advance payment from flash report, and releases room lock", async () => {
+      const listRes = await request(app).get("/api/v1/reservations").set("Cookie", receptionCookie);
+      const roomId = listRes.body.reservations.find((r: any) => r.rooms?.length > 0)?.rooms?.[0]?.roomId || "rm_106";
+
+      // Create fresh reservation with advance and external payment record
+      const createRes = await request(app)
+        .post("/api/v1/reservations")
+        .set("Cookie", receptionCookie)
+        .send({
+          guestName: "Delete Individual Test",
+          mobile: "+919876500111",
+          roomId,
+          checkInDate: "2026-12-27",
+          checkOutDate: "2026-12-29",
+          advancePaidPaise: 150000,
+          paymentMode: "UPI"
+        });
+      expect(createRes.status).toBe(201);
+      const reservationId = createRes.body.reservationId;
+
+      db.data.externalPayments.push({
+        id: "pay_ind_delete_test",
+        reservation_id: reservationId,
+        gateway_reference: "upi_ind_1500",
+        amount_paise: 150000,
+        payment_mode: "UPI",
+        verified: true,
+        created_at: new Date().toISOString()
+      } as any);
+
+      const istToday = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+      const beforeFlash = await request(app)
+        .get(`/api/v1/reports/daily-flash?date=${istToday}`)
+        .set("Cookie", managerCookie);
+      const beforeTotal = beforeFlash.body.report.collections.totalCollectionsPaise;
+      expect(beforeTotal).toBeGreaterThanOrEqual(150000);
+
+      // Delete individual reservation
+      const delRes = await request(app)
+        .delete(`/api/v1/reservations/${reservationId}`)
+        .set("Cookie", receptionCookie)
+        .send({ reason: "Duplicate test booking" });
+      expect(delRes.status).toBe(200);
+      expect(delRes.body.success).toBe(true);
+      expect(delRes.body.removedAdvancePaise).toBe(150000);
+      expect(delRes.body.removedPaymentsCount).toBe(1);
+
+      // Verify advance payment is removed from Daily Flash collections & reservation list
+      const afterFlash = await request(app)
+        .get(`/api/v1/reports/daily-flash?date=${istToday}`)
+        .set("Cookie", managerCookie);
+      expect(afterFlash.body.report.collections.totalCollectionsPaise).toBe(beforeTotal - 150000);
+
+      const afterList = await request(app).get("/api/v1/reservations?status=all").set("Cookie", receptionCookie);
+      expect(afterList.body.reservations.some((r: any) => r.id === reservationId)).toBe(false);
+
+      // Verify room is released cleanly
+      const rebookRes = await request(app)
+        .post("/api/v1/reservations")
+        .set("Cookie", receptionCookie)
+        .send({
+          guestName: "Rebooked After Delete",
+          mobile: "+919876500112",
+          roomId,
+          checkInDate: "2026-12-27",
+          checkOutDate: "2026-12-29"
+        });
+      expect(rebookRes.status).toBe(201);
+    });
+  });
 });

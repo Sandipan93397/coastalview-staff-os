@@ -5316,8 +5316,27 @@ export class MemoryDbClient {
       addCollection(inferredMode, ord.total_paise);
     }
 
-    // Include external website payments if any today
-    const extPayments = (this.data.externalPayments || []).filter(p => isOnIstDate(p.created_at));
+    // Include external payments (website & group advances) only for non-cancelled, non-deleted bookings
+    const existingGroupIds = new Set((this.data.groupBookings || []).map((g: any) => g.id));
+    const cancelledGroupIds = new Set(
+      (this.data.groupBookings || []).filter((g: any) => g.status === "cancelled").map((g: any) => g.id)
+    );
+    const existingReservationIds = new Set((this.data.reservations || []).map(r => r.id));
+    const cancelledReservationIds = new Set(
+      (this.data.reservations || []).filter(r => r.status === "cancelled").map(r => r.id)
+    );
+    const extPayments = (this.data.externalPayments || []).filter(p => {
+      if (!isOnIstDate(p.created_at)) return false;
+      const ep = p as any;
+      if (ep.is_deleted) return false;
+      if (ep.group_booking_id && (!existingGroupIds.has(ep.group_booking_id) || cancelledGroupIds.has(ep.group_booking_id))) {
+        return false;
+      }
+      if (ep.reservation_id && ep.reservation_id !== "unknown" && (!existingReservationIds.has(ep.reservation_id) || cancelledReservationIds.has(ep.reservation_id))) {
+        return false;
+      }
+      return true;
+    });
     for (const ep of extPayments) {
       addCollection(ep.payment_mode, ep.amount_paise);
     }
@@ -7004,6 +7023,74 @@ export class MemoryDbClient {
     res.updated_at = now.toISOString();
     this.save();
     return { success: true, cancellationFeePaise: feePaise };
+  }
+
+  deleteReservation(resId: string): {
+    success: boolean;
+    deletedReservationId: string;
+    bookingReference: string | null;
+    removedAdvancePaise: number;
+    removedPaymentsCount: number;
+  } {
+    const idx = this.data.reservations.findIndex(r => r.id === resId);
+    if (idx === -1) throw new Error("Reservation not found");
+    const res = this.data.reservations[idx] as any;
+
+    const isLinkedGroup = (this.data.groupBookings || []).some((g: any) => g.reservation_id === resId);
+    if (isLinkedGroup) {
+      throw new Error("Group booking reservations must be deleted from Group Reservations.");
+    }
+
+    const activeStay = (this.data.stays || []).find(
+      s => s.reservation_id === resId && s.status === "active"
+    );
+    if (res.status === "checked_in" || activeStay) {
+      throw new Error("Checked-in reservation cannot be deleted; please check out first.");
+    }
+
+    const linkedInvoice = (this.data.invoices || []).find(i => {
+      if ((i as any).reservation_id === resId) return true;
+      const stay = (this.data.stays || []).find(s => s.id === i.stay_id);
+      return Boolean(stay && stay.reservation_id === resId);
+    });
+    if (res.status === "checked_out" || linkedInvoice) {
+      throw new Error("Checked-out reservation with an issued invoice cannot be deleted.");
+    }
+
+    const removedAdvancePaise = Math.max(
+      0,
+      Number(res.advancePaidPaise ?? res.advance_paid_paise ?? 0)
+    );
+    const bookingReference = res.booking_reference || null;
+
+    this.data.reservations.splice(idx, 1);
+    this.data.reservationRooms = (this.data.reservationRooms || []).filter(
+      rr => rr.reservation_id !== resId
+    );
+
+    const beforePayCount = (this.data.externalPayments || []).length;
+    this.data.externalPayments = (this.data.externalPayments || []).filter((p: any) => {
+      if (p.reservation_id === resId) return false;
+      if (bookingReference && p.booking_reference === bookingReference) return false;
+      if (res.external_reference && p.booking_reference === res.external_reference) return false;
+      return true;
+    });
+    const removedPaymentsCount = beforePayCount - (this.data.externalPayments || []).length;
+
+    for (const ob of (this.data.onlineBookingRequests || []) as any[]) {
+      if (ob.assigned_reservation_id === resId) {
+        ob.assigned_reservation_id = null;
+      }
+    }
+
+    this.save();
+    return {
+      success: true,
+      deletedReservationId: resId,
+      bookingReference,
+      removedAdvancePaise,
+      removedPaymentsCount
+    };
   }
 
   extendReservation(resId: string, newCheckOutDate: string): { success: boolean; newCheckOutDate: string; additionalNights: number; additionalPaise: number } {

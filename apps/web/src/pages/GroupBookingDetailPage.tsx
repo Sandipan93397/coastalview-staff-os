@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { CancelGroupBookingModal, CancelGroupTarget } from "../components/CancelGroupBookingModal";
+import { DeleteBookingConfirmModal, DeleteBookingTarget } from "../components/DeleteBookingConfirmModal";
 import { GstRateMode, parseGstOverridePercent } from "@coastal-view/shared";
 import {
   ArrowLeft,
@@ -16,6 +17,7 @@ import {
   Receipt,
   ShieldAlert,
   Sparkles,
+  Trash2,
   Upload,
   Users,
   Utensils,
@@ -106,6 +108,7 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [checkoutPreviewPricing, setCheckoutPreviewPricing] = useState<any | null>(null);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [cancelModalGroup, setCancelModalGroup] = useState<CancelGroupTarget | null>(null);
+  const [deleteTargetGroup, setDeleteTargetGroup] = useState<DeleteBookingTarget | null>(null);
 
   // Document / Invoice Preview Modal State
   const [previewDoc, setPreviewDoc] = useState<{
@@ -527,6 +530,21 @@ export const GroupBookingDetailPage: React.FC = () => {
               className="px-3 py-2 text-xs font-bold rounded-lg bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1"
             >
               <X size={14} /> Cancel Group
+            </button>
+          )}
+          {!["checked_in", "partly_checked_in", "checked_out"].includes(group.status) && (
+            <button
+              onClick={() =>
+                setDeleteTargetGroup({
+                  kind: "group",
+                  id: group.id,
+                  label: `${group.group_code} (${company?.name || leadGuest?.fullName || group.group_name})`,
+                  advancePaise: Number(pricing?.advancePaidPaise || group.advance_paid_paise || 0)
+                })
+              }
+              className="px-3 py-2 text-xs font-bold rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 flex items-center gap-1"
+            >
+              <Trash2 size={14} /> Delete Group
             </button>
           )}
           {["partly_checked_in", "checked_in"].includes(group.status) && (
@@ -2228,6 +2246,15 @@ export const GroupBookingDetailPage: React.FC = () => {
         onCancelled={async (_data, cancelledReason) => {
           setMsg(`Group booking cancelled (${cancelledReason}). Rooms released back to inventory.`);
           await loadDetail();
+        }}
+      />
+
+      {/* Delete Group Booking Modal */}
+      <DeleteBookingConfirmModal
+        target={deleteTargetGroup}
+        onClose={() => setDeleteTargetGroup(null)}
+        onDeleted={() => {
+          navigate("/reservations");
         }}
       />
     </div>

@@ -13,6 +13,7 @@ import {
   createCompany,
   createGroupBooking,
   createRoomingListToken,
+  deleteGroupBooking,
   getGroupBookingDetail,
   getGroupCalendarBars,
   getGroupReports,
@@ -231,6 +232,17 @@ groupBookingsRouter.post("/:id/cancel", (req: Request, res: Response) => {
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to cancel group booking" });
+  }
+});
+
+groupBookingsRouter.delete("/:id", (req: Request, res: Response) => {
+  try {
+    const result = deleteGroupBooking(String(req.params.id), (req as any).user?.id, req.body?.reason);
+    res.json(result);
+  } catch (err: any) {
+    const msg = err?.message || "Failed to delete group booking";
+    const status = msg.toLowerCase().includes("not found") ? 404 : 400;
+    res.status(status).json({ error: msg });
   }
 });
 

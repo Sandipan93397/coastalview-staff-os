@@ -396,4 +396,88 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
     expect(rowB.dayStatuses["2026-12-20"].status).toBe("reserved");
     expect(rowB.dayStatuses["2026-12-20"].groupCode).toBe(groupCode);
   });
+
+  it("9. Deletes a group booking cleanly and excludes its advance payment from Daily Flash, Daily Closing, and Group Sales reports", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const [roomA, roomB] = db.getRooms();
+
+    // Baseline flash report & group report before creating group booking
+    const istNow = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+    const beforeFlash = await request(app)
+      .get(`/api/v1/reports/daily-flash?date=${istNow}`)
+      .set("Cookie", manager.cookie);
+    const baselineCollections = beforeFlash.body.report.collections.totalCollectionsPaise;
+
+    const beforeGrpReport = await request(app)
+      .get("/api/v1/group-bookings/reports")
+      .set("Cookie", manager.cookie);
+    const baselineGrpCollected = beforeGrpReport.body.report.summary.totalCollectedPaise;
+
+    // Create group booking with Rs 3,000 UPI advance
+    const createRes = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie)
+      .send({
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Delete Advance Group", mobile: "9830099111" },
+        billToType: "lead_guest",
+        purpose: "tour",
+        source: "phone",
+        checkInAt: "2026-12-24T12:00:00+05:30",
+        checkOutAt: "2026-12-25T09:30:00+05:30",
+        advancePaidPaise: 300000,
+        paymentMode: "UPI",
+        rooms: [{ roomId: roomA.id }, { roomId: roomB.id }]
+      });
+    expect(createRes.status).toBe(201);
+    const groupId = createRes.body.group.id;
+
+    // Advance of Rs 3,000 shows in Daily Flash & Group Report before delete
+    const midFlash = await request(app)
+      .get(`/api/v1/reports/daily-flash?date=${istNow}`)
+      .set("Cookie", manager.cookie);
+    expect(midFlash.body.report.collections.totalCollectionsPaise).toBe(baselineCollections + 300000);
+
+    const midGrpReport = await request(app)
+      .get("/api/v1/group-bookings/reports")
+      .set("Cookie", manager.cookie);
+    expect(midGrpReport.body.report.summary.totalCollectedPaise).toBe(baselineGrpCollected + 300000);
+
+    // Delete the group booking
+    const delRes = await request(app)
+      .delete(`/api/v1/group-bookings/${groupId}`)
+      .set("Cookie", manager.cookie)
+      .send({ reason: "Test group advance removed" });
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.success).toBe(true);
+    expect(delRes.body.removedAdvancePaise).toBe(300000);
+
+    // After delete: Daily Flash, Daily Closing & Group Reports drop back to exact baseline
+    const afterFlash = await request(app)
+      .get(`/api/v1/reports/daily-flash?date=${istNow}`)
+      .set("Cookie", manager.cookie);
+    expect(afterFlash.body.report.collections.totalCollectionsPaise).toBe(baselineCollections);
+
+    const afterClosing = await request(app)
+      .get(`/api/v1/reports/daily-closing?date=${istNow}`)
+      .set("Cookie", manager.cookie);
+    expect(afterClosing.body.report.flash.collections.totalCollectionsPaise).toBe(baselineCollections);
+
+    const afterGrpReport = await request(app)
+      .get("/api/v1/group-bookings/reports")
+      .set("Cookie", manager.cookie);
+    expect(afterGrpReport.body.report.summary.totalCollectedPaise).toBe(baselineGrpCollected);
+
+    // Rooms released & group gone from list
+    const listRes = await request(app)
+      .get("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie);
+    expect(listRes.body.groups.some((g: any) => g.id === groupId)).toBe(false);
+
+    const availRes = await request(app)
+      .get("/api/v1/group-bookings/availability?checkInDate=2026-12-24&checkOutDate=2026-12-25")
+      .set("Cookie", manager.cookie);
+    expect(availRes.body.rooms.find((r: any) => r.roomId === roomA.id).available).toBe(true);
+    expect(availRes.body.rooms.find((r: any) => r.roomId === roomB.id).available).toBe(true);
+  });
 });

@@ -8,6 +8,10 @@ import {
   CancelGroupTarget,
   GROUP_CANCEL_REASON_OPTIONS
 } from "../components/CancelGroupBookingModal";
+import {
+  DeleteBookingConfirmModal,
+  DeleteBookingTarget
+} from "../components/DeleteBookingConfirmModal";
 import { formatPaiseToINR } from "@coastal-view/shared";
 import {
   Calendar,
@@ -19,7 +23,8 @@ import {
   DoorOpen,
   XCircle,
   Phone,
-  CheckCircle2
+  CheckCircle2,
+  Trash2
 } from "lucide-react";
 
 interface ReservationItem {
@@ -136,6 +141,7 @@ export const ReservationsPage: React.FC = () => {
   const [changeRoomModalRes, setChangeRoomModalRes] = useState<ReservationItem | null>(null);
   const [cancelModalRes, setCancelModalRes] = useState<ReservationItem | null>(null);
   const [cancelGroupTarget, setCancelGroupTarget] = useState<CancelGroupTarget | null>(null);
+  const [deleteBookingTarget, setDeleteBookingTarget] = useState<DeleteBookingTarget | null>(null);
 
   // Form states
   const [availableRoomsList, setAvailableRoomsList] = useState<any[]>([]);
@@ -794,6 +800,24 @@ export const ReservationsPage: React.FC = () => {
                         <XCircle className="w-3.5 h-3.5" /> Cancel
                       </Button>
                     )}
+                    {!["checked_in", "partly_checked_in", "checked_out"].includes(gb.status) && (
+                      <Button
+                        size="sm"
+                        variant="muted"
+                        onClick={() =>
+                          setDeleteBookingTarget({
+                            kind: "group",
+                            id: gb.id,
+                            label: `${gb.groupCode} (${gb.companyName || gb.leadGuestName})`,
+                            advancePaise: Number(gb.paidPaise || 0)
+                          })
+                        }
+                        className="text-xs flex items-center gap-1 text-rose-700 border border-rose-300 bg-rose-50 hover:bg-rose-100"
+                        title="Permanently delete group reservation"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete
+                      </Button>
+                    )}
                     <Button size="sm" variant="primary" onClick={() => navigate(`/group-bookings/${gb.id}`)}>
                       Open Group Details
                     </Button>
@@ -1074,6 +1098,25 @@ export const ReservationsPage: React.FC = () => {
                           className="text-xs flex items-center gap-1"
                         >
                           <XCircle className="w-3.5 h-3.5" /> Cancel
+                        </Button>
+                      )}
+
+                      {!isCheckedIn && !isCheckedOut && (
+                        <Button
+                          size="sm"
+                          variant="muted"
+                          onClick={() =>
+                            setDeleteBookingTarget({
+                              kind: "individual",
+                              id: res.id,
+                              label: `${res.guestName} (${firstRoom?.roomNumber ? `Room ${firstRoom.roomNumber}` : res.bookingReference || res.id.slice(-8)})`,
+                              advancePaise: Number((res as any).advancePaidPaise || 0)
+                            })
+                          }
+                          className="text-xs flex items-center gap-1 text-rose-700 border border-rose-300 bg-rose-50 hover:bg-rose-100"
+                          title="Permanently delete reservation"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Delete
                         </Button>
                       )}
                     </div>
@@ -1820,6 +1863,19 @@ export const ReservationsPage: React.FC = () => {
         onCancelled={async (_data, cancelledReason) => {
           const code = cancelGroupTarget?.groupCode || "";
           setActionSuccess(`Group booking ${code} cancelled (${cancelledReason}). Rooms released to inventory.`);
+          setTimeout(() => setActionSuccess(null), 5000);
+          await Promise.all([fetchGroupBookings(), fetchReservations(), fetchCalendar()]);
+        }}
+      />
+
+      {/* DELETE BOOKING MODAL (INDIVIDUAL & GROUP) */}
+      <DeleteBookingConfirmModal
+        target={deleteBookingTarget}
+        onClose={() => setDeleteBookingTarget(null)}
+        onDeleted={async (_data, deletedTarget) => {
+          setActionSuccess(
+            `${deletedTarget.kind === "group" ? "Group reservation" : "Reservation"} "${deletedTarget.label}" deleted cleanly.`
+          );
           setTimeout(() => setActionSuccess(null), 5000);
           await Promise.all([fetchGroupBookings(), fetchReservations(), fetchCalendar()]);
         }}
