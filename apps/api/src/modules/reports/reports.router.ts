@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
-import { requireAuth, requirePermission } from "../../middleware/auth.js";
+import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode } from "@coastal-view/shared";
 import { createEncryptedBackup, listBackups, restoreEncryptedBackup } from "../../services/backup.service.js";
 import { logAudit } from "../audit/audit.service.js";
@@ -221,6 +221,35 @@ reportsRouter.get("/checkout-invoices", (req: Request, res: Response) => {
   const search = req.query.search as string | undefined;
   const report = db.getCheckoutInvoicesReport(startDate, endDate, search);
   res.json({ success: true, report });
+});
+
+// Owner-only: delete mistaken checkout invoice and adjust sales/collections/booking cleanly
+reportsRouter.delete("/checkout-invoices/:invoiceId", requireRole(["owner"]), (req: Request, res: Response) => {
+  const invoiceId = Array.isArray(req.params.invoiceId) ? req.params.invoiceId[0] : String(req.params.invoiceId);
+  const { mode = "delete_booking", reason } = req.body || {};
+
+  try {
+    const result = db.deleteCheckoutInvoice(invoiceId, {
+      mode: mode === "revert_booking" ? "revert_booking" : "delete_booking",
+      reason: typeof reason === "string" ? reason : undefined
+    });
+
+    logAudit({
+      userId: req.user?.id,
+      action: "invoice:mistaken_checkout_deleted",
+      entityType: "invoice",
+      entityId: result.deletedInvoiceId,
+      reason: `${typeof reason === "string" && reason.trim() ? reason.trim() : "Mistaken checkout removed"} — ${result.invoiceNumber} (Mode: ${result.mode}, Receipt removed: ₹${(result.removedReceiptPaise / 100).toFixed(2)})`
+    });
+
+    res.json({
+      ...result,
+      message: `Deleted mistaken checkout ${result.invoiceNumber} and adjusted sales reports.`
+    });
+  } catch (err: any) {
+    const msg = err?.message || "Failed to delete checkout invoice.";
+    res.status(msg.toLowerCase().includes("not found") ? 404 : 400).json({ error: msg });
+  }
 });
 
 reportsRouter.get("/checkout-invoices/export-csv", (req: Request, res: Response) => {

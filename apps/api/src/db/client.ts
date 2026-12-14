@@ -9455,6 +9455,239 @@ export class MemoryDbClient {
     };
   }
 
+  deleteCheckoutInvoice(
+    invoiceIdOrNumber: string,
+    options: { mode?: "delete_booking" | "revert_booking"; reason?: string } = {}
+  ): {
+    success: boolean;
+    deletedInvoiceId: string;
+    invoiceNumber: string;
+    mode: "delete_booking" | "revert_booking";
+    removedReceiptPaise: number;
+    removedPaymentsCount: number;
+    revertedGroupId: string | null;
+    revertedReservationIds: string[];
+  } {
+    const mode: "delete_booking" | "revert_booking" =
+      options.mode === "revert_booking" ? "revert_booking" : "delete_booking";
+
+    const invIdx = this.data.invoices.findIndex(
+      i => i.id === invoiceIdOrNumber || i.invoice_number === invoiceIdOrNumber
+    );
+    if (invIdx === -1) {
+      throw new Error("Checkout invoice not found.");
+    }
+
+    const inv = this.data.invoices[invIdx] as any;
+    const invoiceId = String(inv.id || "");
+    const invoiceNumber = String(inv.invoice_number || "");
+    const fy = String(inv.financial_year || "");
+    const groupId: string | null = inv.group_booking_id || null;
+    const stayId: string | null = inv.stay_id || null;
+    const removedReceiptPaise = Math.max(
+      0,
+      Number(inv.total_receipt_paise ?? inv.total_paise ?? 0)
+    );
+
+    // 1. Remove invoice & checkout archive record
+    this.data.invoices.splice(invIdx, 1);
+    if (this.data.checkoutInvoices) {
+      this.data.checkoutInvoices = this.data.checkoutInvoices.filter(
+        c => c.invoice_id !== invoiceId && c.invoice_number !== invoiceNumber
+      );
+    }
+
+    // 2. Recalculate per-FY sequence counter from remaining invoices so sequence stays gap-free
+    if (fy) {
+      let maxInFy = 0;
+      for (const rem of this.data.invoices) {
+        if (rem.financial_year === fy && Number(rem.sequence_number || 0) > maxInFy) {
+          maxInFy = Number(rem.sequence_number || 0);
+        }
+      }
+      this.invoiceSequenceByFy.set(fy, maxInFy);
+      this.invoiceSequence = maxInFy;
+    }
+
+    // 3. Gather linked stays, group booking, reservations & room IDs
+    const linkedStays = (this.data.stays || []).filter(
+      s => (stayId && s.id === stayId) || (groupId && (s as any).group_booking_id === groupId)
+    );
+    const stayIds = new Set(linkedStays.map(s => s.id));
+    const affectedRoomIds = new Set(linkedStays.map(s => s.room_id));
+
+    const linkedGroup = groupId
+      ? ((this.data.groupBookings || []).find(g => g.id === groupId) as any)
+      : undefined;
+    const groupCode: string | null = linkedGroup?.group_code || null;
+
+    const resIdSet = new Set<string>();
+    if (linkedGroup?.reservation_id) resIdSet.add(linkedGroup.reservation_id);
+    if ((inv as any).reservation_id) resIdSet.add((inv as any).reservation_id);
+    for (const s of linkedStays) {
+      if (s.reservation_id) resIdSet.add(s.reservation_id);
+    }
+
+    // 4. Clean up externalPayments
+    const beforePayCount = (this.data.externalPayments || []).length;
+    this.data.externalPayments = (this.data.externalPayments || []).filter((p: any) => {
+      if (p.reference === `Invoice ${invoiceNumber}`) return false;
+      if (groupId && p.group_booking_id === groupId && p.type === "group_settlement") return false;
+      if (mode === "delete_booking") {
+        if (groupId && p.group_booking_id === groupId) return false;
+        if (p.reservation_id && resIdSet.has(p.reservation_id)) return false;
+        if (groupCode && p.booking_reference === groupCode) return false;
+      }
+      return true;
+    });
+    const removedPaymentsCount = beforePayCount - (this.data.externalPayments || []).length;
+
+    // 5. Remove mistaken stays created for this checkout
+    if (stayIds.size > 0) {
+      this.data.stays = (this.data.stays || []).filter(s => !stayIds.has(s.id));
+      this.data.stayOccupants = (this.data.stayOccupants || []).filter(o => !stayIds.has(o.stay_id));
+      if (mode === "delete_booking") {
+        this.data.folioCharges = (this.data.folioCharges || []).filter(fc => !stayIds.has(fc.stay_id));
+      }
+    }
+
+    // 6. Revert or completely delete linked group booking & reservations
+    if (mode === "revert_booking") {
+      if (linkedGroup) {
+        linkedGroup.status = "confirmed";
+        linkedGroup.is_credit_sale = false;
+        linkedGroup.updated_at = new Date().toISOString();
+        for (const gr of this.data.groupRooms || []) {
+          if (gr.group_booking_id === groupId) {
+            affectedRoomIds.add(gr.room_id);
+            if (gr.status === "checked_out" || gr.status === "checked_in") {
+              gr.status = "confirmed";
+              gr.stay_id = null;
+            }
+          }
+        }
+        for (const gm of (this.data.groupMembers || []) as any[]) {
+          if (gm.group_booking_id === groupId && gm.arrival_status === "checked_out") {
+            gm.arrival_status = "pending";
+            gm.checked_in_at = null;
+            gm.checked_out_at = null;
+          }
+        }
+      }
+      for (const r of this.data.reservations || []) {
+        if (resIdSet.has(r.id) && (r.status === "checked_out" || r.status === "checked_in")) {
+          r.status = "confirmed";
+          r.updated_at = new Date().toISOString();
+        }
+      }
+      for (const rr of this.data.reservationRooms || []) {
+        if (resIdSet.has(rr.reservation_id)) {
+          affectedRoomIds.add(rr.room_id);
+          if (rr.status === "checked_out" || rr.status === "checked_in") {
+            rr.status = "confirmed";
+          }
+        }
+      }
+    } else {
+      if (groupId) {
+        const removedGroupRoomIds = new Set(
+          (this.data.groupRooms || []).filter(r => r.group_booking_id === groupId).map(r => r.id)
+        );
+        const removedResRoomIds = new Set(
+          (this.data.groupRooms || [])
+            .filter(r => r.group_booking_id === groupId && r.reservation_room_id)
+            .map(r => r.reservation_room_id!)
+        );
+        for (const gr of this.data.groupRooms || []) {
+          if (gr.group_booking_id === groupId) affectedRoomIds.add(gr.room_id);
+        }
+        this.data.groupBookings = (this.data.groupBookings || []).filter(g => g.id !== groupId);
+        this.data.groupRooms = (this.data.groupRooms || []).filter(r => r.group_booking_id !== groupId);
+        this.data.groupGuests = (this.data.groupGuests || []).filter(gg => gg.group_booking_id !== groupId);
+
+        const removedMemberIds = new Set(
+          (this.data.groupMembers || []).filter(m => m.group_booking_id === groupId).map(m => m.id)
+        );
+        this.data.groupMembers = (this.data.groupMembers || []).filter(m => m.group_booking_id !== groupId);
+        this.data.memberDocuments = (this.data.memberDocuments || []).filter(
+          (d: any) => !removedMemberIds.has(d.member_id) && d.group_booking_id !== groupId
+        );
+        this.data.memberUploadLinks = (this.data.memberUploadLinks || []).filter(
+          (l: any) => l.group_booking_id !== groupId
+        );
+        this.data.groupPaymentSchedule = (this.data.groupPaymentSchedule || []).filter(
+          p => p.group_booking_id !== groupId
+        );
+        this.data.groupFolioRules = (this.data.groupFolioRules || []).filter(
+          fr => fr.group_booking_id !== groupId
+        );
+        this.data.groupStatusHistory = (this.data.groupStatusHistory || []).filter(
+          h => h.group_booking_id !== groupId
+        );
+        this.data.groupDocuments = (this.data.groupDocuments || []).filter(
+          d => d.group_booking_id !== groupId
+        );
+        const removedMealIds = new Set(
+          (this.data.groupMeals || []).filter((m: any) => m.group_booking_id === groupId).map((m: any) => m.id)
+        );
+        this.data.groupMeals = (this.data.groupMeals || []).filter((m: any) => m.group_booking_id !== groupId);
+        this.data.groupMealItems = (this.data.groupMealItems || []).filter(
+          (mi: any) => !removedMealIds.has(mi.group_meal_id)
+        );
+        this.data.groupServices = (this.data.groupServices || []).filter(
+          (s: any) => s.group_booking_id !== groupId
+        );
+        this.data.groupTasks = (this.data.groupTasks || []).filter(
+          (t: any) => t.group_booking_id !== groupId
+        );
+        this.data.reservationRooms = (this.data.reservationRooms || []).filter(
+          rr => !removedResRoomIds.has(rr.id) && !removedGroupRoomIds.has(rr.id)
+        );
+      }
+      if (resIdSet.size > 0) {
+        this.data.reservations = (this.data.reservations || []).filter(r => !resIdSet.has(r.id));
+        this.data.reservationRooms = (this.data.reservationRooms || []).filter(rr => {
+          if (resIdSet.has(rr.reservation_id)) {
+            affectedRoomIds.add(rr.room_id);
+            return false;
+          }
+          return true;
+        });
+        for (const ob of (this.data.onlineBookingRequests || []) as any[]) {
+          if (ob.assigned_reservation_id && resIdSet.has(ob.assigned_reservation_id)) {
+            ob.assigned_reservation_id = null;
+          }
+        }
+      }
+    }
+
+    // 7. Reset any room cleanly if it has no other active stay
+    for (const rid of affectedRoomIds) {
+      const hasOtherActiveStay = (this.data.stays || []).some(
+        s => s.room_id === rid && s.status === "active"
+      );
+      if (!hasOtherActiveStay) {
+        const room = this.findRoomById(rid);
+        if (room) {
+          room.status = "available";
+          room.housekeeping_status = "clean";
+        }
+      }
+    }
+
+    this.save();
+    return {
+      success: true,
+      deletedInvoiceId: invoiceId,
+      invoiceNumber,
+      mode,
+      removedReceiptPaise,
+      removedPaymentsCount,
+      revertedGroupId: groupId,
+      revertedReservationIds: Array.from(resIdSet)
+    };
+  }
+
   // ==========================================
   // FULL ORDER STATE MACHINE
   // ==========================================

@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
+import { Dialog } from "../components/ui/Dialog";
 import { StatTile } from "../components/ui/Tiles";
 import { TaxTreatmentReportPanel } from "../components/reports/TaxTreatmentReportPanel";
 import { InvoicePreviewModal } from "../components/ui/InvoicePreviewModal";
@@ -300,6 +302,8 @@ const SettledCollectionsTable: React.FC<{
 
 export const ReportsPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const isOwner = String(user?.role || "").toLowerCase() === "owner";
   const [searchParams, setSearchParams] = useSearchParams();
   const paramTab = searchParams.get("tab") as ReportTab | null;
   const activeTab: ReportTab = paramTab && VALID_TABS.includes(paramTab) ? paramTab : "daily";
@@ -331,6 +335,12 @@ export const ReportsPage: React.FC = () => {
   const [checkoutInvoicesReport, setCheckoutInvoicesReport] = useState<any | null>(null);
   const [previewInvoice, setPreviewInvoice] = useState<InvoiceDTO | null>(null);
   const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
+  const [deleteCheckoutTarget, setDeleteCheckoutTarget] = useState<any | null>(null);
+  const [deleteCheckoutMode, setDeleteCheckoutMode] = useState<"delete_booking" | "revert_booking">("delete_booking");
+  const [deleteCheckoutReason, setDeleteCheckoutReason] = useState("Mistaken checkout entry");
+  const [deleteCheckoutBusy, setDeleteCheckoutBusy] = useState(false);
+  const [deleteCheckoutErr, setDeleteCheckoutErr] = useState<string | null>(null);
+  const [deleteCheckoutBanner, setDeleteCheckoutBanner] = useState<string | null>(null);
 
   // Local search filters
   const [registerSearch, setRegisterSearch] = useState<string>("");
@@ -2282,6 +2292,11 @@ export const ReportsPage: React.FC = () => {
                 </div>
 
                 {/* Search bar */}
+                {deleteCheckoutBanner && (
+                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                    {deleteCheckoutBanner}
+                  </div>
+                )}
                 <div className="flex items-center justify-between flex-wrap gap-2 print:hidden">
                   <input
                     type="text"
@@ -2388,6 +2403,21 @@ export const ReportsPage: React.FC = () => {
                               >
                                 PDF
                               </a>
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteCheckoutMode("delete_booking");
+                                    setDeleteCheckoutReason("Mistaken checkout entry");
+                                    setDeleteCheckoutErr(null);
+                                    setDeleteCheckoutTarget(inv);
+                                  }}
+                                  className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 border border-rose-300 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                                  title="Owner only: remove mistaken checkout invoice and adjust sales reports"
+                                >
+                                  Delete
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -2415,6 +2445,130 @@ export const ReportsPage: React.FC = () => {
         onClose={() => setPreviewInvoice(null)}
         invoice={previewInvoice}
       />
+
+      <Dialog
+        isOpen={Boolean(deleteCheckoutTarget)}
+        onClose={() => !deleteCheckoutBusy && setDeleteCheckoutTarget(null)}
+        title={`🗑️ Delete Mistaken Checkout (${deleteCheckoutTarget?.invoiceNumber || ""})`}
+      >
+        {deleteCheckoutTarget && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setDeleteCheckoutBusy(true);
+              setDeleteCheckoutErr(null);
+              try {
+                const res = await fetch(
+                  `/api/v1/reports/checkout-invoices/${encodeURIComponent(deleteCheckoutTarget.invoiceId)}`,
+                  {
+                    method: "DELETE",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      mode: deleteCheckoutMode,
+                      reason: deleteCheckoutReason.trim() || "Mistaken checkout entry"
+                    })
+                  }
+                );
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                  setDeleteCheckoutErr(data.error || "Failed to delete mistaken checkout invoice.");
+                  return;
+                }
+                const removedNum = deleteCheckoutTarget.invoiceNumber;
+                setDeleteCheckoutTarget(null);
+                setDeleteCheckoutBanner(
+                  `Deleted mistaken checkout ${removedNum} and adjusted Checkout Invoices, Total Sales, GST Return, and Daily Flash/Closing reports.`
+                );
+                await fetchCheckoutInvoices();
+              } catch (err: any) {
+                setDeleteCheckoutErr(err?.message || "Failed to delete mistaken checkout invoice.");
+              } finally {
+                setDeleteCheckoutBusy(false);
+              }
+            }}
+            className="space-y-4 text-xs"
+          >
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 space-y-1">
+              <div className="font-bold">
+                {deleteCheckoutTarget.guestName} · {deleteCheckoutTarget.roomNumber ? `Room ${deleteCheckoutTarget.roomNumber}` : deleteCheckoutTarget.totalRooms}
+              </div>
+              <div>
+                Invoice Date: <strong>{deleteCheckoutTarget.invoiceDate}</strong> · Stay:{" "}
+                <strong>{deleteCheckoutTarget.checkInDate} → {deleteCheckoutTarget.checkOutDate}</strong>
+              </div>
+              <div>
+                Invoice Total: <strong>{formatPaiseToINR(deleteCheckoutTarget.grossTotalPaise ?? (deleteCheckoutTarget.subtotalPaise + deleteCheckoutTarget.totalTaxPaise))}</strong> · Receipt:{" "}
+                <strong>{formatPaiseToINR(deleteCheckoutTarget.totalReceiptPaise)}</strong>
+                {deleteCheckoutTarget.advancePaise > 0 ? ` · Advance: ${formatPaiseToINR(deleteCheckoutTarget.advancePaise)}` : ""}
+              </div>
+            </div>
+
+            {deleteCheckoutErr && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 font-semibold">
+                {deleteCheckoutErr}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <label className="font-bold text-gray-700 block">Action on Linked Reservation / Group Booking</label>
+              <label className="flex items-start gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 cursor-pointer">
+                <input
+                  type="radio"
+                  name="deleteCheckoutMode"
+                  checked={deleteCheckoutMode === "delete_booking"}
+                  onChange={() => setDeleteCheckoutMode("delete_booking")}
+                />
+                <span>
+                  <strong className="block text-gray-900">Delete checkout, settlement &amp; booking completely</strong>
+                  <span className="text-[11px] text-gray-600">
+                    Removes the invoice, checkout receipt, any advance payment, and the booking itself so nothing remains in Sales or Collections reports.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 p-2.5 rounded-xl border border-gray-200 bg-gray-50 cursor-pointer">
+                <input
+                  type="radio"
+                  name="deleteCheckoutMode"
+                  checked={deleteCheckoutMode === "revert_booking"}
+                  onChange={() => setDeleteCheckoutMode("revert_booking")}
+                />
+                <span>
+                  <strong className="block text-gray-900">Remove checkout invoice &amp; receipt only, keep booking Confirmed</strong>
+                  <span className="text-[11px] text-gray-600">
+                    Removes the mistaken checkout invoice and checkout settlement from Sales reports, and restores the future reservation back to Confirmed.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div>
+              <label className="font-bold text-gray-700 block mb-1">Reason for Audit Log *</label>
+              <input
+                type="text"
+                required
+                value={deleteCheckoutReason}
+                onChange={(e) => setDeleteCheckoutReason(e.target.value)}
+                className="w-full p-2.5 border border-gray-300 rounded-xl"
+                placeholder="e.g. Checked out future booking by mistake"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <Button
+                type="button"
+                variant="muted"
+                onClick={() => setDeleteCheckoutTarget(null)}
+                disabled={deleteCheckoutBusy}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="destructive" disabled={deleteCheckoutBusy}>
+                {deleteCheckoutBusy ? "Deleting & Adjusting..." : "Confirm Delete Mistaken Checkout"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Dialog>
     </div>
   );
 };

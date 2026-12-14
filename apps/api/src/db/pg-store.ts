@@ -269,7 +269,7 @@ async function hydrateFromPostgres(targetDb: MemoryDbClient, client: pg.PoolClie
     targetDb.data.auditLogs = mergeById(targetDb.data.auditLogs, pgAudits);
   }
 
-  if (invRes.rows.length > 0) {
+  if (invRes.rows.length > 0 && !loadedKeys.has("invoices")) {
     const pgInvoices = invRes.rows.map((inv: any) => {
       const parsedItems = typeof inv.items === "string"
         ? (() => { try { return JSON.parse(inv.items); } catch { return []; } })()
