@@ -1146,6 +1146,17 @@ export const AuthUserSchema = z.object({
 export type AuthUser = z.infer<typeof AuthUserSchema>;
 
 // Stage 9: Reports & Analytics Schemas
+export interface DailyCollectionEntryDTO {
+  id: string;
+  source: "invoice" | "pos_order" | "advance" | "group_payment" | "external_payment";
+  sourceLabel: string;
+  reference: string;
+  party: string;
+  paymentMode: string;
+  amountPaise: number;
+  recordedAt: string;
+}
+
 export interface DailyFlashReportDTO {
   date: string;
   totalRooms: number;
@@ -1168,6 +1179,7 @@ export interface DailyFlashReportDTO {
     cardPaise: number;
     totalCollectionsPaise: number;
   };
+  collectionEntries?: DailyCollectionEntryDTO[];
   staysCount: {
     activeStays: number;
     checkinsToday: number;

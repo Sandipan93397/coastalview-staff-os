@@ -5232,14 +5232,19 @@ export class MemoryDbClient {
   // Stage 9: Daily Manager Flash Report
   getDailyFlashReport(targetDate?: string): DailyFlashReportDTO {
     const dateStr = targetDate || formatIstDateIso(Date.now());
-    const isOnIstDate = (raw: string | null | undefined): boolean => {
-      if (!raw) return false;
+    const normalizeFlashDate = (raw: string | null | undefined): string => {
+      if (!raw) return "";
       const trimmed = String(raw).trim();
-      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed === dateStr;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+      if (/^\d{1,2}\.\d{1,2}\.\d{4}$/.test(trimmed)) {
+        const [dd, mm, yyyy] = trimmed.split(".");
+        return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+      }
       const ms = new Date(trimmed).getTime();
-      if (Number.isNaN(ms)) return false;
-      return formatIstDateIso(ms) === dateStr;
+      if (Number.isNaN(ms)) return "";
+      return formatIstDateIso(ms);
     };
+    const isOnIstDate = (raw: string | null | undefined): boolean => normalizeFlashDate(raw) === dateStr;
 
     const allRooms = this.getRooms();
     const totalRooms = allRooms.length; // 16
@@ -5288,6 +5293,7 @@ export class MemoryDbClient {
     let cashPaise = 0;
     let upiPaise = 0;
     let cardPaise = 0;
+    const collectionEntries: NonNullable<DailyFlashReportDTO["collectionEntries"]> = [];
     const addCollection = (rawMode: string | null | undefined, amount: number) => {
       const amt = Number(amount) || 0;
       if (amt <= 0) return;
@@ -5298,10 +5304,32 @@ export class MemoryDbClient {
     };
 
     const invoices = this.getInvoices().filter(
-      i => i.status !== "cancelled" && i.status !== "voided" && isOnIstDate(i.invoice_date || i.created_at)
+      i =>
+        i.status !== "cancelled" &&
+        i.status !== "voided" &&
+        String((i as any).payment_status || "").toUpperCase() !== "UNPAID" &&
+        isOnIstDate(i.invoice_date || i.created_at)
+    );
+    const invoicedGroupIdsToday = new Set(
+      invoices.map((i: any) => i.group_booking_id).filter(Boolean)
     );
     for (const inv of invoices) {
-      addCollection(inv.payment_mode, (inv as any).total_receipt_paise ?? inv.total_paise);
+      const amt = Number((inv as any).total_receipt_paise ?? inv.total_paise ?? 0);
+      if (amt <= 0) continue;
+      addCollection(inv.payment_mode, amt);
+      const roomLabel = (inv as any).room_number
+        ? `Room ${(inv as any).room_number}`
+        : inv.total_rooms || "";
+      collectionEntries.push({
+        id: String(inv.id || inv.invoice_number),
+        source: "invoice",
+        sourceLabel: (inv as any).group_booking_id ? "Group Checkout Invoice" : "Checkout Invoice",
+        reference: inv.invoice_number,
+        party: [inv.customer_name, roomLabel].filter(Boolean).join(" · "),
+        paymentMode: String(inv.payment_mode || "Cash"),
+        amountPaise: amt,
+        recordedAt: inv.created_at || `${dateStr}T00:00:00.000+05:30`
+      });
     }
 
     // Paid direct F&B orders (not already settled on a guest invoice)
@@ -5312,8 +5340,24 @@ export class MemoryDbClient {
       if (ord.stay_id && invoicedStayIds.has(ord.stay_id) && ord.payment_choice === "room_bill") continue;
       const inferredMode =
         ord.payment_mode ||
-        (pStatus.includes("upi") ? "upi" : pStatus.includes("card") ? "card" : "cash");
-      addCollection(inferredMode, ord.total_paise);
+        (pStatus.includes("upi") ? "UPI" : pStatus.includes("card") ? "Card" : "Cash");
+      const amt = Number(ord.total_paise || 0);
+      if (amt <= 0) continue;
+      addCollection(inferredMode, amt);
+      collectionEntries.push({
+        id: ord.id,
+        source: "pos_order",
+        sourceLabel: "POS / Restaurant Bill",
+        reference: String((ord as any).settlement_bill_number || ord.order_number || ord.id),
+        party: ord.table_number
+          ? `Table ${ord.table_number}`
+          : ord.room_number
+          ? `Room ${ord.room_number}`
+          : String(ord.target_type || "Takeaway"),
+        paymentMode: String(inferredMode),
+        amountPaise: amt,
+        recordedAt: String((ord as any).settled_at || ord.updated_at || ord.created_at || "")
+      });
     }
 
     // Include external payments (website & group advances) only for non-cancelled, non-deleted bookings
@@ -5335,11 +5379,53 @@ export class MemoryDbClient {
       if (ep.reservation_id && ep.reservation_id !== "unknown" && (!existingReservationIds.has(ep.reservation_id) || cancelledReservationIds.has(ep.reservation_id))) {
         return false;
       }
+      // Group checkout invoices are already counted from db.data.invoices above
+      if (ep.type === "group_settlement" && ep.group_booking_id && invoicedGroupIdsToday.has(ep.group_booking_id)) {
+        return false;
+      }
       return true;
     });
-    for (const ep of extPayments) {
-      addCollection(ep.payment_mode, ep.amount_paise);
+    for (const ep of extPayments as any[]) {
+      const amt = Number(ep.amount_paise || 0);
+      if (amt <= 0) continue;
+      addCollection(ep.payment_mode, amt);
+      const gb = ep.group_booking_id
+        ? (this.data.groupBookings || []).find((g: any) => g.id === ep.group_booking_id)
+        : undefined;
+      const resObj = ep.reservation_id
+        ? (this.data.reservations || []).find(r => r.id === ep.reservation_id)
+        : undefined;
+      const guestId = (gb as any)?.lead_guest_id || resObj?.guest_id;
+      const guest = guestId ? this.findGuestById(guestId) : undefined;
+      const sourceKind: NonNullable<DailyFlashReportDTO["collectionEntries"]>[number]["source"] =
+        ep.type === "group_advance"
+          ? "advance"
+          : ep.type === "group_payment" || ep.type === "group_settlement"
+          ? "group_payment"
+          : "external_payment";
+      const sourceLabel =
+        ep.type === "group_advance"
+          ? "Group Advance"
+          : ep.type === "group_payment"
+          ? "Group Payment"
+          : ep.type === "group_settlement"
+          ? "Group Settlement"
+          : "Booking Advance / External";
+      collectionEntries.push({
+        id: ep.id,
+        source: sourceKind,
+        sourceLabel,
+        reference: String(ep.booking_reference || (gb as any)?.group_code || resObj?.booking_reference || ep.gateway_reference || ep.id),
+        party: [guest?.full_name || (gb as any)?.group_name || ep.reference || "Guest", (gb as any)?.group_code].filter(Boolean).join(" · "),
+        paymentMode: String(ep.payment_mode || "UPI"),
+        amountPaise: amt,
+        recordedAt: String(ep.created_at || "")
+      });
     }
+
+    collectionEntries.sort(
+      (a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime()
+    );
 
     const totalCollectionsPaise = cashPaise + upiPaise + cardPaise;
 
@@ -5368,6 +5454,7 @@ export class MemoryDbClient {
         cardPaise,
         totalCollectionsPaise
       },
+      collectionEntries,
       staysCount: {
         activeStays: activeStays.length,
         checkinsToday,

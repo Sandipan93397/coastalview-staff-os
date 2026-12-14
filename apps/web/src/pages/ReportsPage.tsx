@@ -6,6 +6,7 @@ import { StatTile } from "../components/ui/Tiles";
 import { TaxTreatmentReportPanel } from "../components/reports/TaxTreatmentReportPanel";
 import { InvoicePreviewModal } from "../components/ui/InvoicePreviewModal";
 import {
+  DailyCollectionEntryDTO,
   DailyFlashReportDTO,
   GstComplianceReportDTO,
   PosAnalyticsDTO,
@@ -203,6 +204,99 @@ const DateRangeBar: React.FC<DateRangeBarProps> = ({
     </div>
   );
 };
+
+const SettledCollectionsTable: React.FC<{
+  entries?: DailyCollectionEntryDTO[];
+  totalPaise: number;
+  dateLabel: string;
+}> = ({ entries = [], totalPaise, dateLabel }) => (
+  <div className="bg-white rounded-xl border border-[#e1d8c6] overflow-hidden">
+    <div className="bg-[#f3ece0]/70 px-4 py-2.5 border-b border-[#e1d8c6] flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <b className="text-xs font-bold text-[#14307a] uppercase">
+          🧾 Settled Collections Breakdown — {dateLabel} ({entries.length}{" "}
+          {entries.length === 1 ? "entry" : "entries"})
+        </b>
+        <p className="text-[11px] text-[#6b7468]">
+          Exact Checkout Invoices, Paid Restaurant/POS Bills, and Booking Advances included in Total Settled Collections with IST timestamps.
+        </p>
+      </div>
+      <span className="text-xs font-extrabold text-[#14307a] font-mono">
+        Total: {formatPaiseToINR(totalPaise)}
+      </span>
+    </div>
+    {entries.length === 0 ? (
+      <div className="p-4 text-center text-xs text-[#6b7468]">
+        No settled invoices, paid POS bills, or booking advances recorded for {dateLabel}.
+      </div>
+    ) : (
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs border-collapse">
+          <thead className="bg-neutral-50 text-neutral-600 border-b border-[#e1d8c6]">
+            <tr>
+              <th className="p-2.5">Date &amp; Time (IST)</th>
+              <th className="p-2.5">Source / Type</th>
+              <th className="p-2.5">Bill / Ref #</th>
+              <th className="p-2.5">Guest / Room / Table</th>
+              <th className="p-2.5">Mode</th>
+              <th className="p-2.5 text-right">Amount</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#e1d8c6]/60 bg-white">
+            {entries.map((item) => (
+              <tr key={`${item.source}_${item.id}`} className="hover:bg-[#f3ece0]/30">
+                <td className="p-2.5 text-neutral-700 whitespace-nowrap font-medium">
+                  {item.recordedAt
+                    ? new Date(item.recordedAt).toLocaleString("en-IN", {
+                        timeZone: "Asia/Kolkata",
+                        day: "2-digit",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                        hour12: true
+                      })
+                    : dateLabel}
+                </td>
+                <td className="p-2.5">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                      item.source === "invoice"
+                        ? "bg-blue-100 text-blue-800"
+                        : item.source === "pos_order"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {item.sourceLabel}
+                  </span>
+                </td>
+                <td className="p-2.5 font-mono font-bold text-[#14307a]">{item.reference}</td>
+                <td className="p-2.5 text-neutral-800">{item.party || "—"}</td>
+                <td className="p-2.5">
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-bold text-[10px] uppercase">
+                    {item.paymentMode}
+                  </span>
+                </td>
+                <td className="p-2.5 text-right font-mono font-bold text-emerald-800">
+                  {formatPaiseToINR(item.amountPaise)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="bg-[#f3ece0]/60 border-t border-[#e1d8c6] font-bold text-[#14307a]">
+              <td colSpan={5} className="p-2.5 text-right">
+                Total Settled Collections:
+              </td>
+              <td className="p-2.5 text-right font-mono">{formatPaiseToINR(totalPaise)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    )}
+  </div>
+);
 
 export const ReportsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -663,6 +757,12 @@ export const ReportsPage: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                <SettledCollectionsTable
+                  entries={flashReport.collectionEntries}
+                  totalPaise={flashReport.collections.totalCollectionsPaise}
+                  dateLabel={flashReport.date}
+                />
 
                 {/* Operations & Hourly Stays Footnote */}
                 <div className="bg-white p-3 rounded-xl border border-[#e1d8c6] text-xs grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 text-center text-[#6b7468]">
@@ -1826,6 +1926,12 @@ export const ReportsPage: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                <SettledCollectionsTable
+                  entries={closingReport.flash.collectionEntries}
+                  totalPaise={closingReport.flash.collections.totalCollectionsPaise}
+                  dateLabel={closingReport.date || flashDate}
+                />
               </div>
             )}
           </Card>
@@ -1944,6 +2050,12 @@ export const ReportsPage: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                <SettledCollectionsTable
+                  entries={closingReport.flash.collectionEntries}
+                  totalPaise={closingReport.flash.collections.totalCollectionsPaise}
+                  dateLabel={closingReport.date || flashDate}
+                />
               </div>
             )}
           </Card>

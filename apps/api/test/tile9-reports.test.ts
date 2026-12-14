@@ -188,6 +188,100 @@ describe("Tile 9: Reports Enhancements (GST PDF, Outstanding Folios, Voids & Dis
       expect(summary.totalBookedTodayPaise).toBe(flash.revenue.totalRevenuePaise);
       expect(flash.collections.upiPaise).toBeGreaterThanOrEqual(paidOrd.total_paise);
       expect(flash.revenue.extraChargesPaise).toBe(0);
+      expect(Array.isArray(flash.collectionEntries)).toBe(true);
+      const posEntry = flash.collectionEntries.find((e: any) => e.id === paidOrd.id);
+      expect(posEntry).toBeTruthy();
+      expect(posEntry.amountPaise).toBe(paidOrd.total_paise);
+      expect(posEntry.recordedAt).toBeTruthy();
+    });
+
+    it("includes DD.MM.YYYY invoices in collectionEntries with timestamps and avoids group_settlement double-counting", async () => {
+      const todayIso = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+      const dmyDate = db.formatDateDMY(new Date().toISOString());
+
+      // Seed group booking + group advance + group checkout invoice (DD.MM.YYYY) + group_settlement row
+      const grpId = "grp_flash_breakdown_1";
+      db.data.groupBookings.push({
+        id: grpId,
+        group_code: "GRP-FLASH-01",
+        group_name: "Flash Test Group",
+        lead_guest_id: "gst_101",
+        status: "checked_out",
+        advance_paid_paise: 200000
+      } as any);
+
+      const nowIso = new Date().toISOString();
+      db.data.invoices.push({
+        id: "inv_flash_grp_1",
+        invoice_number: "CV/26-27/009999",
+        financial_year: "26-27",
+        sequence_number: 9999,
+        stay_id: null,
+        group_booking_id: grpId,
+        customer_name: "Flash Group Guest",
+        customer_mobile: "9900112233",
+        no_of_pax: "2",
+        total_rooms: "02 Rooms",
+        invoice_date: dmyDate,
+        check_in_date: dmyDate,
+        check_out_date: dmyDate,
+        nights: 1,
+        subtotal_paise: 500000,
+        cgst_paise: 12500,
+        sgst_paise: 12500,
+        advance_paise: 200000,
+        total_receipt_paise: 325000,
+        total_paise: 325000,
+        amount_in_words: "Test",
+        payment_mode: "UPI",
+        payment_status: "PAID",
+        created_at: nowIso
+      } as any);
+
+      db.data.externalPayments.push(
+        {
+          id: "pay_grp_adv_1",
+          group_booking_id: grpId,
+          booking_reference: "GRP-FLASH-01",
+          amount_paise: 200000,
+          payment_mode: "Cash",
+          type: "group_advance",
+          created_at: nowIso
+        } as any,
+        {
+          id: "pay_grp_settle_1",
+          group_booking_id: grpId,
+          booking_reference: "GRP-FLASH-01",
+          amount_paise: 325000,
+          payment_mode: "UPI",
+          type: "group_settlement",
+          created_at: nowIso
+        } as any
+      );
+
+      const flashRes = await request(app)
+        .get(`/api/v1/reports/daily-flash?date=${todayIso}`)
+        .set("Cookie", managerCookie);
+      expect(flashRes.status).toBe(200);
+      const report = flashRes.body.report;
+
+      const invEntry = report.collectionEntries.find((e: any) => e.id === "inv_flash_grp_1");
+      const advEntry = report.collectionEntries.find((e: any) => e.id === "pay_grp_adv_1");
+      const dupSettle = report.collectionEntries.find((e: any) => e.id === "pay_grp_settle_1");
+
+      expect(invEntry).toBeTruthy();
+      expect(invEntry.amountPaise).toBe(325000);
+      expect(invEntry.reference).toBe("CV/26-27/009999");
+      expect(invEntry.recordedAt).toBe(nowIso);
+
+      expect(advEntry).toBeTruthy();
+      expect(advEntry.amountPaise).toBe(200000);
+      expect(advEntry.sourceLabel).toBe("Group Advance");
+
+      expect(dupSettle).toBeUndefined();
+
+      const entriesSum = report.collectionEntries.reduce((s: number, e: any) => s + e.amountPaise, 0);
+      expect(entriesSum).toBe(report.collections.totalCollectionsPaise);
     });
   });
 });
