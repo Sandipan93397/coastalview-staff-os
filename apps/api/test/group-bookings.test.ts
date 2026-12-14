@@ -336,4 +336,64 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
       .send({ reason: "Too late" });
     expect(checkedInCancelRes.status).toBe(400);
   });
+
+  it("8. Does not duplicate 2-room group booking in Individual Reservations while keeping rooms locked on calendar/availability", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const [roomA, roomB] = db.getRooms();
+
+    const createRes = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie)
+      .send({
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Two Room Group Lead", mobile: "9830009988" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "phone",
+        checkInAt: "2026-12-20T12:00:00+05:30",
+        checkOutAt: "2026-12-22T09:30:00+05:30",
+        advancePaidPaise: 200000,
+        paymentMode: "UPI",
+        rooms: [{ roomId: roomA.id }, { roomId: roomB.id }]
+      });
+    expect(createRes.status).toBe(201);
+    const groupCode = createRes.body.group.group_code;
+
+    // Group Reservations listing includes the 2-room booking
+    const grpListRes = await request(app)
+      .get("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie);
+    expect(grpListRes.status).toBe(200);
+    const foundGrp = grpListRes.body.groups.find((g: any) => g.groupCode === groupCode);
+    expect(foundGrp).toBeTruthy();
+    expect(foundGrp.roomsCount).toBe(2);
+
+    // Individual Reservations listing excludes the group booking shadow reservation
+    const indListRes = await request(app)
+      .get("/api/v1/reservations?status=all")
+      .set("Cookie", manager.cookie);
+    expect(indListRes.status).toBe(200);
+    expect(indListRes.body.reservations.some((r: any) => r.bookingReference === groupCode)).toBe(false);
+
+    // Both rooms remain locked from individual double-booking and show reserved on Calendar
+    const availRes = await request(app)
+      .post("/api/v1/reservations/search-availability")
+      .set("Cookie", manager.cookie)
+      .send({ checkInDate: "2026-12-20", checkOutDate: "2026-12-22" });
+    expect(availRes.status).toBe(200);
+    const availIds = availRes.body.availableRooms.map((r: any) => r.id);
+    expect(availIds).not.toContain(roomA.id);
+    expect(availIds).not.toContain(roomB.id);
+
+    const calRes = await request(app)
+      .get("/api/v1/reservations/calendar?startDate=2026-12-20&endDate=2026-12-22")
+      .set("Cookie", manager.cookie);
+    expect(calRes.status).toBe(200);
+    const rowA = calRes.body.rooms.find((r: any) => r.id === roomA.id);
+    const rowB = calRes.body.rooms.find((r: any) => r.id === roomB.id);
+    expect(rowA.dayStatuses["2026-12-20"].status).toBe("reserved");
+    expect(rowA.dayStatuses["2026-12-20"].groupCode).toBe(groupCode);
+    expect(rowB.dayStatuses["2026-12-20"].status).toBe("reserved");
+    expect(rowB.dayStatuses["2026-12-20"].groupCode).toBe(groupCode);
+  });
 });

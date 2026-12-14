@@ -559,12 +559,17 @@ export function createGroupBooking(payload: CreateGroupBookingPayload, staffUser
   const resRoomIdsByRoomId = new Map<string, string>();
   if (holdsRooms) {
     reservationId = "res_" + crypto.randomUUID();
+    const initialAdvance = Math.max(0, Math.round(payload.advancePaidPaise || 0));
     db.data.reservations.push({
       id: reservationId,
       guest_id: leadGuest.id,
       status: status === "tentative" ? "pending" : "confirmed",
       source: payload.source || "phone",
       booking_reference: groupCode,
+      group_booking_id: groupId,
+      advancePaidPaise: initialAdvance,
+      advance_paid_paise: initialAdvance,
+      paymentMode: payload.paymentMode || "Cash",
       booked_by: staffUserId || null,
       created_at: now,
       updated_at: now
@@ -999,12 +1004,17 @@ export function confirmGroupBooking(groupId: string, staffUserId?: string, reaso
   const now = new Date().toISOString();
   if (!gb.reservation_id) {
     gb.reservation_id = "res_" + crypto.randomUUID();
+    const initAdv = Math.max(0, Math.round(Number(gb.advance_paid_paise || 0)));
     db.data.reservations.push({
       id: gb.reservation_id,
       guest_id: gb.lead_guest_id,
       status: "confirmed",
       source: gb.source || "phone",
       booking_reference: gb.group_code,
+      group_booking_id: groupId,
+      advancePaidPaise: initAdv,
+      advance_paid_paise: initAdv,
+      paymentMode: gb.payment_mode || gb.advance_payment_mode || "Cash",
       booked_by: staffUserId || null,
       created_at: now,
       updated_at: now

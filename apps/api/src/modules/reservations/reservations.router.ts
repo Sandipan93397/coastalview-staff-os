@@ -9,8 +9,20 @@ export const reservationsRouter = Router();
 
 // 0. List all reservations with search and multi-parameter filters
 reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
-  const { search, status, startDate, endDate, roomTypeId } = req.query as Record<string, string | undefined>;
-  const reservations = db.getReservations();
+  const { search, status, startDate, endDate, roomTypeId, includeGroup } = req.query as Record<string, string | undefined>;
+  const groupReservationIds = new Set<string>(
+    (db.data.groupBookings || [])
+      .map((g: any) => g.reservation_id)
+      .filter((id: any) => Boolean(id))
+  );
+  const reservations = db.getReservations().filter(r => {
+    if (includeGroup === "true") return true;
+    const isGroupShadow =
+      groupReservationIds.has(r.id) ||
+      Boolean((r as any).group_booking_id) ||
+      String(r.booking_reference || "").startsWith("GRP-");
+    return !isGroupShadow;
+  });
   const rooms = db.getRooms();
   const guests = db.getGuests();
   const reservationRooms = db.getReservationRooms();

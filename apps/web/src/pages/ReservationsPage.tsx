@@ -234,9 +234,12 @@ export const ReservationsPage: React.FC = () => {
       });
       if (res.ok) {
         const data = await res.json();
-        setAvailableRoomsList(data.availableRooms || []);
-        if (data.availableRooms && data.availableRooms.length > 0 && !createForm.roomId) {
-          const first = data.availableRooms[0];
+        const avail = data.availableRooms || [];
+        setAvailableRoomsList(avail);
+        const availIds = new Set(avail.map((x: any) => x.id));
+        setSelectedGroupRoomIds(prev => prev.filter(id => availIds.has(id)));
+        if (avail.length > 0 && (!createForm.roomId || !availIds.has(createForm.roomId))) {
+          const first = avail[0];
           setCreateForm(prev => ({
             ...prev,
             roomId: first.id,
@@ -323,6 +326,7 @@ export const ReservationsPage: React.FC = () => {
           setActionSuccess(`Group ${data.group.group_code} created!`);
           setTimeout(() => setActionSuccess(null), 3000);
           fetchGroupBookings();
+          fetchReservations();
           fetchCalendar();
           navigate(`/group-bookings/${data.group.id}`);
         } else {
@@ -672,6 +676,7 @@ export const ReservationsPage: React.FC = () => {
             size="sm"
             variant="primary"
             onClick={() => {
+              setActionError(null);
               setCreateBookingKind(bookingSection);
               setSelectedGroupRoomIds([]);
               setCreateForm({
@@ -1190,6 +1195,11 @@ export const ReservationsPage: React.FC = () => {
         title={createBookingKind === "group" ? "👥 New Group Registration" : "📅 New Individual Reservation"}
       >
         <form onSubmit={handleCreateSubmit} className="space-y-4">
+          {actionError && (
+            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+              {actionError}
+            </div>
+          )}
           {/* Individual vs Group Toggle from Initial Info */}
           <div className="grid grid-cols-2 gap-2 p-1 bg-gray-100 rounded-xl text-xs font-bold">
             <button
@@ -1538,8 +1548,8 @@ export const ReservationsPage: React.FC = () => {
               <input
                 type="number"
                 min="0"
-                value={createForm.advancePaidPaise / 100}
-                onChange={e => setCreateForm({ ...createForm, advancePaidPaise: Math.round(Number(e.target.value) * 100) })}
+                value={createForm.advancePaidPaise ? String(Math.round(createForm.advancePaidPaise / 100)) : ""}
+                onChange={e => setCreateForm({ ...createForm, advancePaidPaise: Math.max(0, Math.round((Number(e.target.value) || 0) * 100)) })}
                 className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
                 placeholder="0"
               />
