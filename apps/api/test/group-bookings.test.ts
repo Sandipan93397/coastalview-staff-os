@@ -480,4 +480,147 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
     expect(availRes.body.rooms.find((r: any) => r.roomId === roomA.id).available).toBe(true);
     expect(availRes.body.rooms.find((r: any) => r.roomId === roomB.id).available).toBe(true);
   });
+
+  it("10. Shows confirmed, tentative, quotation, and added group booking rooms in both /api/v1/calendar and /api/v1/reservations/calendar", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const istToday = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+    const tomorrow = new Date(new Date(`${istToday}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
+    const dayAfter = new Date(new Date(`${istToday}T00:00:00Z`).getTime() + 2 * 86400000).toISOString().slice(0, 10);
+
+    // Pick 5 rooms that are free on istToday..dayAfter (seed data pre-books some rooms on today)
+    const availRes = await request(app)
+      .get(`/api/v1/group-bookings/availability?checkInDate=${istToday}&checkOutDate=${dayAfter}`)
+      .set("Cookie", manager.cookie);
+    expect(availRes.status).toBe(200);
+    const freeRooms = (availRes.body.rooms || [])
+      .filter((r: any) => r.available)
+      .map((r: any) => ({ id: r.roomId }));
+    expect(freeRooms.length).toBeGreaterThanOrEqual(5);
+    const [roomA, roomB, roomC, roomD, roomE] = freeRooms;
+
+    // A) Confirmed group booking starting today IST (checks default /reservations/calendar range too)
+    const confRes = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie)
+      .send({
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Calendar Confirmed Group", mobile: "9830011221" },
+        billToType: "lead_guest",
+        purpose: "tour",
+        source: "phone",
+        checkInAt: `${istToday}T12:00:00+05:30`,
+        checkOutAt: `${dayAfter}T09:30:00+05:30`,
+        advancePaidPaise: 200000,
+        paymentMode: "Cash",
+        rooms: [{ roomId: roomA.id }, { roomId: roomB.id }]
+      });
+    expect(confRes.status).toBe(201);
+    const confGroupId = confRes.body.group.id;
+    const confGroupCode = confRes.body.group.group_code;
+
+    // B) Tentative group booking (held room without main confirmed state)
+    const tentRes = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie)
+      .send({
+        saveMode: "tentative",
+        leadGuest: { fullName: "Calendar Tentative Group", mobile: "9830011222" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "website",
+        checkInAt: `${istToday}T12:00:00+05:30`,
+        checkOutAt: `${dayAfter}T09:30:00+05:30`,
+        rooms: [{ roomId: roomC.id }]
+      });
+    expect(tentRes.status).toBe(201);
+    const tentGroupCode = tentRes.body.group.group_code;
+
+    // C) Quotation group booking (appears as pending hold when showPending=true)
+    const quoteRes = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie)
+      .send({
+        saveMode: "quotation",
+        leadGuest: { fullName: "Calendar Quote Group", mobile: "9830011223" },
+        billToType: "lead_guest",
+        purpose: "corporate",
+        source: "corporate",
+        checkInAt: `${istToday}T12:00:00+05:30`,
+        checkOutAt: `${dayAfter}T09:30:00+05:30`,
+        rooms: [{ roomId: roomD.id }]
+      });
+    expect(quoteRes.status).toBe(201);
+    const quoteGroupCode = quoteRes.body.group.group_code;
+
+    // Add extra room (roomE) dynamically to confirmed group
+    const addRoomRes = await request(app)
+      .post(`/api/v1/group-bookings/${confGroupId}/rooms`)
+      .set("Cookie", manager.cookie)
+      .send({ roomId: roomE.id });
+    expect(addRoomRes.status).toBe(201);
+
+    // 1. Main /api/v1/calendar (with showPending=true & showPending=false)
+    const calPendingOn = await request(app)
+      .get(`/api/v1/calendar?startDate=${istToday}&days=7&showPending=true&hideTestData=false`)
+      .set("Cookie", manager.cookie);
+    expect(calPendingOn.status).toBe(200);
+
+    const findBar = (data: any, rId: string) =>
+      data.rooms.find((r: any) => r.id === rId)?.bars?.find((b: any) => b.checkInDate === istToday);
+
+    const barA = findBar(calPendingOn.body, roomA.id);
+    const barB = findBar(calPendingOn.body, roomB.id);
+    const barC = findBar(calPendingOn.body, roomC.id);
+    const barD = findBar(calPendingOn.body, roomD.id);
+    const barE = findBar(calPendingOn.body, roomE.id);
+
+    expect(barA).toBeTruthy();
+    expect(barA.groupCode).toBe(confGroupCode);
+    expect(barA.groupBookingId).toBe(confGroupId);
+    expect(barA.source).toBe("group");
+    expect(barA.status).toBe("confirmed");
+
+    expect(barB?.groupCode).toBe(confGroupCode);
+    expect(barE?.groupCode).toBe(confGroupCode);
+    expect(barE?.source).toBe("group");
+
+    expect(barC).toBeTruthy();
+    expect(barC.groupCode).toBe(tentGroupCode);
+    expect(barC.source).toBe("group");
+    expect(barC.status).toBe("pending");
+
+    expect(barD).toBeTruthy();
+    expect(barD.groupCode).toBe(quoteGroupCode);
+    expect(barD.source).toBe("group");
+    expect(barD.status).toBe("pending");
+
+    // With showPending=false: confirmed & tentative stay visible, quotation hides
+    const calPendingOff = await request(app)
+      .get(`/api/v1/calendar?startDate=${istToday}&days=7&showPending=false&hideTestData=false`)
+      .set("Cookie", manager.cookie);
+    expect(findBar(calPendingOff.body, roomA.id)?.groupCode).toBe(confGroupCode);
+    expect(findBar(calPendingOff.body, roomC.id)?.groupCode).toBe(tentGroupCode);
+    expect(findBar(calPendingOff.body, roomD.id)).toBeUndefined();
+
+    // 2. Default /api/v1/reservations/calendar (no query params -> starts IST today, 14 days)
+    const resCal = await request(app)
+      .get("/api/v1/reservations/calendar")
+      .set("Cookie", manager.cookie);
+    expect(resCal.status).toBe(200);
+    expect(resCal.body.dates[0]).toBe(istToday);
+    expect(resCal.body.dates.length).toBe(14);
+
+    for (const [rId, code] of [
+      [roomA.id, confGroupCode],
+      [roomB.id, confGroupCode],
+      [roomC.id, tentGroupCode],
+      [roomE.id, confGroupCode]
+    ] as const) {
+      const rm = resCal.body.rooms.find((r: any) => r.id === rId);
+      expect(rm.dayStatuses[istToday].status).toBe("reserved");
+      expect(rm.dayStatuses[istToday].groupCode).toBe(code);
+      expect(rm.dayStatuses[tomorrow].status).toBe("reserved");
+      expect(rm.dayStatuses[dayAfter].status).toBe("available");
+    }
+  });
 });

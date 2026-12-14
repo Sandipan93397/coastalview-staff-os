@@ -31,17 +31,25 @@ import {
   DoorOpen,
   Wrench,
   UserCheck,
+  Users,
   Globe,
   Phone,
   Building2,
   User
 } from "lucide-react";
 
+const toLocalIso = (d: Date) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
 export const CalendarPage: React.FC = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  const todayStr = new Date().toISOString().split("T")[0];
+  const todayStr = toLocalIso(new Date());
 
   const [viewMode, setViewMode] = useState<"tape" | "month">("tape");
   const [startDate, setStartDate] = useState<string>(todayStr);
@@ -74,7 +82,7 @@ export const CalendarPage: React.FC = () => {
     roomId: "",
     roomNumber: "",
     checkInDate: todayStr,
-    checkOutDate: new Date(Date.now() + 86400000).toISOString().split("T")[0],
+    checkOutDate: toLocalIso(new Date(Date.now() + 86400000)),
     guestName: "",
     mobile: "",
     email: "",
@@ -176,7 +184,8 @@ export const CalendarPage: React.FC = () => {
             const matchName = (b.guestName || "").toLowerCase().includes(q);
             const matchRef = (b.bookingReference || "").toLowerCase().includes(q);
             const matchPhone = (b.guestMobile || "").toLowerCase().includes(q);
-            if (!matchName && !matchRef && !matchPhone) return false;
+            const matchGroup = ((b as any).groupCode || "").toLowerCase().includes(q);
+            if (!matchName && !matchRef && !matchPhone && !matchGroup) return false;
           }
           return true;
         });
@@ -194,6 +203,8 @@ export const CalendarPage: React.FC = () => {
 
   const getSourceIcon = (source?: string) => {
     switch (source) {
+      case "group":
+        return <Users size={11} className="shrink-0" />;
       case "website":
         return <Globe size={11} className="shrink-0" />;
       case "phone":
@@ -207,29 +218,44 @@ export const CalendarPage: React.FC = () => {
 
   const getBarVisuals = (bar: TapeChartBookingBarDTO) => {
     const alertOutline = bar.hasConflict || bar.hasAlert ? "ring-2 ring-red-600 ring-offset-1" : "";
+    const isGroup = bar.source === "group" || Boolean((bar as any).groupBookingId);
     switch (bar.status) {
       case "confirmed":
-        return {
-          className: `bg-blue-600 hover:bg-blue-700 text-white ${alertOutline}`,
-          style: {},
-          label: "Confirmed",
-          icon: <CheckCircle2 size={11} className="shrink-0" />
-        };
+        return isGroup
+          ? {
+              className: `bg-indigo-600 hover:bg-indigo-700 text-white ${alertOutline}`,
+              style: {},
+              label: "Group Confirmed",
+              icon: <Users size={11} className="shrink-0" />
+            }
+          : {
+              className: `bg-blue-600 hover:bg-blue-700 text-white ${alertOutline}`,
+              style: {},
+              label: "Confirmed",
+              icon: <CheckCircle2 size={11} className="shrink-0" />
+            };
       case "checked_in":
-        return {
-          className: `bg-purple-600 hover:bg-purple-700 text-white ${alertOutline}`,
-          style: {},
-          label: "Checked In",
-          icon: <UserCheck size={11} className="shrink-0" />
-        };
+        return isGroup
+          ? {
+              className: `bg-indigo-800 hover:bg-indigo-900 text-white ${alertOutline}`,
+              style: {},
+              label: "Group Stay",
+              icon: <Users size={11} className="shrink-0" />
+            }
+          : {
+              className: `bg-purple-600 hover:bg-purple-700 text-white ${alertOutline}`,
+              style: {},
+              label: "Checked In",
+              icon: <UserCheck size={11} className="shrink-0" />
+            };
       case "pending":
         return {
           className: `text-amber-950 border border-amber-500 ${alertOutline}`,
           style: {
             backgroundImage: "repeating-linear-gradient(45deg, #fcd34d, #fcd34d 6px, #fbbf24 6px, #fbbf24 12px)"
           },
-          label: "Pending",
-          icon: <Clock size={11} className="shrink-0" />
+          label: isGroup ? "Group Pending" : "Pending",
+          icon: isGroup ? <Users size={11} className="shrink-0" /> : <Clock size={11} className="shrink-0" />
         };
       case "blocked":
         return {
@@ -523,9 +549,9 @@ export const CalendarPage: React.FC = () => {
               className="px-2 py-1 border border-[#e1d8c6] rounded-md bg-white text-xs font-semibold"
             >
               <option value="all">All Room Types</option>
+              <option value="rt_sea_view">Sea View Room</option>
               <option value="rt_deluxe">Deluxe Room</option>
-              <option value="rt_super_deluxe">Super Deluxe</option>
-              <option value="rt_family">Family Suite</option>
+              <option value="rt_driver">Driver Room</option>
             </select>
 
             <select
@@ -548,6 +574,8 @@ export const CalendarPage: React.FC = () => {
               <option value="reception">Reception</option>
               <option value="phone">Phone</option>
               <option value="corporate">Corporate</option>
+              <option value="group">Group Bookings</option>
+              <option value="walk_in">Walk-in</option>
             </select>
 
             <select
@@ -590,6 +618,9 @@ export const CalendarPage: React.FC = () => {
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="w-3 h-3 rounded bg-blue-600 inline-block" /> <CheckCircle2 size={11} /> Confirmed
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-3 h-3 rounded bg-indigo-600 inline-block" /> <Users size={11} /> Group Booking
           </span>
           <span className="inline-flex items-center gap-1">
             <span
@@ -750,10 +781,14 @@ export const CalendarPage: React.FC = () => {
                                     </span>
                                   ) : (
                                     <>
-                                      {getSourceIcon(barStartingHere.source)}
-                                      <span className="uppercase font-semibold">{barStartingHere.source}</span>
-                                      {barStartingHere.bookingReference && (
-                                        <span className="font-mono">· {barStartingHere.bookingReference}</span>
+                                      {(barStartingHere as any).groupBookingId ? getSourceIcon("group") : getSourceIcon(barStartingHere.source)}
+                                      <span className="uppercase font-semibold">
+                                        {(barStartingHere as any).groupBookingId ? "group" : barStartingHere.source}
+                                      </span>
+                                      {(barStartingHere.bookingReference || (barStartingHere as any).groupCode) && (
+                                        <span className="font-mono">
+                                          · {barStartingHere.bookingReference || (barStartingHere as any).groupCode}
+                                        </span>
                                       )}
                                     </>
                                   )}
@@ -1139,7 +1174,7 @@ export const CalendarPage: React.FC = () => {
                 </>
               )}
 
-              {selectedBar.bar.reservationId && selectedBar.bar.status === "confirmed" && (
+              {selectedBar.bar.reservationId && !(selectedBar.bar as any).groupBookingId && selectedBar.bar.status === "confirmed" && (
                 <>
                   <Button
                     size="sm"

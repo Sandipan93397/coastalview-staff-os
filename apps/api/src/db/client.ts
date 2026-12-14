@@ -7261,6 +7261,7 @@ export class MemoryDbClient {
         advancePaidPaise?: number;
         reservationId?: string;
         stayId?: string;
+        groupBookingId?: string;
         groupCode?: string;
       }> = {};
 
@@ -7278,6 +7279,9 @@ export class MemoryDbClient {
 
         if (activeStay) {
           const gb = this.data.groupBookings.find(g => g.id === activeStay.group_booking_id) as any;
+          const company = gb?.company_id
+            ? (this.data.companies || []).find((c: any) => c.id === gb.company_id)
+            : undefined;
           const occ = this.data.stayOccupants.find(o => o.stay_id === activeStay.id && o.role === "lead")
             || this.data.stayOccupants.find(o => o.stay_id === activeStay.id);
           const leadGuest =
@@ -7287,7 +7291,8 @@ export class MemoryDbClient {
             status: "occupied",
             kind: "checkin",
             stayId: activeStay.id,
-            guestName: leadGuest?.full_name || "Checked-In Guest",
+            groupBookingId: gb?.id || undefined,
+            guestName: company?.name || leadGuest?.full_name || gb?.group_name || "Checked-In Guest",
             guestMobile: leadGuest?.mobile || "",
             bookingReference: gb?.group_code || activeStay.id.slice(-8),
             checkInDate: activeStay.check_in_date,
@@ -7310,18 +7315,65 @@ export class MemoryDbClient {
         if (activeResRoom) {
           const resObj = reservations.find(r => r.id === activeResRoom.reservation_id);
           const guest = resObj ? guests.find(g => g.id === resObj.guest_id) : undefined;
+          const gb = (this.data.groupBookings || []).find(
+            (g: any) =>
+              g.reservation_id === resObj?.id ||
+              (resObj?.booking_reference && g.group_code === resObj.booking_reference) ||
+              (resObj as any)?.group_booking_id === g.id
+          ) as any;
+          const company = gb?.company_id
+            ? (this.data.companies || []).find((c: any) => c.id === gb.company_id)
+            : undefined;
           dayStatuses[d] = {
             status: "reserved",
             kind: "reservation",
             reservationId: activeResRoom.reservation_id,
-            guestName: guest?.full_name || "Reserved",
+            groupBookingId: gb?.id || undefined,
+            guestName: company?.name || guest?.full_name || gb?.group_name || "Reserved",
             guestMobile: guest?.mobile || "",
-            bookingReference: resObj?.booking_reference || resObj?.id.slice(-8),
+            bookingReference: gb?.group_code || resObj?.booking_reference || resObj?.id.slice(-8),
             checkInDate: activeResRoom.check_in_date,
             checkOutDate: activeResRoom.check_out_date,
             ratePerNightPaise: Number(activeResRoom.rate_per_night_paise || 0),
-            advancePaidPaise: Number((resObj as any)?.advancePaidPaise || 0),
-            groupCode: (resObj?.booking_reference || "").startsWith("GRP-") ? resObj?.booking_reference || undefined : undefined
+            advancePaidPaise: Number(gb?.advance_paid_paise ?? (resObj as any)?.advancePaidPaise ?? 0),
+            groupCode: gb?.group_code || ((resObj?.booking_reference || "").startsWith("GRP-") ? resObj?.booking_reference || undefined : undefined)
+          };
+          continue;
+        }
+
+        // Fallback: Check active Group Booking room lines directly (e.g. tentative/confirmed/quotation/added group rooms)
+        const activeGroupRoom = (this.data.groupRooms || []).find(gr => {
+          if (gr.room_id !== room.id || ["cancelled", "checked_out"].includes(gr.status)) return false;
+          const gb = (this.data.groupBookings || []).find((g: any) => g.id === gr.group_booking_id) as any;
+          if (!gb || ["cancelled", "checked_out"].includes(gb.status)) return false;
+          const inD = String(gr.check_in_at || gb.check_in_at || "").slice(0, 10);
+          const outD = String(gr.check_out_at || gb.check_out_at || "").slice(0, 10);
+          return Boolean(inD && outD && d >= inD && d < outD);
+        });
+
+        if (activeGroupRoom) {
+          const gb = (this.data.groupBookings || []).find((g: any) => g.id === activeGroupRoom.group_booking_id) as any;
+          const leadGuest = gb?.lead_guest_id ? guests.find(g => g.id === gb.lead_guest_id) : undefined;
+          const company = gb?.company_id
+            ? (this.data.companies || []).find((c: any) => c.id === gb.company_id)
+            : undefined;
+          const inD = String(activeGroupRoom.check_in_at || gb.check_in_at).slice(0, 10);
+          const outD = String(activeGroupRoom.check_out_at || gb.check_out_at).slice(0, 10);
+          const isCheckedIn = activeGroupRoom.status === "checked_in" || gb?.status === "checked_in";
+          dayStatuses[d] = {
+            status: isCheckedIn ? "occupied" : "reserved",
+            kind: isCheckedIn ? "checkin" : "reservation",
+            reservationId: gb?.reservation_id || undefined,
+            stayId: activeGroupRoom.stay_id || undefined,
+            groupBookingId: gb?.id,
+            groupCode: gb?.group_code,
+            guestName: company?.name || leadGuest?.full_name || gb?.group_name || "Group Guest",
+            guestMobile: leadGuest?.mobile || "",
+            bookingReference: gb?.group_code,
+            checkInDate: inD,
+            checkOutDate: outD,
+            ratePerNightPaise: Number(activeGroupRoom.applied_rate_paise || 0),
+            advancePaidPaise: Number(gb?.advance_paid_paise || 0)
           };
           continue;
         }
@@ -8011,26 +8063,36 @@ export class MemoryDbClient {
 
       for (const rr of resRooms) {
         const res = this.data.reservations.find(r => r.id === rr.reservation_id);
-        if (!res || res.status === "cancelled" || res.status === "rejected") continue;
+        if (!res || res.status === "cancelled" || res.status === "rejected" || res.status === "checked_out") continue;
         if (hideTest && res.is_test) continue;
-
-        const guest = this.findGuestById(res.guest_id);
-        let barStatus: CalendarBarStatus = "confirmed";
-        if (res.status === "checked_in" || rr.status === "checked_in") {
-          barStatus = "checked_in";
-        } else if (res.status === "pending" || res.status === "pending_confirmation") {
-          if (!showPending) continue;
-          barStatus = "pending";
-        }
 
         const stayMatch = this.data.stays.find(
           s => s.room_id === room.id && s.status === "active" && s.check_in_date <= rr.check_out_date && s.check_out_date >= rr.check_in_date
         );
-        const gb = ((res.booking_reference || "").startsWith("GRP-")
-          ? this.data.groupBookings.find(g => (g as any).group_code === res.booking_reference)
-          : stayMatch?.group_booking_id
-          ? this.data.groupBookings.find(g => g.id === stayMatch.group_booking_id)
-          : undefined) as any;
+        const gb = (
+          this.data.groupBookings.find(g => g.reservation_id === res.id) ||
+          ((res.booking_reference || "").startsWith("GRP-")
+            ? this.data.groupBookings.find(g => (g as any).group_code === res.booking_reference)
+            : undefined) ||
+          ((res as any).group_booking_id
+            ? this.data.groupBookings.find(g => g.id === (res as any).group_booking_id)
+            : undefined) ||
+          (stayMatch?.group_booking_id
+            ? this.data.groupBookings.find(g => g.id === stayMatch.group_booking_id)
+            : undefined)
+        ) as any;
+
+        const guest = this.findGuestById(res.guest_id);
+        const company = gb?.company_id
+          ? (this.data.companies || []).find((c: any) => c.id === gb.company_id)
+          : undefined;
+        let barStatus: CalendarBarStatus = "confirmed";
+        if (res.status === "checked_in" || rr.status === "checked_in") {
+          barStatus = "checked_in";
+        } else if (res.status === "pending" || res.status === "pending_confirmation") {
+          if (!gb && !showPending) continue;
+          barStatus = "pending";
+        }
 
         bars.push({
           id: "bar_res_" + rr.id,
@@ -8038,20 +8100,76 @@ export class MemoryDbClient {
           stayId: stayMatch?.id || null,
           groupBookingId: gb?.id || null,
           groupCode: gb?.group_code || null,
-          guestName: guest?.full_name || guest?.name || "Guest",
+          guestName: (gb && company?.name) ? company.name : (guest?.full_name || guest?.name || gb?.group_name || "Guest"),
           guestMobile: guest?.mobile || "",
-          source: (res.source as any) || "direct",
-          bookingReference: res.booking_reference || res.id,
+          source: gb ? "group" : ((res.source as any) || "direct"),
+          bookingReference: gb?.group_code || res.booking_reference || res.id,
           checkInDate: rr.check_in_date,
           checkOutDate: rr.check_out_date,
-          nights: Math.round((new Date(rr.check_out_date).getTime() - new Date(rr.check_in_date).getTime()) / 86400000),
+          nights: Math.max(1, Math.round((new Date(rr.check_out_date).getTime() - new Date(rr.check_in_date).getTime()) / 86400000)),
           status: barStatus,
           isConflict: false,
           roomId: room.id,
           roomNumber: room.room_number,
           ratePerNightPaise: rr.rate_per_night_paise || rr.rate_paise || roomType?.base_rate_paise || 250000,
-          advancePaidPaise: Number((res as any).advancePaidPaise || gb?.advance_paid_paise || 0),
+          advancePaidPaise: Number(gb?.advance_paid_paise ?? (res as any).advancePaidPaise ?? 0),
           totalPricePaise: rr.rate_paise || rr.rate_per_night_paise || 0
+        } as any);
+      }
+
+      // 1b. Group Bookings (ensures tentative, quotation when showPending, and any room lines without reservationRooms render)
+      const roomGroupLines = (this.data.groupRooms || []).filter(
+        gr => gr.room_id === room.id && !["cancelled", "checked_out"].includes(gr.status)
+      );
+      for (const gr of roomGroupLines) {
+        const gb = (this.data.groupBookings || []).find((g: any) => g.id === gr.group_booking_id) as any;
+        if (!gb || ["cancelled", "checked_out"].includes(gb.status)) continue;
+        if (hideTest && gb.is_test) continue;
+        if (gb.status === "quotation" && !showPending) continue;
+
+        const checkInDate = String(gr.check_in_at || gb.check_in_at || "").slice(0, 10);
+        const checkOutDate = String(gr.check_out_at || gb.check_out_at || "").slice(0, 10);
+        if (!checkInDate || !checkOutDate || checkOutDate <= startDate || checkInDate >= endDate) continue;
+
+        const alreadyListed = bars.some(
+          b =>
+            ((b as any).groupBookingId === gb.id || (gb.reservation_id && b.reservationId === gb.reservation_id)) &&
+            b.checkOutDate > checkInDate &&
+            b.checkInDate < checkOutDate
+        );
+        if (alreadyListed) continue;
+
+        const guest = gb.lead_guest_id ? this.findGuestById(gb.lead_guest_id) : undefined;
+        const company = gb.company_id
+          ? (this.data.companies || []).find((c: any) => c.id === gb.company_id)
+          : undefined;
+        const gStatus: CalendarBarStatus =
+          gr.status === "checked_in" || gb.status === "checked_in"
+            ? "checked_in"
+            : ["tentative", "quotation"].includes(gb.status)
+            ? "pending"
+            : "confirmed";
+
+        bars.push({
+          id: "bar_grp_" + gr.id,
+          reservationId: gb.reservation_id || undefined,
+          stayId: gr.stay_id || undefined,
+          groupBookingId: gb.id,
+          groupCode: gb.group_code,
+          guestName: company?.name || guest?.full_name || guest?.name || gb.group_name || "Group Booking",
+          guestMobile: guest?.mobile || "",
+          source: "group" as any,
+          bookingReference: gb.group_code,
+          checkInDate,
+          checkOutDate,
+          nights: Math.max(1, Math.round((new Date(checkOutDate).getTime() - new Date(checkInDate).getTime()) / 86400000)),
+          status: gStatus,
+          isConflict: false,
+          roomId: room.id,
+          roomNumber: room.room_number,
+          ratePerNightPaise: gr.applied_rate_paise || roomType?.base_rate_paise || 250000,
+          advancePaidPaise: Number(gb.advance_paid_paise || 0),
+          totalPricePaise: Number(gr.applied_rate_paise || 0)
         } as any);
       }
 

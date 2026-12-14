@@ -75,8 +75,16 @@ interface CalendarRoomData {
     reservationId?: string;
     stayId?: string;
     groupCode?: string;
+    groupBookingId?: string;
   }>;
 }
+
+const toLocalIso = (d: Date) => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
 
 export const ReservationsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -88,6 +96,8 @@ export const ReservationsPage: React.FC = () => {
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
   const [calendarRooms, setCalendarRooms] = useState<CalendarRoomData[]>([]);
   const [calendarDates, setCalendarDates] = useState<string[]>([]);
+  const [calStartDate, setCalStartDate] = useState<string>(() => toLocalIso(new Date()));
+  const [calDays, setCalDays] = useState<14 | 30>(14);
 
   // Filters
   const [search, setSearch] = useState("");
@@ -218,9 +228,12 @@ export const ReservationsPage: React.FC = () => {
     }
   };
 
-  const fetchCalendar = async () => {
+  const fetchCalendar = async (start = calStartDate, days = calDays) => {
     try {
-      const res = await fetch("/api/v1/reservations/calendar");
+      const params = new URLSearchParams();
+      if (start) params.set("startDate", start);
+      params.set("days", String(days));
+      const res = await fetch(`/api/v1/reservations/calendar?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
         setCalendarDates(data.dates || []);
@@ -271,8 +284,11 @@ export const ReservationsPage: React.FC = () => {
   useEffect(() => {
     fetchReservations();
     fetchGroupBookings();
-    fetchCalendar();
   }, [search, statusFilter, roomTypeFilter, startDate, endDate]);
+
+  useEffect(() => {
+    fetchCalendar();
+  }, [calStartDate, calDays]);
 
   useEffect(() => {
     if (createModalOpen) {
@@ -733,7 +749,7 @@ export const ReservationsPage: React.FC = () => {
         </button>
       </div>
 
-      {bookingSection === "group" && (
+      {viewMode === "list" && bookingSection === "group" && (
         <div className="space-y-3">
           {groupBookingsList.length === 0 ? (
             <Card className="p-8 text-center text-xs text-gray-500">
@@ -844,6 +860,7 @@ export const ReservationsPage: React.FC = () => {
       )}
 
       {/* Filter Toolbar */}
+      {viewMode === "list" && (
       <Card className="p-4 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {/* Search */}
@@ -913,9 +930,10 @@ export const ReservationsPage: React.FC = () => {
           </label>
         </div>
       </Card>
+      )}
 
-      {/* Main View: List or Calendar (Individual Section) */}
-      {bookingSection === "individual" && (viewMode === "list" ? (
+      {/* Main View: List (Individual) or Calendar (All Bookings) */}
+      {viewMode === "list" && bookingSection === "individual" && (
         <div className="space-y-3">
           {reservations.length === 0 ? (
             <Card className="p-12 text-center text-gray-500">
@@ -1136,15 +1154,50 @@ export const ReservationsPage: React.FC = () => {
             })
           )}
         </div>
-      ) : (
+      )}
+
+      {viewMode === "calendar" && (
         /* Calendar / Room Timeline Matrix */
         <Card className="p-4 overflow-x-auto">
           <div className="min-w-[800px]">
-            <div className="flex items-center justify-between mb-4">
-              <b className="text-sm font-bold text-gray-900">Room Timeline & Availability Matrix</b>
-              <div className="flex items-center gap-4 text-xs font-semibold">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <b className="text-sm font-bold text-gray-900 mr-2">Room Timeline & Availability Matrix</b>
+                <button
+                  type="button"
+                  onClick={() => setCalStartDate(toLocalIso(new Date()))}
+                  className="px-2.5 py-1 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-xs font-bold text-gray-700"
+                >
+                  Today
+                </button>
+                <input
+                  type="date"
+                  value={calStartDate}
+                  onChange={e => e.target.value && setCalStartDate(e.target.value)}
+                  className="px-2 py-1 text-xs border border-gray-300 rounded-lg bg-white font-semibold"
+                  title="Calendar start date"
+                />
+                <div className="flex bg-gray-100 p-0.5 rounded-lg border border-gray-200 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setCalDays(14)}
+                    className={`px-2 py-1 rounded-md ${calDays === 14 ? "bg-white text-gray-900 shadow-xs" : "text-gray-500"}`}
+                  >
+                    14d
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCalDays(30)}
+                    className={`px-2 py-1 rounded-md ${calDays === 30 ? "bg-white text-gray-900 shadow-xs" : "text-gray-500"}`}
+                  >
+                    30d
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-emerald-500 rounded-sm"></span> Available</span>
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-blue-500 rounded-sm"></span> Reserved</span>
+                <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-violet-500 rounded-sm"></span> Group Reserved</span>
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-indigo-600 rounded-sm"></span> Occupied (Stay)</span>
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-gray-400 rounded-sm"></span> Blocked</span>
               </div>
@@ -1154,7 +1207,7 @@ export const ReservationsPage: React.FC = () => {
               <thead>
                 <tr className="bg-gray-100">
                   <th className="p-2 border border-gray-200 text-left w-24 sticky left-0 bg-gray-100 z-10">Room</th>
-                  {calendarDates.slice(0, 14).map(d => {
+                  {calendarDates.map(d => {
                     const freeLeft = calendarRooms.filter(
                       rm => (rm.dayStatuses?.[d]?.status || "available") === "available"
                     ).length;
@@ -1184,29 +1237,38 @@ export const ReservationsPage: React.FC = () => {
                       Room {rm.roomNumber}
                       <span className="block text-[9px] text-gray-400 font-normal">Fl. {rm.floor}</span>
                     </td>
-                    {calendarDates.slice(0, 14).map(d => {
+                    {calendarDates.map(d => {
                       const st = rm.dayStatuses?.[d];
                       const status = st?.status || "available";
+                      const isGroup = Boolean(st?.groupCode || st?.groupBookingId);
                       let bgClass = "bg-emerald-50 hover:bg-emerald-100 text-emerald-800";
-                      if (status === "reserved") bgClass = "bg-blue-100 hover:bg-blue-200 text-blue-900 font-bold cursor-pointer";
-                      else if (status === "occupied") bgClass = "bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer";
-                      else if (status === "blocked") bgClass = "bg-gray-300 text-gray-700 cursor-pointer";
+                      if (status === "reserved") {
+                        bgClass = isGroup
+                          ? "bg-violet-100 hover:bg-violet-200 text-violet-900 font-bold cursor-pointer"
+                          : "bg-blue-100 hover:bg-blue-200 text-blue-900 font-bold cursor-pointer";
+                      } else if (status === "occupied") {
+                        bgClass = isGroup
+                          ? "bg-violet-700 hover:bg-violet-800 text-white font-bold cursor-pointer"
+                          : "bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer";
+                      } else if (status === "blocked") {
+                        bgClass = "bg-gray-300 text-gray-700 cursor-pointer";
+                      }
 
                       return (
                         <td
                           key={d}
                           onClick={() => status !== "available" && setSelectedCalCell({ roomNumber: rm.roomNumber, date: d, st })}
-                          title={`${rm.roomNumber} on ${d}: ${status}${st?.guestName ? ` (${st.guestName})` : ""}${st?.bookingReference ? ` · ${st.bookingReference}` : ""}`}
+                          title={`${rm.roomNumber} on ${d}: ${status}${st?.groupCode ? ` [${st.groupCode}]` : ""}${st?.guestName ? ` (${st.guestName})` : ""}${st?.bookingReference ? ` · ${st.bookingReference}` : ""}`}
                           className={`p-1 border border-gray-200 text-center text-[10px] transition-colors ${bgClass}`}
                         >
                           {status === "reserved" ? (
-                            <div className="leading-tight truncate max-w-[70px] mx-auto">
-                              <div>Res</div>
+                            <div className="leading-tight truncate max-w-[76px] mx-auto">
+                              <div>{isGroup ? "👥 Grp" : "Res"}</div>
                               <div className="text-[8px] font-normal truncate">{st?.guestName}</div>
                             </div>
                           ) : status === "occupied" ? (
-                            <div className="leading-tight truncate max-w-[70px] mx-auto">
-                              <div>In</div>
+                            <div className="leading-tight truncate max-w-[76px] mx-auto">
+                              <div>{isGroup ? "👥 In" : "In"}</div>
                               <div className="text-[8px] font-normal truncate">{st?.guestName}</div>
                             </div>
                           ) : "—"}
@@ -1219,17 +1281,17 @@ export const ReservationsPage: React.FC = () => {
             </table>
           </div>
           <div className="mt-2 flex items-center justify-end">
-          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={hideTestData}
-              onChange={e => setHideTestData(e.target.checked)}
-            />
-            Hide test data
-          </label>
-        </div>
-      </Card>
-      ))}
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hideTestData}
+                onChange={e => setHideTestData(e.target.checked)}
+              />
+              Hide test data
+            </label>
+          </div>
+        </Card>
+      )}
 
       {/* CREATE DIRECT RESERVATION / GROUP REGISTRATION MODAL */}
       <Dialog
@@ -1634,7 +1696,15 @@ export const ReservationsPage: React.FC = () => {
               <div className="flex justify-between">
                 <span className="font-bold text-gray-500 uppercase">Type</span>
                 <span className="font-extrabold text-[#14307a] uppercase">
-                  {selectedCalCell.st?.status === "occupied" ? "Checked-In Stay" : selectedCalCell.st?.status === "reserved" ? "Confirmed Reservation" : "Blocked"}
+                  {selectedCalCell.st?.groupCode || selectedCalCell.st?.groupBookingId
+                    ? selectedCalCell.st?.status === "occupied"
+                      ? "Group Stay (Checked In)"
+                      : "Group Reservation"
+                    : selectedCalCell.st?.status === "occupied"
+                    ? "Checked-In Stay"
+                    : selectedCalCell.st?.status === "reserved"
+                    ? "Confirmed Reservation"
+                    : "Blocked"}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -1702,9 +1772,9 @@ export const ReservationsPage: React.FC = () => {
                   Check In
                 </Button>
               )}
-              {selectedCalCell.st?.groupCode && (
-                <Button size="sm" variant="primary" onClick={() => navigate(`/group-bookings/${selectedCalCell.st.groupCode}`)}>
-                  Open Group ({selectedCalCell.st.groupCode})
+              {(selectedCalCell.st?.groupCode || selectedCalCell.st?.groupBookingId) && (
+                <Button size="sm" variant="primary" onClick={() => navigate(`/group-bookings/${selectedCalCell.st.groupBookingId || selectedCalCell.st.groupCode}`)}>
+                  Open Group ({selectedCalCell.st.groupCode || "View"})
                 </Button>
               )}
               <Button size="sm" variant="muted" onClick={() => setSelectedCalCell(null)}>

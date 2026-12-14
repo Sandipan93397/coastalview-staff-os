@@ -112,12 +112,12 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
 
 // 1. Calendar view endpoint: Room-by-Day timeline grid for 16 rooms
 reservationsRouter.get("/calendar", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
-  const today = new Date();
-  const defaultStart = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().split("T")[0];
-  const defaultEnd = new Date(today.getFullYear(), today.getMonth() + 1, 0).toISOString().split("T")[0];
-
+  const istNowMs = Date.now() + 330 * 60 * 1000;
+  const defaultStart = new Date(istNowMs).toISOString().split("T")[0];
   const startDate = (req.query.startDate as string) || defaultStart;
-  const endDate = (req.query.endDate as string) || defaultEnd;
+  const days = Math.min(60, Math.max(7, Number(req.query.days) || 14));
+  const defaultEndMs = new Date(`${startDate}T00:00:00Z`).getTime() + (days - 1) * 86400000;
+  const endDate = (req.query.endDate as string) || new Date(defaultEndMs).toISOString().split("T")[0];
 
   const calendarData = db.getReservationCalendar(startDate, endDate);
   res.json({ success: true, startDate, endDate, calendar: calendarData, ...calendarData });
