@@ -110,6 +110,8 @@ export const ReservationsPage: React.FC = () => {
     checkInDate: string;
     checkOutDate: string;
     notes: string;
+    advancePaidPaise: number;
+    paymentMode: string;
     rooms: Array<{
       roomLineId: string;
       roomId: string;
@@ -406,6 +408,8 @@ export const ReservationsPage: React.FC = () => {
         checkInDate: cIn,
         checkOutDate: cOut,
         notes: g.notes || "",
+        advancePaidPaise: Number(g.advance_paid_paise || 0),
+        paymentMode: g.advance_payment_mode || "Cash",
         rooms: roomLines.map((r: any) => ({
           roomLineId: r.id,
           roomId: r.room_id,
@@ -453,6 +457,8 @@ export const ReservationsPage: React.FC = () => {
           poNumber: editGroupModal.poNumber,
           creditTermsDays: editGroupModal.creditTermsDays,
           notes: editGroupModal.notes,
+          advancePaidPaise: editGroupModal.advancePaidPaise,
+          advancePaymentMode: editGroupModal.paymentMode,
           checkInAt: `${editGroupModal.checkInDate}T12:00:00+05:30`,
           checkOutAt: `${editGroupModal.checkOutDate}T09:30:00+05:30`,
           leadGuest: {
@@ -985,49 +991,53 @@ export const ReservationsPage: React.FC = () => {
                           >
                             <DoorOpen className="w-3.5 h-3.5" /> Move Room
                           </Button>
-
-                          <Button
-                            size="sm"
-                            variant="muted"
-                            onClick={() => {
-                              const cIn = firstRoom?.checkInDate || new Date().toISOString().split("T")[0];
-                              const cOut = firstRoom?.checkOutDate || new Date(Date.now() + 86400000).toISOString().split("T")[0];
-                              setEditForm({
-                                guestName: res.guestName,
-                                mobile: res.guestMobile,
-                                email: res.guestEmail || "",
-                                roomId: firstRoom?.roomId || "",
-                                checkInDate: cIn,
-                                checkOutDate: cOut,
-                                ratePerNightPaise: firstRoom?.ratePerNightPaise || 250000,
-                                adultsCount: (res as any).adultsCount || 2,
-                                childrenCount: (res as any).childrenCount || 0,
-                                source: res.source || "reception",
-                                advancePaidPaise: (res as any).advancePaidPaise || 0,
-                                paymentMode: (res as any).paymentMode || "Cash",
-                                specialRequests: (res as any).specialRequests || (res as any).special_requests || "",
-                                notes: (res as any).notes || ""
-                              });
-                              fetchAvailableRooms(cIn, cOut);
-                              setEditModalRes(res);
-                            }}
-                            className="text-xs flex items-center gap-1"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" /> Edit
-                          </Button>
-
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            onClick={() => {
-                              setCancelReason("");
-                              setCancelModalRes(res);
-                            }}
-                            className="text-xs flex items-center gap-1"
-                          >
-                            <XCircle className="w-3.5 h-3.5" /> Cancel
-                          </Button>
                         </>
+                      )}
+
+                      {!isCheckedOut && res.status !== "cancelled" && (
+                        <Button
+                          size="sm"
+                          variant="muted"
+                          onClick={() => {
+                            const cIn = firstRoom?.checkInDate || new Date().toISOString().split("T")[0];
+                            const cOut = firstRoom?.checkOutDate || new Date(Date.now() + 86400000).toISOString().split("T")[0];
+                            setEditForm({
+                              guestName: res.guestName,
+                              mobile: res.guestMobile,
+                              email: res.guestEmail || "",
+                              roomId: firstRoom?.roomId || "",
+                              checkInDate: cIn,
+                              checkOutDate: cOut,
+                              ratePerNightPaise: firstRoom?.ratePerNightPaise || 250000,
+                              adultsCount: (res as any).adultsCount || 2,
+                              childrenCount: (res as any).childrenCount || 0,
+                              source: res.source || "reception",
+                              advancePaidPaise: (res as any).advancePaidPaise || 0,
+                              paymentMode: (res as any).paymentMode || "Cash",
+                              specialRequests: (res as any).specialRequests || (res as any).special_requests || "",
+                              notes: (res as any).notes || ""
+                            });
+                            fetchAvailableRooms(cIn, cOut);
+                            setEditModalRes(res);
+                          }}
+                          className="text-xs flex items-center gap-1"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" /> Edit
+                        </Button>
+                      )}
+
+                      {isConfirmed && (
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          onClick={() => {
+                            setCancelReason("");
+                            setCancelModalRes(res);
+                          }}
+                          className="text-xs flex items-center gap-1"
+                        >
+                          <XCircle className="w-3.5 h-3.5" /> Cancel
+                        </Button>
                       )}
                     </div>
                   </div>
@@ -1801,6 +1811,7 @@ export const ReservationsPage: React.FC = () => {
               <input
                 type="date"
                 required
+                disabled={editModalRes?.status === "checked_in"}
                 value={editForm.checkInDate}
                 onChange={e => {
                   setEditForm({ ...editForm, checkInDate: e.target.value });
@@ -1808,7 +1819,7 @@ export const ReservationsPage: React.FC = () => {
                     fetchAvailableRooms(e.target.value, editForm.checkOutDate);
                   }
                 }}
-                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl disabled:bg-gray-100 disabled:text-gray-500"
               />
             </div>
             <div>
@@ -1816,6 +1827,7 @@ export const ReservationsPage: React.FC = () => {
               <input
                 type="date"
                 required
+                disabled={editModalRes?.status === "checked_in"}
                 value={editForm.checkOutDate}
                 onChange={e => {
                   setEditForm({ ...editForm, checkOutDate: e.target.value });
@@ -1823,7 +1835,7 @@ export const ReservationsPage: React.FC = () => {
                     fetchAvailableRooms(editForm.checkInDate, e.target.value);
                   }
                 }}
-                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl disabled:bg-gray-100 disabled:text-gray-500"
               />
             </div>
           </div>
@@ -1831,6 +1843,7 @@ export const ReservationsPage: React.FC = () => {
           <div>
             <label className="text-xs font-bold text-gray-700 block mb-1">Assigned Room *</label>
             <select
+              disabled={editModalRes?.status === "checked_in"}
               value={editForm.roomId}
               onChange={e => {
                 const rm = availableRoomsList.find(x => x.id === e.target.value);
@@ -1840,7 +1853,7 @@ export const ReservationsPage: React.FC = () => {
                   ratePerNightPaise: rm?.baseRatePaise || editForm.ratePerNightPaise
                 });
               }}
-              className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+              className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white disabled:bg-gray-100 disabled:text-gray-500"
             >
               {editForm.roomId && !availableRoomsList.some(r => r.id === editForm.roomId) && (
                 <option value={editForm.roomId}>
@@ -1894,8 +1907,9 @@ export const ReservationsPage: React.FC = () => {
               <input
                 type="number"
                 min="0"
-                value={Math.round((editForm.advancePaidPaise || 0) / 100)}
-                onChange={e => setEditForm({ ...editForm, advancePaidPaise: Math.max(0, Math.round(Number(e.target.value) * 100)) })}
+                placeholder="0"
+                value={editForm.advancePaidPaise ? String(Math.round(editForm.advancePaidPaise / 100)) : ""}
+                onChange={e => setEditForm({ ...editForm, advancePaidPaise: Math.max(0, Math.round((Number(e.target.value) || 0) * 100)) })}
                 className="w-full p-2 text-xs border border-gray-300 rounded-xl"
               />
             </div>
@@ -2248,6 +2262,33 @@ export const ReservationsPage: React.FC = () => {
                 </div>
               </div>
             )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Advance Paid (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={editGroupModal.advancePaidPaise ? String(Math.round(editGroupModal.advancePaidPaise / 100)) : ""}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, advancePaidPaise: Math.max(0, Math.round((Number(e.target.value) || 0) * 100)) })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-gray-700 block mb-1">Payment Mode</label>
+                <select
+                  value={editGroupModal.paymentMode}
+                  onChange={e => setEditGroupModal({ ...editGroupModal, paymentMode: e.target.value })}
+                  className="w-full p-2 text-xs border border-gray-300 rounded-xl bg-white"
+                >
+                  <option value="Cash">Cash</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Card">Card</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                </select>
+              </div>
+            </div>
 
             <div>
               <label className="text-xs font-bold text-gray-700 block mb-1">Notes</label>

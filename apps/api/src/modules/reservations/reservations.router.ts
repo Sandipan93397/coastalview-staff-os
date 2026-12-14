@@ -45,7 +45,7 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
       source: r.source || "reception",
       bookingReference: r.booking_reference || null,
       externalReference: r.external_reference || null,
-      advancePaidPaise: Number((r as any).advancePaidPaise || 0),
+      advancePaidPaise: Number((r as any).advancePaidPaise ?? (r as any).advance_paid_paise ?? 0),
       paymentMode: (r as any).paymentMode || "Cash",
       adultsCount: Number((r as any).adults_count || 2),
       childrenCount: Number((r as any).children_count || 0),
@@ -259,6 +259,7 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
 
     if (actualAdvance > 0) {
       (reservation as any).advancePaidPaise = actualAdvance;
+      (reservation as any).advance_paid_paise = actualAdvance;
       (reservation as any).paymentMode = actualPaymentMode;
     }
     if (specialRequests) {
@@ -313,9 +314,11 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
     adultsCount,
     childrenCount,
     advancePaidPaise,
+    advancePaise,
     paymentMode,
     source
   } = req.body;
+  const effectiveAdvancePaise = advancePaidPaise !== undefined ? advancePaidPaise : advancePaise;
   const actualMobile = guestMobile || mobile;
   const actualEmail = guestEmail !== undefined ? guestEmail : email;
 
@@ -395,7 +398,16 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
 
   if (notes !== undefined) (resObj as any).notes = notes;
   if (specialRequests !== undefined) (resObj as any).special_requests = specialRequests;
-  if (advancePaidPaise !== undefined) (resObj as any).advancePaidPaise = Math.max(0, Math.round(Number(advancePaidPaise)));
+  if (effectiveAdvancePaise !== undefined) {
+    const cleanAdvance = Math.max(0, Math.round(Number(effectiveAdvancePaise) || 0));
+    (resObj as any).advancePaidPaise = cleanAdvance;
+    (resObj as any).advance_paid_paise = cleanAdvance;
+    for (const stay of db.data.stays as any[]) {
+      if (stay.reservation_id === reservationId && stay.status !== "checked_out" && stay.status !== "cancelled") {
+        stay.advance_paid_paise = cleanAdvance;
+      }
+    }
+  }
   if (paymentMode !== undefined) (resObj as any).paymentMode = paymentMode;
   if (adultsCount !== undefined) (resObj as any).adults_count = Math.max(1, Number(adultsCount));
   if (childrenCount !== undefined) (resObj as any).children_count = Math.max(0, Number(childrenCount));

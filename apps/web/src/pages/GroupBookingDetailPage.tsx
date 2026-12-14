@@ -142,6 +142,8 @@ export const GroupBookingDetailPage: React.FC = () => {
     checkOutDate: "",
     poNumber: "",
     notes: "",
+    advanceRupees: 0,
+    advancePaymentMode: "Cash",
     roomRates: [] as Array<{
       roomLineId: string;
       roomId: string;
@@ -601,6 +603,8 @@ export const GroupBookingDetailPage: React.FC = () => {
                           checkOutDate: (group.check_out_at || "").slice(0, 10),
                           poNumber: group.po_number || "",
                           notes: group.notes || "",
+                          advanceRupees: Math.round(Number(group.advance_paid_paise || 0) / 100),
+                          advancePaymentMode: group.advance_payment_mode || "Cash",
                           roomRates: (rooms || [])
                             .filter((r: any) => r.status !== "cancelled")
                             .map((r: any) => ({
@@ -819,6 +823,32 @@ export const GroupBookingDetailPage: React.FC = () => {
                     ))}
                   </div>
                 )}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-bold text-amber-900 block mb-1">Advance Paid (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="0"
+                      value={editGroupForm.advanceRupees ? String(editGroupForm.advanceRupees) : ""}
+                      onChange={e => setEditGroupForm({ ...editGroupForm, advanceRupees: Math.max(0, Number(e.target.value) || 0) })}
+                      className="w-full p-2 border rounded bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-amber-900 block mb-1">Advance Payment Mode</label>
+                    <select
+                      value={editGroupForm.advancePaymentMode}
+                      onChange={e => setEditGroupForm({ ...editGroupForm, advancePaymentMode: e.target.value })}
+                      className="w-full p-2 border rounded bg-white"
+                    >
+                      <option value="Cash">Cash</option>
+                      <option value="UPI">UPI</option>
+                      <option value="Card">Card</option>
+                      <option value="Bank Transfer">Bank Transfer</option>
+                    </select>
+                  </div>
+                </div>
                 <input placeholder="Notes" value={editGroupForm.notes} onChange={e => setEditGroupForm({ ...editGroupForm, notes: e.target.value })} className="w-full p-2 border rounded bg-white" />
                 <div className="flex justify-end gap-2">
                   <button onClick={() => setEditingGroup(false)} className="px-3 py-1.5 border rounded bg-white font-bold">Cancel</button>
@@ -842,6 +872,8 @@ export const GroupBookingDetailPage: React.FC = () => {
                           creditTermsDays: editGroupForm.creditTermsDays,
                           poNumber: editGroupForm.poNumber,
                           notes: editGroupForm.notes,
+                          advancePaidPaise: Math.max(0, Math.round((Number(editGroupForm.advanceRupees) || 0) * 100)),
+                          advancePaymentMode: editGroupForm.advancePaymentMode,
                           checkInAt: `${editGroupForm.checkInDate}T12:00:00+05:30`,
                           checkOutAt: `${editGroupForm.checkOutDate}T09:30:00+05:30`,
                           leadGuest: {

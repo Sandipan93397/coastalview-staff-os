@@ -1070,6 +1070,8 @@ export function updateGroupBooking(
     }>;
     gstRateMode?: GstRateMode;
     gstOverridePercent?: number | null;
+    advancePaidPaise?: number;
+    advancePaymentMode?: string;
   },
   staffUserId?: string
 ) {
@@ -1121,6 +1123,48 @@ export function updateGroupBooking(
   if (payload.poNumber !== undefined) gb.po_number = payload.poNumber;
   if (payload.creditTermsDays !== undefined) gb.credit_terms_days = Number(payload.creditTermsDays || 0);
   if (payload.notes !== undefined) gb.notes = payload.notes;
+  if (payload.advancePaidPaise !== undefined) {
+    const cleanAdvance = Math.max(0, Math.round(Number(payload.advancePaidPaise) || 0));
+    const oldAdvance = Number(gb.advance_paid_paise || 0);
+    gb.advance_paid_paise = cleanAdvance;
+    if (payload.advancePaymentMode !== undefined) {
+      gb.advance_payment_mode = payload.advancePaymentMode;
+    }
+    if (gb.reservation_id) {
+      const linkedRes = db.findReservationById(gb.reservation_id) as any;
+      if (linkedRes) {
+        linkedRes.advancePaidPaise = cleanAdvance;
+        linkedRes.advance_paid_paise = cleanAdvance;
+        if (payload.advancePaymentMode !== undefined) {
+          linkedRes.paymentMode = payload.advancePaymentMode;
+        }
+      }
+    }
+    for (const stay of db.data.stays as any[]) {
+      if (stay.group_booking_id === groupId && stay.status !== "checked_out" && stay.status !== "cancelled") {
+        stay.advance_paid_paise = cleanAdvance;
+      }
+    }
+    if (oldAdvance !== cleanAdvance) {
+      logAudit({
+        userId: staffUserId || null,
+        action: "group_booking:advance_updated",
+        entityType: "group_booking",
+        entityId: groupId,
+        beforeState: { advancePaidPaise: oldAdvance },
+        afterState: {
+          advancePaidPaise: cleanAdvance,
+          paymentMode: payload.advancePaymentMode || gb.advance_payment_mode
+        }
+      });
+    }
+  } else if (payload.advancePaymentMode !== undefined) {
+    gb.advance_payment_mode = payload.advancePaymentMode;
+    if (gb.reservation_id) {
+      const linkedRes = db.findReservationById(gb.reservation_id) as any;
+      if (linkedRes) linkedRes.paymentMode = payload.advancePaymentMode;
+    }
+  }
 
   const datesChanged = payload.checkInAt !== undefined || payload.checkOutAt !== undefined;
   if (payload.checkInAt !== undefined) gb.check_in_at = payload.checkInAt;
@@ -1928,6 +1972,8 @@ export function checkOutGroup(
     roomLineIds?: string[]; // optional subset for partial room departure
     gstRateMode?: GstRateMode;
     gstOverridePercent?: number | null;
+    advancePaidPaise?: number;
+    advancePaymentMode?: string;
   },
   staffUserId?: string
 ) {
