@@ -25,7 +25,7 @@ import { config } from "../../config/env.js";
 import { RoleName } from "@coastal-view/shared";
 import {
   getActiveDeviceKeysForUser,
-  MAX_DEVICES_PER_USER,
+  getMaxDevicesForRole,
   revokePushDevicesForUser,
   revokePushCredentialForDevice
 } from "../devices/devices.service.js";
@@ -150,18 +150,19 @@ function issueUserSession(
   user: UserRecord,
   roleName: RoleName,
   options: { loginType: "password" | "pin"; deviceId?: string | null; deviceKey: string; portal?: string }
-): { blockedByDeviceLimit: boolean } {
+): { blockedByDeviceLimit: boolean; maxDevices: number } {
+  const maxDevices = getMaxDevicesForRole(roleName);
   const activeDevices = getActiveDeviceKeysForUser(user.id);
-  if (!activeDevices.has(options.deviceKey) && activeDevices.size >= MAX_DEVICES_PER_USER) {
+  if (!activeDevices.has(options.deviceKey) && activeDevices.size >= maxDevices) {
     logAudit({
       userId: user.id,
       action: "auth:device_limit_reached",
       entityType: "user",
       entityId: user.id,
-      reason: `Blocked login on 4th device (limit ${MAX_DEVICES_PER_USER})`,
+      reason: `Blocked login on device #${activeDevices.size + 1} (limit ${maxDevices})`,
       ipAddress: req.ip
     });
-    return { blockedByDeviceLimit: true };
+    return { blockedByDeviceLimit: true, maxDevices };
   }
 
   const now = new Date();
@@ -234,7 +235,7 @@ function issueUserSession(
     path: "/"
   });
 
-  return { blockedByDeviceLimit: false };
+  return { blockedByDeviceLimit: false, maxDevices };
 }
 
 function buildAuthUserPayload(user: UserRecord, roleName: RoleName) {
@@ -412,7 +413,7 @@ authRouter.post("/login", async (req: Request, res: Response) => {
   if (sessionRes.blockedByDeviceLimit) {
     await flushPostgresWrites(db);
     return res.status(403).json({
-      error: `Device limit reached (maximum ${MAX_DEVICES_PER_USER} devices per person). Sign out on another device first.`,
+      error: `Device limit reached (maximum ${sessionRes.maxDevices} devices per person). Sign out on another device first.`,
       code: "DEVICE_LIMIT_REACHED"
     });
   }
@@ -497,7 +498,7 @@ authRouter.post("/2fa/verify-login", async (req: Request, res: Response) => {
   if (sessionRes.blockedByDeviceLimit) {
     await flushPostgresWrites(db);
     return res.status(403).json({
-      error: `Device limit reached (maximum ${MAX_DEVICES_PER_USER} devices per person).`,
+      error: `Device limit reached (maximum ${sessionRes.maxDevices} devices per person).`,
       code: "DEVICE_LIMIT_REACHED"
     });
   }
@@ -801,7 +802,7 @@ authRouter.post("/pin-login", async (req: Request, res: Response) => {
     });
   }
 
-  // 7. PIN Success -> Issue device-bound session (enforcing 3-device limit)
+  // 7. PIN Success -> Issue device-bound session (enforcing per-role device limit)
   const deviceKey = `shared:${device.id}`;
   const sessionRes = issueUserSession(req, res, user, roleName, {
     loginType: "pin",
@@ -813,7 +814,7 @@ authRouter.post("/pin-login", async (req: Request, res: Response) => {
   if (sessionRes.blockedByDeviceLimit) {
     await flushPostgresWrites(db);
     return res.status(403).json({
-      error: `Device limit reached (maximum ${MAX_DEVICES_PER_USER} devices per person).`,
+      error: `Device limit reached (maximum ${sessionRes.maxDevices} devices per person).`,
       code: "DEVICE_LIMIT_REACHED"
     });
   }
@@ -947,10 +948,10 @@ authRouter.get("/me", requireAuth, (req: Request, res: Response) => {
   });
 });
 
-// 5b. Active devices for current user (max 3 devices)
+// 5b. Active devices for current user (max 3 devices, 5 for manager)
 authRouter.get("/my-devices", requireAuth, (req: Request, res: Response) => {
   const keys = Array.from(getActiveDeviceKeysForUser(req.user!.id));
-  res.json({ devices: keys, limit: MAX_DEVICES_PER_USER });
+  res.json({ devices: keys, limit: getMaxDevicesForRole(req.user!.role) });
 });
 
 // 6. Registered Devices Management (Owner & Manager only)

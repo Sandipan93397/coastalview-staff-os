@@ -661,4 +661,133 @@ describe("Real Staff Accounts, 2FA, Lead Cook, RBAC & Provisioning", () => {
       expect(rawTracked.includes("usr_staff_gurupada")).toBe(false);
     }
   });
+
+  it("allows up to 5 active devices only for manager while keeping limit 3 for owner and other staff", async () => {
+    const ownerPw = "Zx9!kP2mQ#7vR4wL";
+    const poojaPw = "M8$tLn4#pB6!yH3w";
+    const owner = await onboardUserWithPermanentPassword(REAL_STAFF[0], tempPasses.anirban, ownerPw);
+    const pooja = await onboardUserWithPermanentPassword(REAL_STAFF[1], tempPasses.pooja, poojaPw);
+
+    // Owner has limit 3 (device 1 from onboarding + 2 and 3 ok, 4th blocked)
+    const ownerDevicesBefore = await request(app).get("/api/v1/auth/my-devices").set("Cookie", owner.cookies);
+    expect(ownerDevicesBefore.status).toBe(200);
+    expect(ownerDevicesBefore.body.limit).toBe(3);
+
+    for (const devId of ["dev-anirban-2", "dev-anirban-3"]) {
+      const loginRes = await request(app)
+        .post("/api/v1/auth/login")
+        .set("x-device-id", devId)
+        .send({
+          username: "anirban",
+          password: ownerPw,
+          portal: "manager",
+          deviceId: devId,
+          totpCode: authenticator.generate(owner.totpSecret!)
+        });
+      expect(loginRes.status).toBe(200);
+    }
+
+    const ownerDev4 = await request(app)
+      .post("/api/v1/auth/login")
+      .set("x-device-id", "dev-anirban-4")
+      .send({
+        username: "anirban",
+        password: ownerPw,
+        portal: "manager",
+        deviceId: "dev-anirban-4",
+        totpCode: authenticator.generate(owner.totpSecret!)
+      });
+    expect(ownerDev4.status).toBe(403);
+    expect(ownerDev4.body.code).toBe("DEVICE_LIMIT_REACHED");
+    expect(ownerDev4.body.error).toContain("maximum 3 devices");
+
+    // Manager has limit 5 (device 1 from onboarding + devices 2..5 ok, 6th blocked)
+    const mgrMyDevices = await request(app).get("/api/v1/auth/my-devices").set("Cookie", pooja.cookies);
+    expect(mgrMyDevices.status).toBe(200);
+    expect(mgrMyDevices.body.limit).toBe(5);
+
+    for (let n = 2; n <= 5; n += 1) {
+      const devId = `dev-pooja-${n}`;
+      const loginRes = await request(app)
+        .post("/api/v1/auth/login")
+        .set("x-device-id", devId)
+        .send({
+          username: "pooja",
+          password: poojaPw,
+          portal: "manager",
+          deviceId: devId,
+          totpCode: authenticator.generate(pooja.totpSecret!)
+        });
+      expect(loginRes.status).toBe(200);
+    }
+
+    // 2FA challenge flow also blocks manager on 6th distinct device
+    const mgrChallenge6 = await request(app)
+      .post("/api/v1/auth/login")
+      .set("x-device-id", "dev-pooja-6")
+      .send({ username: "pooja", password: poojaPw, portal: "manager", deviceId: "dev-pooja-6" });
+    expect(mgrChallenge6.status).toBe(200);
+    expect(mgrChallenge6.body.require2FA).toBe(true);
+    const mgrVerify6 = await request(app)
+      .post("/api/v1/auth/2fa/verify-login")
+      .set("x-device-id", "dev-pooja-6")
+      .send({
+        twoFactorToken: mgrChallenge6.body.twoFactorToken,
+        code: authenticator.generate(pooja.totpSecret!)
+      });
+    expect(mgrVerify6.status).toBe(403);
+    expect(mgrVerify6.body.code).toBe("DEVICE_LIMIT_REACHED");
+    expect(mgrVerify6.body.error).toContain("maximum 5 devices");
+
+    // Push device registration also allows 5 for manager and blocks 6th (while owner stays capped at 3)
+    for (let n = 1; n <= 5; n += 1) {
+      const pushRes = await request(app)
+        .post("/api/v1/devices/push")
+        .set("Cookie", pooja.cookies)
+        .send({
+          platform: "android",
+          fcmToken: `fcm-pooja-${n}`,
+          deviceId: `dev-pooja-${n}`,
+          deviceName: `Manager Phone ${n}`
+        });
+      expect(pushRes.status).toBe(201);
+    }
+    const mgrPush6 = await request(app)
+      .post("/api/v1/devices/push")
+      .set("Cookie", pooja.cookies)
+      .send({
+        platform: "android",
+        fcmToken: "fcm-pooja-6",
+        deviceId: "dev-pooja-6",
+        deviceName: "Manager Phone 6"
+      });
+    expect(mgrPush6.status).toBe(403);
+    expect(mgrPush6.body.code).toBe("DEVICE_LIMIT_REACHED");
+    expect(mgrPush6.body.error).toContain("at most 5 devices");
+
+    for (let n = 1; n <= 3; n += 1) {
+      const pushRes = await request(app)
+        .post("/api/v1/devices/push")
+        .set("Cookie", owner.cookies)
+        .send({
+          platform: "android",
+          fcmToken: `fcm-owner-${n}`,
+          deviceId: `dev-anirban-${n}`,
+          deviceName: `Owner Phone ${n}`
+        });
+      expect(pushRes.status).toBe(201);
+    }
+    const ownerPush4 = await request(app)
+      .post("/api/v1/devices/push")
+      .set("Cookie", owner.cookies)
+      .send({
+        platform: "android",
+        fcmToken: "fcm-owner-4",
+        deviceId: "dev-anirban-4",
+        deviceName: "Owner Phone 4"
+      });
+    expect(ownerPush4.status).toBe(403);
+    expect(ownerPush4.body.code).toBe("DEVICE_LIMIT_REACHED");
+    expect(ownerPush4.body.error).toContain("at most 3 devices");
+  });
 });

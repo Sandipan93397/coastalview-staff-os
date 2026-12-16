@@ -26,6 +26,25 @@ export interface RegisteredDevice {
 }
 
 export const MAX_DEVICES_PER_USER = 3;
+export const MAX_DEVICES_FOR_MANAGER = 5;
+
+export function getMaxDevicesForRole(role?: string | null): number {
+  return String(role || "").trim().toLowerCase() === "manager"
+    ? MAX_DEVICES_FOR_MANAGER
+    : MAX_DEVICES_PER_USER;
+}
+
+function assertPushDeviceLimitNotReached(list: RegisteredDevice[], userId: string, role?: string | null): void {
+  const maxDevices = getMaxDevicesForRole(role);
+  const activeCount = list.filter(
+    d => d.userId === userId && d.approved !== false && d.status !== "revoked" && d.status !== "logged_out" && Boolean(d.fcmToken)
+  ).length;
+  if (activeCount >= maxDevices) {
+    const err: any = new Error(`Device limit reached: each person may use at most ${maxDevices} devices.`);
+    err.statusCode = 403;
+    throw err;
+  }
+}
 
 let firebaseInitialized = false;
 
@@ -203,6 +222,8 @@ export async function registerDevice(params: {
   const list = getStore();
   const now = new Date().toISOString();
   const deviceCredential = crypto.randomBytes(32).toString("hex");
+  const userRecord = params.userId !== "anonymous-staff" ? db.findUserById(params.userId) : undefined;
+  const resolvedRole = (userRecord ? db.findRoleById(userRecord.role_id)?.name : undefined) || params.role;
 
   const existing = list.find(
     d => d.fcmToken === params.fcmToken || (params.deviceKey && d.deviceKey === params.deviceKey)
@@ -219,14 +240,7 @@ export async function registerDevice(params: {
         err.code = "DEVICE_OWNED_BY_OTHER";
         throw err;
       }
-      const targetActive = list.filter(
-        d => d.userId === params.userId && d.approved !== false && d.status !== "revoked" && d.status !== "logged_out" && Boolean(d.fcmToken)
-      );
-      if (targetActive.length >= MAX_DEVICES_PER_USER) {
-        const err: any = new Error(`Device limit reached: each person may use at most ${MAX_DEVICES_PER_USER} devices.`);
-        err.statusCode = 403;
-        throw err;
-      }
+      assertPushDeviceLimitNotReached(list, params.userId, resolvedRole);
       // Sign the previous user out of THIS device only (leave their other devices intact)
       const oldUserId = existing.userId;
       if (oldUserId !== "anonymous-staff") {
@@ -235,7 +249,7 @@ export async function registerDevice(params: {
       }
     }
     existing.userId = params.userId;
-    existing.role = params.role;
+    existing.role = resolvedRole;
     existing.fcmToken = params.fcmToken;
     existing.appVersion = params.appVersion || existing.appVersion;
     existing.appVersionCode = params.appVersionCode || existing.appVersionCode;
@@ -249,21 +263,14 @@ export async function registerDevice(params: {
     return { deviceId: existing.id, deviceCredential };
   }
 
-  // Enforce max 3 active devices per user account
-  const userDevices = list.filter(
-    d => d.userId === params.userId && d.approved !== false && d.status !== "revoked" && d.status !== "logged_out" && Boolean(d.fcmToken)
-  );
-  if (userDevices.length >= MAX_DEVICES_PER_USER) {
-    const err: any = new Error(`Device limit reached: each person may use at most ${MAX_DEVICES_PER_USER} devices.`);
-    err.statusCode = 403;
-    throw err;
-  }
+  // Enforce max active devices per user account (3 default, 5 for manager)
+  assertPushDeviceLimitNotReached(list, params.userId, resolvedRole);
 
   const deviceId = crypto.randomUUID();
   const newDevice: RegisteredDevice = {
     id: deviceId,
     userId: params.userId,
-    role: params.role,
+    role: resolvedRole,
     platform: params.platform,
     fcmToken: params.fcmToken,
     appVersion: params.appVersion || "1.0.0",
