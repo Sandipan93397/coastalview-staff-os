@@ -73,7 +73,7 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
         username: "manager",
         email: "manager@coastalview.local",
         mobile: "9830022222",
-        fullName: "Pooja Sharma",
+        fullName: "Susanta",
         role: "manager" as RoleName,
         password: "Manager@123456",
         totpEnabled: false
@@ -185,6 +185,24 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
           });
         }
       }
+    }
+  }
+
+  // Ensure existing seeded manager account named Pooja / Pooja Sharma is updated to Susanta
+  if (process.env.NODE_ENV !== "test") {
+    let managerRenamed = false;
+    for (const u of customDb.data.users || []) {
+      if (
+        (u.id === "usr_manager" || u.role_id === "role_manager") &&
+        /^pooja(\s+sharma)?$/i.test(String(u.full_name || "").trim())
+      ) {
+        u.full_name = "Susanta";
+        u.updated_at = now;
+        managerRenamed = true;
+      }
+    }
+    if (managerRenamed) {
+      customDb.save();
     }
   }
 

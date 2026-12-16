@@ -183,7 +183,7 @@ describe("Guest Food Portal (No QR Tokens, Room + Name Confirmation, Anti-Fraud 
       .post(`/api/v1/orders/${orderId}/confirm-call`)
       .set("Cookie", managerCookie);
     expect(confirmRes.status).toBe(200);
-    expect(["usr_manager", "Pooja Sharma"]).toContain(confirmRes.body.order.callConfirmedBy ?? confirmRes.body.order.call_confirmed_by);
+    expect(["usr_manager", "Susanta"]).toContain(confirmRes.body.order.callConfirmedBy ?? confirmRes.body.order.call_confirmed_by);
     expect(confirmRes.body.order.callConfirmedAt ?? confirmRes.body.order.call_confirmed_at).toBeDefined();
 
     // Manager edits quantity before approving

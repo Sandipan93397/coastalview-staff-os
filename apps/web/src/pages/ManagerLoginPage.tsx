@@ -210,7 +210,7 @@ export const ManagerLoginPage: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. anirban or pooja"
+                  placeholder="e.g. anirban or susanta"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   className="w-full pl-9 pr-3 py-2.5 text-sm bg-white border border-[#e1d8c6] rounded-lg focus:outline-hidden focus:border-[#14307a]"

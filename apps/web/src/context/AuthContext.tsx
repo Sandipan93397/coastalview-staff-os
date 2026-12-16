@@ -101,7 +101,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const switchRoleDemo = async (role: string) => {
     const rolesMapping: Record<string, { name: string; email: string }> = {
       owner: { name: "Anirban Banerjee", email: "owner@coastalview.local" },
-      manager: { name: "Pooja Sharma", email: "manager@coastalview.local" },
+      manager: { name: "Susanta", email: "manager@coastalview.local" },
       reception: { name: "Siddharth Roy", email: "reception@coastalview.local" },
       waiter: { name: "Amit Halder", email: "waiter@coastalview.local" },
       cook: { name: "Chef Suresh Das", email: "cook@coastalview.local" },
