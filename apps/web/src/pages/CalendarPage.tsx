@@ -94,6 +94,32 @@ export const CalendarPage: React.FC = () => {
   });
   const [createError, setCreateError] = useState<string | null>(null);
   const [createSubmitting, setCreateSubmitting] = useState(false);
+  const [modalRoomsStatus, setModalRoomsStatus] = useState<Array<{ id: string; roomNumber: string; roomTypeName: string; selectable: boolean; reason: string | null }>>([]);
+
+  useEffect(() => {
+    if (!createModalOpen || !createForm.checkInDate || !createForm.checkOutDate) return;
+    let active = true;
+    fetch(`/api/v1/calendar/available-rooms?checkInDate=${encodeURIComponent(createForm.checkInDate)}&checkOutDate=${encodeURIComponent(createForm.checkOutDate)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!active || !data?.rooms) return;
+        setModalRoomsStatus(data.rooms);
+        const sel = data.rooms.find((x: any) => x.id === createForm.roomId);
+        if (sel && !sel.selectable) {
+          const firstAvail = data.rooms.find((x: any) => x.selectable);
+          setCreateError(
+            firstAvail
+              ? `Room ${sel.roomNumber} is locked (${sel.reason || "Booked"}). Switched to available Room ${firstAvail.roomNumber} or adjust dates.`
+              : `No rooms available for ${createForm.checkInDate} → ${createForm.checkOutDate}.`
+          );
+          if (firstAvail) {
+            setCreateForm(prev => ({ ...prev, roomId: firstAvail.id, roomNumber: firstAvail.roomNumber }));
+          }
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [createModalOpen, createForm.checkInDate, createForm.checkOutDate]);
 
   // Bar click -> Booking / Block Details & Actions
   const [selectedBar, setSelectedBar] = useState<{ bar: TapeChartBookingBarDTO; room: TapeChartRoomDTO } | null>(null);
@@ -949,9 +975,11 @@ export const CalendarPage: React.FC = () => {
                 }}
                 className="w-full px-2 py-1.5 border border-[#e1d8c6] rounded bg-white"
               >
-                {(calendarData?.rooms || []).map(r => (
-                  <option key={r.id} value={r.id}>
-                    Room {r.roomNumber} ({r.roomTypeName})
+                {(modalRoomsStatus.length > 0 ? modalRoomsStatus : (calendarData?.rooms || []).map(r => ({ ...r, selectable: true, reason: null }))).map(r => (
+                  <option key={r.id} value={r.id} disabled={r.selectable === false}>
+                    {r.selectable === false
+                      ? `🔒 Room ${r.roomNumber} (${r.roomTypeName}) — ${r.reason || "Unavailable"}`
+                      : `Room ${r.roomNumber} (${r.roomTypeName})`}
                   </option>
                 ))}
               </select>

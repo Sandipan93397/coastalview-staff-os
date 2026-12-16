@@ -356,4 +356,165 @@ describe("Tile 1: Reservations Module & Availability Matrix Tests", () => {
       expect(rebookRes.status).toBe(201);
     });
   });
+
+  describe("9. Room Locking & Time-Window Availability across Reservations, Group Bookings, Blocks, and Calendar", () => {
+    it("locks Room 206 on 26 Dec across search-availability, group availability, calendar picker, blocks, and time overlaps", async () => {
+      const room206 = db.getRooms().find(r => r.room_number === "206")!;
+      const room207 = db.getRooms().find(r => r.room_number === "207")!;
+      const room208 = db.getRooms().find(r => r.room_number === "208")!;
+      const room209 = db.getRooms().find(r => r.room_number === "209")!;
+      expect(room206).toBeTruthy();
+
+      // 1. Reserve Room 206 for Dec 26 -> Dec 27
+      const book206 = await request(app)
+        .post("/api/v1/reservations")
+        .set("Cookie", receptionCookie)
+        .send({
+          guestName: "Dec 26 Guest",
+          mobile: "+919876501206",
+          roomId: room206.id,
+          checkInDate: "2026-12-26",
+          checkOutDate: "2026-12-27"
+        });
+      expect(book206.status).toBe(201);
+      const res206Id = book206.body.reservationId;
+
+      // Search availability on same dates: Room 206 MUST NOT be in availableRooms & MUST show locked in allRooms
+      const searchSame = await request(app)
+        .post("/api/v1/reservations/search-availability")
+        .set("Cookie", receptionCookie)
+        .send({ checkInDate: "2026-12-26", checkOutDate: "2026-12-27" });
+      expect(searchSame.status).toBe(200);
+      expect(searchSame.body.availableRooms.some((r: any) => r.id === room206.id)).toBe(false);
+      const room206Meta = searchSame.body.allRooms.find((r: any) => r.id === room206.id);
+      expect(room206Meta.available).toBe(false);
+      expect(room206Meta.lockReason).toMatch(/Reserved.*Dec 26 Guest/i);
+
+      // Search with excludeReservationId (Edit mode): Room 206 becomes selectable for its own booking
+      const searchEdit = await request(app)
+        .post("/api/v1/reservations/search-availability")
+        .set("Cookie", receptionCookie)
+        .send({ checkInDate: "2026-12-26", checkOutDate: "2026-12-27", excludeReservationId: res206Id });
+      expect(searchEdit.body.availableRooms.some((r: any) => r.id === room206.id)).toBe(true);
+
+      // Group availability & Calendar room picker also lock Room 206 on Dec 26
+      const grpAvail = await request(app)
+        .get("/api/v1/group-bookings/availability?checkInDate=2026-12-26&checkOutDate=2026-12-27")
+        .set("Cookie", receptionCookie);
+      expect(grpAvail.status).toBe(200);
+      expect(grpAvail.body.rooms.find((r: any) => r.roomId === room206.id).available).toBe(false);
+
+      const calPicker = await request(app)
+        .get("/api/v1/calendar/available-rooms?checkInDate=2026-12-26&checkOutDate=2026-12-27")
+        .set("Cookie", receptionCookie);
+      expect(calPicker.status).toBe(200);
+      expect(calPicker.body.rooms.find((r: any) => r.id === room206.id).selectable).toBe(false);
+
+      // Standard changeover on Dec 27 (12:00 check-in after 09:30 checkout) -> Allowed
+      const searchChangeover = await request(app)
+        .post("/api/v1/reservations/search-availability")
+        .set("Cookie", receptionCookie)
+        .send({ checkInDate: "2026-12-27", checkOutDate: "2026-12-28", checkInTime: "12:00", checkOutTime: "09:30" });
+      expect(searchChangeover.body.availableRooms.some((r: any) => r.id === room206.id)).toBe(true);
+
+      // Early check-in at 08:00 on Dec 27 overlaps 09:30 checkout -> LOCKED
+      const searchEarly = await request(app)
+        .post("/api/v1/reservations/search-availability")
+        .set("Cookie", receptionCookie)
+        .send({ checkInDate: "2026-12-27", checkOutDate: "2026-12-28", checkInTime: "08:00", checkOutTime: "09:30" });
+      expect(searchEarly.body.availableRooms.some((r: any) => r.id === room206.id)).toBe(false);
+
+      // 2. Same-day timed reservation in Room 207 (Dec 26 10:00 -> 16:00)
+      const timedRes = await request(app)
+        .post("/api/v1/reservations")
+        .set("Cookie", receptionCookie)
+        .send({
+          guestName: "Same Day Guest",
+          mobile: "+919876501207",
+          roomId: room207.id,
+          checkInDate: "2026-12-26",
+          checkOutDate: "2026-12-26",
+          checkInTime: "10:00",
+          checkOutTime: "16:00"
+        });
+      expect(timedRes.status).toBe(201);
+
+      // Overnight Dec 26 (12:00 check-in) or overlapping 14:00->18:00 on Dec 26 locks Room 207
+      const overlapTimed = await request(app)
+        .post("/api/v1/reservations/search-availability")
+        .set("Cookie", receptionCookie)
+        .send({ checkInDate: "2026-12-26", checkOutDate: "2026-12-27" });
+      expect(overlapTimed.body.availableRooms.some((r: any) => r.id === room207.id)).toBe(false);
+
+      // Checking in after 16:00 + cleaning buffer (17:00) succeeds
+      const afterTimed = await request(app)
+        .post("/api/v1/reservations/search-availability")
+        .set("Cookie", receptionCookie)
+        .send({ checkInDate: "2026-12-26", checkOutDate: "2026-12-27", checkInTime: "17:00", checkOutTime: "09:30" });
+      expect(afterTimed.body.availableRooms.some((r: any) => r.id === room207.id)).toBe(true);
+
+      // 3. Manager block on Room 208 locks BOTH individual & group availability
+      const blk = await request(app)
+        .post("/api/v1/calendar/blocks")
+        .set("Cookie", managerCookie)
+        .send({ roomId: room208.id, checkInDate: "2026-12-26", checkOutDate: "2026-12-27", reason: "owner_use" });
+      expect(blk.status).toBe(201);
+
+      const grpAfterBlk = await request(app)
+        .get("/api/v1/group-bookings/availability?checkInDate=2026-12-26&checkOutDate=2026-12-27")
+        .set("Cookie", managerCookie);
+      expect(grpAfterBlk.body.rooms.find((r: any) => r.roomId === room208.id).available).toBe(false);
+
+      // 4. Tentative group booking on Room 209 locks Room 209, and moving group dates onto booked Room 206 returns 409
+      const grpCreate = await request(app)
+        .post("/api/v1/group-bookings")
+        .set("Cookie", managerCookie)
+        .send({
+          saveMode: "tentative",
+          leadGuest: { fullName: "Group Dec 26", mobile: "9876501209" },
+          billToType: "lead_guest",
+          purpose: "tour",
+          source: "phone",
+          checkInAt: "2026-12-26T12:00:00+05:30",
+          checkOutAt: "2026-12-27T09:30:00+05:30",
+          rooms: [{ roomId: room209.id }]
+        });
+      expect(grpCreate.status).toBe(201);
+      const grpId = grpCreate.body.group.id;
+
+      const searchAfterGrp = await request(app)
+        .post("/api/v1/reservations/search-availability")
+        .set("Cookie", receptionCookie)
+        .send({ checkInDate: "2026-12-26", checkOutDate: "2026-12-27" });
+      expect(searchAfterGrp.body.availableRooms.some((r: any) => r.id === room209.id)).toBe(false);
+
+      // Group booked on Room 206 for Dec 29 cannot move dates to already-booked Dec 26
+      const freeGrp = await request(app)
+        .post("/api/v1/group-bookings")
+        .set("Cookie", managerCookie)
+        .send({
+          saveMode: "confirmed",
+          leadGuest: { fullName: "Move Conflict Group", mobile: "9876501299" },
+          billToType: "lead_guest",
+          purpose: "tour",
+          source: "phone",
+          checkInAt: "2026-12-29T12:00:00+05:30",
+          checkOutAt: "2026-12-30T09:30:00+05:30",
+          rooms: [{ roomId: room206.id }]
+        });
+      expect(freeGrp.status).toBe(201);
+
+      const badMove = await request(app)
+        .patch(`/api/v1/group-bookings/${freeGrp.body.group.id}`)
+        .set("Cookie", managerCookie)
+        .send({
+          checkInAt: "2026-12-26T12:00:00+05:30",
+          checkOutAt: "2026-12-27T09:30:00+05:30"
+        });
+      expect(badMove.status).toBe(409);
+
+      // Clean unused variable warning check
+      expect(grpId).toBeTruthy();
+    });
+  });
 });

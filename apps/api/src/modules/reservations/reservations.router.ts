@@ -39,6 +39,8 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
         roomTypeId: room?.room_type_id,
         checkInDate: rr.check_in_date,
         checkOutDate: rr.check_out_date,
+        checkInTime: (rr as any).check_in_time || null,
+        checkOutTime: (rr as any).check_out_time || null,
         ratePerNightPaise: rr.rate_per_night_paise,
         gstRatePercent: rr.gst_rate_percent,
         status: rr.status
@@ -71,6 +73,8 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
       rooms: roomDetails,
       checkInDate: firstRoom?.checkInDate,
       checkOutDate: firstRoom?.checkOutDate,
+      checkInTime: firstRoom?.checkInTime || null,
+      checkOutTime: firstRoom?.checkOutTime || null,
       assignedRoomNumber: firstRoom?.roomNumber,
       roomTypeId: firstRoom?.roomTypeId
     };
@@ -171,33 +175,50 @@ reservationsRouter.post("/quote", (req: Request, res: Response) => {
   res.json({ quote });
 });
 
-// 4. Search available rooms for date range
+// 4. Search available rooms for date range (and optional time window)
 reservationsRouter.post("/search-availability", requireAuth, (req: Request, res: Response) => {
-  const { checkInDate, checkOutDate } = req.body;
+  const { checkInDate, checkOutDate, checkInTime, checkOutTime, excludeReservationId, excludeGroupBookingId } = req.body;
 
   if (!checkInDate || !checkOutDate) {
     return res.status(400).json({ error: "Check-in and check-out dates are required." });
   }
 
-  const allRooms = db.getRooms();
+  const allRoomsRaw = db.getRooms();
   const roomTypes = db.getRoomTypes();
-  const availableRooms = allRooms
-    .filter(r =>
-      r.status !== "blocked" &&
-      r.status !== "maintenance" &&
-      db.isRoomAvailableForStay(r.id, checkInDate, checkOutDate)
-    )
-    .map(r => {
-      const rt = roomTypes.find(t => t.id === r.room_type_id);
-      return {
-        ...r,
-        roomNumber: r.room_number,
-        roomTypeName: rt?.name || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe"),
-        baseRatePaise: rt?.base_rate_paise || 250000
-      };
-    });
+  const mappedRooms = allRoomsRaw.map(r => {
+    const rt = roomTypes.find(t => t.id === r.room_type_id);
+    const avail = db.checkRoomAvailabilityDetailed(
+      r.id,
+      checkInDate,
+      checkOutDate,
+      undefined,
+      excludeReservationId || undefined,
+      {
+        checkInTime: checkInTime || undefined,
+        checkOutTime: checkOutTime || undefined,
+        excludeGroupBookingId: excludeGroupBookingId || undefined
+      }
+    );
+    const isPhysicallyBlocked = r.status === "blocked" || r.status === "maintenance" || (r.status as string) === "out_of_order";
+    const available = !isPhysicallyBlocked && avail.available;
+    const lockReason = isPhysicallyBlocked
+      ? `Room is ${String(r.status).replace(/_/g, " ")}`
+      : avail.reason || null;
 
-  res.json({ availableRooms });
+    return {
+      ...r,
+      roomNumber: r.room_number,
+      roomTypeName: rt?.name || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe"),
+      baseRatePaise: rt?.base_rate_paise || 250000,
+      available,
+      lockReason,
+      conflicts: avail.conflicts || []
+    };
+  });
+
+  const availableRooms = mappedRooms.filter(r => r.available);
+
+  res.json({ availableRooms, allRooms: mappedRooms });
 });
 
 // 5. Create a reservation with double-booking exclusion constraint check
@@ -211,6 +232,8 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
     roomId,
     checkInDate,
     checkOutDate,
+    checkInTime,
+    checkOutTime,
     advancePaidPaise = 0,
     advancePaise = 0,
     paymentMode = "Cash",
@@ -266,7 +289,11 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
       checkInDate,
       checkOutDate,
       ratePerNight,
-      req.user?.id
+      req.user?.id,
+      {
+        checkInTime: checkInTime || undefined,
+        checkOutTime: checkOutTime || undefined
+      }
     );
 
     if (actualAdvance > 0) {
@@ -322,6 +349,8 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
     roomId,
     checkInDate,
     checkOutDate,
+    checkInTime,
+    checkOutTime,
     ratePerNightPaise,
     adultsCount,
     childrenCount,
@@ -356,34 +385,49 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
     const nextRoomId = roomId || firstRr.room_id;
     const nextCheckIn = checkInDate || firstRr.check_in_date;
     const nextCheckOut = checkOutDate || firstRr.check_out_date;
+    const nextCheckInTime = checkInTime !== undefined ? (checkInTime || undefined) : (firstRr as any).check_in_time;
+    const nextCheckOutTime = checkOutTime !== undefined ? (checkOutTime || undefined) : (firstRr as any).check_out_time;
 
-    if (nextCheckOut <= nextCheckIn) {
-      return res.status(400).json({ error: "Check-out date must be after check-in date." });
+    const sameDayValid =
+      nextCheckOut === nextCheckIn &&
+      Boolean(nextCheckInTime && nextCheckOutTime && nextCheckOutTime > nextCheckInTime);
+    if (nextCheckOut < nextCheckIn || (nextCheckOut === nextCheckIn && !sameDayValid)) {
+      return res.status(400).json({ error: "Check-out date/time must be after check-in date/time." });
     }
 
     const roomOrDatesChanged =
       nextRoomId !== firstRr.room_id ||
       nextCheckIn !== firstRr.check_in_date ||
-      nextCheckOut !== firstRr.check_out_date;
+      nextCheckOut !== firstRr.check_out_date ||
+      nextCheckInTime !== (firstRr as any).check_in_time ||
+      nextCheckOutTime !== (firstRr as any).check_out_time;
 
     if (roomOrDatesChanged) {
       const targetRoom = db.findRoomById(nextRoomId);
       if (!targetRoom) {
         return res.status(404).json({ error: "Selected room not found." });
       }
-      // Check overlap against other reservations/stays (ignoring this reservation's own room row)
-      const prevStatus = firstRr.status;
-      firstRr.status = "cancelled";
-      const free = db.isRoomAvailableForStay(nextRoomId, nextCheckIn, nextCheckOut);
-      firstRr.status = prevStatus;
-      if (!free) {
+      const avail = db.checkRoomAvailabilityDetailed(
+        nextRoomId,
+        nextCheckIn,
+        nextCheckOut,
+        undefined,
+        reservationId,
+        {
+          checkInTime: nextCheckInTime,
+          checkOutTime: nextCheckOutTime
+        }
+      );
+      if (!avail.available) {
         return res.status(409).json({
-          error: `Room ${targetRoom.room_number} is already booked or blocked for ${nextCheckIn} to ${nextCheckOut}.`
+          error: avail.reason || `Room ${targetRoom.room_number} is already booked or blocked for ${nextCheckIn} to ${nextCheckOut}.`
         });
       }
       firstRr.room_id = nextRoomId;
       firstRr.check_in_date = nextCheckIn;
       firstRr.check_out_date = nextCheckOut;
+      if (nextCheckInTime) (firstRr as any).check_in_time = nextCheckInTime;
+      if (nextCheckOutTime) (firstRr as any).check_out_time = nextCheckOutTime;
     }
 
     if (ratePerNightPaise !== undefined && Number(ratePerNightPaise) >= 0) {

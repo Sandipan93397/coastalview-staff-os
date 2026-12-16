@@ -2699,79 +2699,27 @@ export class MemoryDbClient {
     checkInDate: string,
     checkOutDate: string,
     excludeReservationId?: string | null,
-    excludeBlockId?: string | null
+    excludeBlockId?: string | null,
+    options?: {
+      checkInTime?: string;
+      checkOutTime?: string;
+      excludeGroupBookingId?: string | null;
+      excludeStayId?: string | null;
+    }
   ): boolean {
-    const checkIn = new Date(checkInDate).getTime();
-    const checkOut = new Date(checkOutDate).getTime();
-    if (isNaN(checkIn) || isNaN(checkOut) || checkOut <= checkIn) {
-      return false;
-    }
-
-    const room = this.findRoomById(roomId);
-    if (!room || room.status === "maintenance" || (room.status as string) === "out_of_order") {
-      return false;
-    }
-
-    // 1. Check Manager Blocks & Maintenance Blocks
-    const blocks = (this.data.roomBlocks || []).filter(b => b.room_id === roomId && b.id !== excludeBlockId);
-    for (const b of blocks) {
-      const bIn = new Date(b.check_in_date).getTime();
-      const bOut = new Date(b.check_out_date).getTime();
-      // Touching on changeover day (checkIn === bOut or checkOut === bIn) is allowed
-      if (checkIn < bOut && checkOut > bIn) {
-        return false;
+    return this.checkRoomAvailabilityDetailed(
+      roomId,
+      checkInDate,
+      checkOutDate,
+      options?.excludeStayId || undefined,
+      excludeReservationId || undefined,
+      {
+        checkInTime: options?.checkInTime,
+        checkOutTime: options?.checkOutTime,
+        excludeGroupBookingId: options?.excludeGroupBookingId || undefined,
+        excludeBlockId: excludeBlockId || undefined
       }
-    }
-
-    // 2. Check Active Stays
-    const activeStays = (this.data.stays || []).filter(s => s.room_number === room.room_number && s.status === "active");
-    for (const s of activeStays) {
-      const sIn = new Date(s.check_in_date).getTime();
-      const sOut = new Date(s.check_out_date).getTime();
-      if (checkIn < sOut && checkOut > sIn) {
-        return false;
-      }
-    }
-
-    // 3. Check Reservation Rooms (confirmed or held)
-    const resRooms = (this.data.reservationRooms || []).filter(
-      rr => rr.room_id === roomId &&
-        (rr.status === "confirmed" || rr.status === "held" || rr.status === "checked_in") &&
-        rr.reservation_id !== excludeReservationId
-    );
-    for (const rr of resRooms) {
-      const rIn = new Date(rr.check_in_date).getTime();
-      const rOut = new Date(rr.check_out_date).getTime();
-      if (checkIn < rOut && checkOut > rIn) {
-        return false;
-      }
-    }
-
-    // 4. Check Setting "Hold dates for pending requests"
-    const holdSetting = this.getSetting("hold_pending_requests");
-    const holdEnabled = holdSetting && (holdSetting.value === "true" || holdSetting.value === "1");
-    if (holdEnabled) {
-      const holdHoursSetting = this.getSetting("hold_pending_hours");
-      const holdHours = holdHoursSetting ? parseInt(holdHoursSetting.value, 10) || 2 : 2;
-      const now = Date.now();
-      const pendingOnline = (this.data.onlineBookingRequests || []).filter(
-        obr => (obr.status === "new" || (obr.status as string) === "pending") &&
-          obr.assigned_room_id === roomId &&
-          obr.id !== excludeReservationId
-      );
-      for (const obr of pendingOnline) {
-        const createdAt = new Date(obr.created_at).getTime();
-        if (now - createdAt < holdHours * 3600 * 1000) {
-          const oIn = new Date(obr.check_in_date).getTime();
-          const oOut = new Date(obr.check_out_date).getTime();
-          if (checkIn < oOut && checkOut > oIn) {
-            return false;
-          }
-        }
-      }
-    }
-
-    return true;
+    ).available;
   }
 
   createReservation(
@@ -2780,10 +2728,14 @@ export class MemoryDbClient {
     checkInDate: string,
     checkOutDate: string,
     ratePerNightPaise: number,
-    bookedBy?: string
+    bookedBy?: string,
+    timeOpts?: { checkInTime?: string; checkOutTime?: string }
   ) {
-    if (!this.isRoomAvailableForStay(roomId, checkInDate, checkOutDate)) {
-      throw new Error(`Room is already booked or occupied for the requested dates (${checkInDate} to ${checkOutDate}).`);
+    if (!this.isRoomAvailableForStay(roomId, checkInDate, checkOutDate, null, null, timeOpts)) {
+      const detail = this.checkRoomAvailabilityDetailed(roomId, checkInDate, checkOutDate, undefined, undefined, timeOpts);
+      throw new Error(
+        `Room is already booked or occupied for the requested dates (${checkInDate} to ${checkOutDate}).${detail.reason ? ` (${detail.reason})` : ""}`
+      );
     }
 
     const resId = "res_" + crypto.randomUUID();
@@ -2807,11 +2759,13 @@ export class MemoryDbClient {
       room_id: roomId,
       check_in_date: checkInDate,
       check_out_date: checkOutDate,
+      ...(timeOpts?.checkInTime ? { check_in_time: timeOpts.checkInTime } : {}),
+      ...(timeOpts?.checkOutTime ? { check_out_time: timeOpts.checkOutTime } : {}),
       rate_per_night_paise: ratePerNightPaise,
       gst_rate_percent: gstRate,
       status: "confirmed",
       created_at: now
-    };
+    } as any;
 
     this.data.reservations.push(reservation);
     this.data.reservationRooms.push(reservationRoom);
@@ -7257,6 +7211,8 @@ export class MemoryDbClient {
         bookingReference?: string;
         checkInDate?: string;
         checkOutDate?: string;
+        checkInTime?: string;
+        checkOutTime?: string;
         ratePerNightPaise?: number;
         advancePaidPaise?: number;
         reservationId?: string;
@@ -7271,9 +7227,10 @@ export class MemoryDbClient {
           continue;
         }
 
-        // Check active stays (Checked-In)
+        // Check active stays (Checked-In, including same-day/hourly)
         const activeStay = stays.find(s => {
-          if (s.room_id !== room.id || s.status !== "active") return false;
+          if ((s.room_id !== room.id && s.room_number !== room.room_number) || s.status !== "active") return false;
+          if (s.check_in_date === s.check_out_date) return d === s.check_in_date;
           return d >= s.check_in_date && d < s.check_out_date;
         });
 
@@ -7309,6 +7266,7 @@ export class MemoryDbClient {
           if (rr.room_id !== room.id || !["confirmed", "held"].includes(rr.status)) return false;
           const resObj = reservations.find(r => r.id === rr.reservation_id);
           if (!resObj || resObj.status === "cancelled" || resObj.status === "checked_out") return false;
+          if (rr.check_in_date === rr.check_out_date) return d === rr.check_in_date;
           return d >= rr.check_in_date && d < rr.check_out_date;
         });
 
@@ -7334,6 +7292,8 @@ export class MemoryDbClient {
             bookingReference: gb?.group_code || resObj?.booking_reference || resObj?.id.slice(-8),
             checkInDate: activeResRoom.check_in_date,
             checkOutDate: activeResRoom.check_out_date,
+            checkInTime: (activeResRoom as any).check_in_time || undefined,
+            checkOutTime: (activeResRoom as any).check_out_time || undefined,
             ratePerNightPaise: Number(activeResRoom.rate_per_night_paise || 0),
             advancePaidPaise: Number(gb?.advance_paid_paise ?? (resObj as any)?.advancePaidPaise ?? 0),
             groupCode: gb?.group_code || ((resObj?.booking_reference || "").startsWith("GRP-") ? resObj?.booking_reference || undefined : undefined)
@@ -8056,9 +8016,11 @@ export class MemoryDbClient {
 
       // 1. Confirmed / Checked In Reservations
       const resRooms = (this.data.reservationRooms || []).filter(
-        rr => rr.room_id === room.id &&
-          rr.check_out_date > startDate &&
-          rr.check_in_date < endDate
+        rr => rr.room_id === room.id && (
+          rr.check_in_date === rr.check_out_date
+            ? (rr.check_in_date >= startDate && rr.check_in_date < endDate)
+            : (rr.check_out_date > startDate && rr.check_in_date < endDate)
+        )
       );
 
       for (const rr of resRooms) {
@@ -8106,7 +8068,11 @@ export class MemoryDbClient {
           bookingReference: gb?.group_code || res.booking_reference || res.id,
           checkInDate: rr.check_in_date,
           checkOutDate: rr.check_out_date,
-          nights: Math.max(1, Math.round((new Date(rr.check_out_date).getTime() - new Date(rr.check_in_date).getTime()) / 86400000)),
+          checkInTime: (rr as any).check_in_time || undefined,
+          checkOutTime: (rr as any).check_out_time || undefined,
+          nights: rr.check_in_date === rr.check_out_date
+            ? 0
+            : Math.max(1, Math.round((new Date(rr.check_out_date).getTime() - new Date(rr.check_in_date).getTime()) / 86400000)),
           status: barStatus,
           isConflict: false,
           roomId: room.id,
@@ -10564,43 +10530,286 @@ export class MemoryDbClient {
     checkInDate: string,
     checkOutDate: string,
     excludeStayId?: string,
-    excludeReservationId?: string
-  ): { available: boolean; conflicts: any[]; maxAvailableCheckOutDate?: string } {
+    excludeReservationId?: string,
+    options?: {
+      checkInTime?: string;
+      checkOutTime?: string;
+      excludeGroupBookingId?: string;
+      excludeBlockId?: string;
+    }
+  ): { available: boolean; conflicts: any[]; maxAvailableCheckOutDate?: string; reason?: string } {
+    const normalizeTime = (t?: string | null): string | undefined => {
+      if (!t) return undefined;
+      const m = String(t).trim().match(/^(\d{1,2}):(\d{2})/);
+      if (!m) return undefined;
+      return `${m[1].padStart(2, "0")}:${m[2]}`;
+    };
+    const extractDatePart = (v?: string | null): string => String(v || "").trim().slice(0, 10);
+    const extractTimePart = (v?: string | null): string | undefined => {
+      const s = String(v || "").trim();
+      const idx = s.indexOf("T");
+      if (idx === -1) return undefined;
+      return normalizeTime(s.slice(idx + 1, idx + 6));
+    };
+    const parseIstMs = (dateStr: string, timeStr: string): number =>
+      new Date(`${dateStr}T${timeStr}:00+05:30`).getTime();
+
+    const inDate = extractDatePart(checkInDate);
+    const outDate = extractDatePart(checkOutDate);
+    const reqInTimeExplicit = normalizeTime(options?.checkInTime) || extractTimePart(checkInDate);
+    const reqOutTimeExplicit = normalizeTime(options?.checkOutTime) || extractTimePart(checkOutDate);
+
+    if (!inDate || !outDate || outDate < inDate) {
+      return { available: false, conflicts: [], reason: "Check-out date must be after check-in date" };
+    }
+    if (inDate === outDate) {
+      if (!reqInTimeExplicit || !reqOutTimeExplicit || reqOutTimeExplicit <= reqInTimeExplicit) {
+        return { available: false, conflicts: [], reason: "For same-day booking, check-out time must be after check-in time" };
+      }
+    }
+
+    const room = this.findRoomById(roomId);
+    if (!room) {
+      return { available: false, conflicts: [], reason: "Room not found" };
+    }
+
+    const stdIn = normalizeTime(this.getSettingValue("standard_checkin_time", "12:00")) || "12:00";
+    const stdOut = normalizeTime(this.getSettingValue("standard_checkout_time", "09:30")) || "09:30";
+    const hourlySettings = this.getHourlyStaySettings();
+    const cleaningBufferMs = (hourlySettings.cleaningBufferMinutes ?? 30) * 60 * 1000;
+
+    const reqInTime = reqInTimeExplicit || (inDate === outDate ? "00:00" : stdIn);
+    const reqOutTime = reqOutTimeExplicit || (inDate === outDate ? "23:59" : stdOut);
+    const reqStartMs = parseIstMs(inDate, reqInTime);
+    const reqEndMs = parseIstMs(outDate, reqOutTime);
+    if (isNaN(reqStartMs) || isNaN(reqEndMs) || reqEndMs <= reqStartMs) {
+      return { available: false, conflicts: [], reason: "Invalid check-in or check-out date/time" };
+    }
+
+    const isCustomReqTime =
+      inDate === outDate ||
+      (Boolean(reqInTimeExplicit) && reqInTimeExplicit !== stdIn) ||
+      (Boolean(reqOutTimeExplicit) && reqOutTimeExplicit !== stdOut);
+
+    const overlaps = (
+      oInDate: string,
+      oOutDate: string,
+      oInTime?: string,
+      oOutTime?: string,
+      oCustomOrHourly?: boolean,
+      oStartIso?: string | null,
+      oEndIso?: string | null
+    ): boolean => {
+      if (!oInDate || !oOutDate || oOutDate < oInDate) return false;
+      if (!isCustomReqTime && !oCustomOrHourly && inDate < outDate && oInDate < oOutDate) {
+        return inDate < oOutDate && outDate > oInDate;
+      }
+      const oStartMs = oStartIso ? new Date(oStartIso).getTime() : parseIstMs(oInDate, oInTime || stdIn);
+      const baseEndMs = oEndIso ? new Date(oEndIso).getTime() : parseIstMs(oOutDate, oOutTime || stdOut);
+      const oEndMs = baseEndMs + (oCustomOrHourly ? cleaningBufferMs : 0);
+      if (isNaN(oStartMs) || isNaN(oEndMs)) {
+        return inDate <= oOutDate && outDate >= oInDate;
+      }
+      return reqStartMs < oEndMs && reqEndMs > oStartMs;
+    };
+
     const conflicts: any[] = [];
+
+    // 0. Room Status (maintenance / out_of_order / out_of_service)
+    if (["maintenance", "out_of_order", "out_of_service", "blocked"].includes(String(room.status))) {
+      conflicts.push({
+        type: "room_status",
+        id: room.id,
+        reason: `Room ${room.room_number} is currently ${String(room.status).replace(/_/g, " ")}`,
+        checkInDate: inDate,
+        checkOutDate: outDate
+      });
+    }
+
+    // 1. Reservation Rooms (confirmed, held, checked_in, pending)
+    const activeGroupBookingIds = new Set<string>();
     for (const rr of this.data.reservationRooms || []) {
       if (excludeReservationId && rr.reservation_id === excludeReservationId) continue;
       if (rr.room_id !== roomId) continue;
+      if (["cancelled", "rejected", "expired", "checked_out", "no_show"].includes(rr.status)) continue;
       const res = this.data.reservations.find(r => r.id === rr.reservation_id);
-      if (!res || ["cancelled", "rejected", "expired", "checked_out", "no_show"].includes(res.status)) continue;
-      if (rr.check_in_date < checkOutDate && rr.check_out_date > checkInDate) {
-        conflicts.push({ type: "reservation", id: res.id, ref: res.booking_reference, checkInDate: rr.check_in_date, checkOutDate: rr.check_out_date });
+      if (res && ["cancelled", "rejected", "expired", "checked_out", "no_show"].includes(res.status)) continue;
+      const gb = (this.data.groupBookings || []).find(
+        (g: any) =>
+          g.reservation_id === rr.reservation_id ||
+          (res?.booking_reference && g.group_code === res.booking_reference) ||
+          (res as any)?.group_booking_id === g.id
+      ) as any;
+      if (options?.excludeGroupBookingId && gb && (gb.id === options.excludeGroupBookingId || gb.group_code === options.excludeGroupBookingId)) {
+        continue;
+      }
+      if (gb && ["cancelled", "checked_out"].includes(gb.status)) continue;
+
+      const rrInDate = extractDatePart(rr.check_in_date);
+      const rrOutDate = extractDatePart(rr.check_out_date);
+      const rrInTime = normalizeTime((rr as any).check_in_time) || extractTimePart(rr.check_in_date);
+      const rrOutTime = normalizeTime((rr as any).check_out_time) || extractTimePart(rr.check_out_date);
+      const rrIsCustom =
+        rrInDate === rrOutDate ||
+        (Boolean(rrInTime) && rrInTime !== stdIn) ||
+        (Boolean(rrOutTime) && rrOutTime !== stdOut);
+
+      if (overlaps(rrInDate, rrOutDate, rrInTime, rrOutTime, rrIsCustom)) {
+        const guest = res ? this.findGuestById(res.guest_id) : undefined;
+        const company = gb?.company_id ? (this.data.companies || []).find((c: any) => c.id === gb.company_id) : undefined;
+        const holder = company?.name || guest?.full_name || gb?.group_name || "Guest";
+        const ref = gb?.group_code || res?.booking_reference || rr.reservation_id.slice(-8);
+        if (gb?.id) activeGroupBookingIds.add(gb.id);
+        conflicts.push({
+          type: gb ? "group" : "reservation",
+          id: res?.id || rr.reservation_id,
+          groupBookingId: gb?.id,
+          ref,
+          guestName: holder,
+          checkInDate: rrInDate,
+          checkOutDate: rrOutDate,
+          checkInTime: rrInTime || stdIn,
+          checkOutTime: rrOutTime || stdOut,
+          reason: `${gb ? "Group" : rr.status === "held" ? "Held" : "Reserved"}: ${holder} (${ref}, ${rrInDate} → ${rrOutDate})`
+        });
       }
     }
+
+    // 2. Group Booking Room Lines directly (catches tentative / confirmed / checked_in group lines even without reservationRooms)
+    for (const gr of this.data.groupRooms || []) {
+      if (gr.room_id !== roomId || ["cancelled", "checked_out"].includes(gr.status)) continue;
+      const gb = (this.data.groupBookings || []).find((g: any) => g.id === gr.group_booking_id) as any;
+      if (!gb || !["tentative", "confirmed", "partly_checked_in", "checked_in"].includes(gb.status)) continue;
+      if (options?.excludeGroupBookingId && (gb.id === options.excludeGroupBookingId || gb.group_code === options.excludeGroupBookingId)) {
+        continue;
+      }
+      if (excludeReservationId && gb.reservation_id === excludeReservationId) continue;
+      if (activeGroupBookingIds.has(gb.id)) continue;
+
+      const gIn = extractDatePart(gr.check_in_at || gb.check_in_at);
+      const gOut = extractDatePart(gr.check_out_at || gb.check_out_at);
+      const gInTime = extractTimePart(gr.check_in_at || gb.check_in_at);
+      const gOutTime = extractTimePart(gr.check_out_at || gb.check_out_at);
+      const gIsCustom =
+        gIn === gOut ||
+        (Boolean(gInTime) && gInTime !== stdIn) ||
+        (Boolean(gOutTime) && gOutTime !== stdOut);
+
+      if (overlaps(gIn, gOut, gInTime, gOutTime, gIsCustom)) {
+        const guest = gb.lead_guest_id ? this.findGuestById(gb.lead_guest_id) : undefined;
+        const company = gb.company_id ? (this.data.companies || []).find((c: any) => c.id === gb.company_id) : undefined;
+        const holder = company?.name || guest?.full_name || gb.group_name || "Group";
+        conflicts.push({
+          type: "group",
+          id: gb.id,
+          groupBookingId: gb.id,
+          ref: gb.group_code,
+          guestName: holder,
+          checkInDate: gIn,
+          checkOutDate: gOut,
+          checkInTime: gInTime || stdIn,
+          checkOutTime: gOutTime || stdOut,
+          reason: `Group (${gb.group_code}): ${holder} (${gIn} → ${gOut})`
+        });
+      }
+    }
+
+    // 3. Active Stays (overnight & hourly)
     for (const s of this.data.stays || []) {
       if (excludeStayId && s.id === excludeStayId) continue;
-      if (s.room_id !== roomId || s.status !== "active") continue;
-      if (s.check_in_date < checkOutDate && s.check_out_date > checkInDate) {
-        conflicts.push({ type: "stay", id: s.id, checkInDate: s.check_in_date, checkOutDate: s.check_out_date });
+      if (s.status !== "active") continue;
+      if (s.room_id !== roomId && s.room_number !== room.room_number) continue;
+      const isHourly = s.stay_type === "hourly";
+      const sIn = extractDatePart(s.check_in_date);
+      const sOut = extractDatePart(s.check_out_date);
+      const sInTime = isHourly ? (this.formatIstClockTime(s.expected_check_in_at) || undefined) : extractTimePart(s.expected_check_in_at);
+      const sOutTime = isHourly
+        ? (this.formatIstClockTime(s.expected_check_out_at) || undefined)
+        : (normalizeTime(s.late_checkout_time) || undefined);
+      const sIsCustom = isHourly || sIn === sOut || Boolean(s.late_checkout_time);
+
+      if (overlaps(sIn, sOut, sInTime, sOutTime, sIsCustom, isHourly ? s.expected_check_in_at : null, isHourly ? s.expected_check_out_at : null)) {
+        const occ = this.data.stayOccupants.find(o => o.stay_id === s.id && o.role === "lead") || this.data.stayOccupants.find(o => o.stay_id === s.id);
+        const guest = occ ? this.findGuestById(occ.guest_id) : undefined;
+        const holder = guest?.full_name || "In-house Guest";
+        conflicts.push({
+          type: "stay",
+          id: s.id,
+          guestName: holder,
+          checkInDate: sIn,
+          checkOutDate: sOut,
+          reason: isHourly
+            ? `Occupied (Hourly ${sInTime || ""}–${sOutTime || ""} on ${sIn})`
+            : `Occupied (${holder}, ${sIn} → ${sOut})`
+        });
       }
     }
+
+    // 4. Manager & Maintenance Room Blocks
     for (const b of this.data.roomBlocks || []) {
       if (b.room_id !== roomId) continue;
-      if (b.check_in_date < checkOutDate && b.check_out_date > checkInDate) {
-        conflicts.push({ type: "block", id: b.id, reason: b.reason, checkInDate: b.check_in_date, checkOutDate: b.check_out_date });
+      if (options?.excludeBlockId && b.id === options.excludeBlockId) continue;
+      const bIn = extractDatePart((b as any).check_in_date || (b as any).start_date);
+      const bOut = extractDatePart((b as any).check_out_date || (b as any).end_date);
+      if (!bIn || !bOut) continue;
+      const blockOverlaps = bIn === bOut
+        ? (bIn >= inDate && (inDate === outDate ? bIn === inDate : bIn < outDate))
+        : (bIn < outDate && (inDate === outDate ? bOut > inDate : bOut > inDate));
+      if (blockOverlaps) {
+        conflicts.push({
+          type: "block",
+          id: b.id,
+          checkInDate: bIn,
+          checkOutDate: bOut,
+          reason: `Blocked (${b.reason || "Manager block"}, ${bIn} → ${bOut})`
+        });
+      }
+    }
+
+    // 5. Pending online requests when hold setting enabled
+    const holdSetting = this.getSetting("hold_pending_requests");
+    const holdEnabled = holdSetting && (holdSetting.value === "true" || holdSetting.value === "1");
+    if (holdEnabled) {
+      const holdHoursSetting = this.getSetting("hold_pending_hours");
+      const holdHours = holdHoursSetting ? parseInt(holdHoursSetting.value, 10) || 2 : 2;
+      const now = Date.now();
+      for (const obr of this.data.onlineBookingRequests || []) {
+        if ((obr.status !== "new" && (obr.status as string) !== "pending") || obr.assigned_room_id !== roomId) continue;
+        if (excludeReservationId && obr.id === excludeReservationId) continue;
+        const createdAt = new Date(obr.created_at).getTime();
+        if (now - createdAt >= holdHours * 3600 * 1000) continue;
+        const oIn = extractDatePart(obr.check_in_date);
+        const oOut = extractDatePart(obr.check_out_date);
+        if (overlaps(oIn, oOut)) {
+          conflicts.push({
+            type: "reservation",
+            id: obr.id,
+            ref: obr.reference,
+            guestName: obr.guest_name,
+            checkInDate: oIn,
+            checkOutDate: oOut,
+            reason: `Held Online Request (${obr.reference}, ${oIn} → ${oOut})`
+          });
+        }
       }
     }
 
     let maxAvailableCheckOutDate: string | undefined = undefined;
     if (conflicts.length > 0) {
       const upcoming = conflicts
-        .filter(c => c.checkInDate > checkInDate)
+        .filter(c => c.checkInDate > inDate)
         .sort((a, b) => a.checkInDate.localeCompare(b.checkInDate));
       if (upcoming.length > 0) {
         maxAvailableCheckOutDate = upcoming[0].checkInDate;
       }
     }
 
-    return { available: conflicts.length === 0, conflicts, maxAvailableCheckOutDate };
+    return {
+      available: conflicts.length === 0,
+      conflicts,
+      maxAvailableCheckOutDate,
+      reason: conflicts[0]?.reason || undefined
+    };
   }
 
   extendStay(stayId: string, newCheckOutDate: string, staffUserId: string, reason?: string, _allowRoomChange?: boolean) {

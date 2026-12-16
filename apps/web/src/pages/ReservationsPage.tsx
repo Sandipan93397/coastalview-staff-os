@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
@@ -155,6 +155,9 @@ export const ReservationsPage: React.FC = () => {
 
   // Form states
   const [availableRoomsList, setAvailableRoomsList] = useState<any[]>([]);
+  const [allRoomsAvailability, setAllRoomsAvailability] = useState<any[]>([]);
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const availReqSeqRef = useRef(0);
   const [createBookingKind, setCreateBookingKind] = useState<"individual" | "group">("individual");
   const [selectedGroupRoomIds, setSelectedGroupRoomIds] = useState<string[]>([]);
   const [groupRoomConfigs, setGroupRoomConfigs] = useState<Record<string, { ratePerNightPaise: number; isDriverRoom: boolean }>>({});
@@ -172,8 +175,10 @@ export const ReservationsPage: React.FC = () => {
     mobile: "",
     email: "",
     roomId: "",
-    checkInDate: new Date().toISOString().split("T")[0],
-    checkOutDate: new Date(Date.now() + 86400000).toISOString().split("T")[0],
+    checkInDate: toLocalIso(new Date()),
+    checkOutDate: toLocalIso(new Date(Date.now() + 86400000)),
+    checkInTime: "12:00",
+    checkOutTime: "09:30",
     advancePaidPaise: 0,
     paymentMode: "Cash",
     source: "reception",
@@ -189,6 +194,8 @@ export const ReservationsPage: React.FC = () => {
     roomId: "",
     checkInDate: "",
     checkOutDate: "",
+    checkInTime: "12:00",
+    checkOutTime: "09:30",
     ratePerNightPaise: 250000,
     adultsCount: 2,
     childrenCount: 0,
@@ -244,29 +251,67 @@ export const ReservationsPage: React.FC = () => {
     }
   };
 
-  const fetchAvailableRooms = async (inDate: string, outDate: string) => {
+  const fetchAvailableRooms = async (
+    inDate: string,
+    outDate: string,
+    opts?: {
+      checkInTime?: string;
+      checkOutTime?: string;
+      excludeReservationId?: string;
+      excludeGroupBookingId?: string;
+    }
+  ) => {
+    const seq = ++availReqSeqRef.current;
+    if (!inDate || !outDate || outDate < inDate || (outDate === inDate && (!opts?.checkInTime || !opts?.checkOutTime || opts.checkOutTime <= opts.checkInTime))) {
+      setAvailableRoomsList([]);
+      setAllRoomsAvailability([]);
+      setSelectedGroupRoomIds([]);
+      setCreateForm(prev => ({ ...prev, roomId: "" }));
+      return;
+    }
+    setAvailabilityLoading(true);
     try {
       const res = await fetch("/api/v1/reservations/search-availability", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ checkInDate: inDate, checkOutDate: outDate })
+        body: JSON.stringify({
+          checkInDate: inDate,
+          checkOutDate: outDate,
+          checkInTime: opts?.checkInTime || undefined,
+          checkOutTime: opts?.checkOutTime || undefined,
+          excludeReservationId: opts?.excludeReservationId || undefined,
+          excludeGroupBookingId: opts?.excludeGroupBookingId || undefined
+        })
       });
+      if (seq !== availReqSeqRef.current) return;
       if (res.ok) {
         const data = await res.json();
         const avail = data.availableRooms || [];
+        const all = data.allRooms || avail.map((r: any) => ({ ...r, available: true, lockReason: null }));
         setAvailableRoomsList(avail);
+        setAllRoomsAvailability(all);
         const availIds = new Set(avail.map((x: any) => x.id));
         setSelectedGroupRoomIds(prev => prev.filter(id => availIds.has(id)));
-        if (avail.length > 0 && (!createForm.roomId || !availIds.has(createForm.roomId))) {
-          const first = avail[0];
-          setCreateForm(prev => ({
-            ...prev,
-            roomId: first.id,
-            ratePerNightPaise: prev.ratePerNightPaise || first.baseRatePaise || 250000
-          }));
-        }
+        setCreateForm(prev => {
+          if (avail.length === 0) {
+            return { ...prev, roomId: "" };
+          }
+          if (!prev.roomId || !availIds.has(prev.roomId)) {
+            const first = avail[0];
+            return {
+              ...prev,
+              roomId: first.id,
+              ratePerNightPaise: prev.ratePerNightPaise || first.baseRatePaise || 250000
+            };
+          }
+          return prev;
+        });
       }
-    } catch {}
+    } catch {} finally {
+      if (seq === availReqSeqRef.current) {
+        setAvailabilityLoading(false);
+      }
+    }
   };
 
   const fetchGroupBookings = async () => {
@@ -292,9 +337,30 @@ export const ReservationsPage: React.FC = () => {
 
   useEffect(() => {
     if (createModalOpen) {
-      fetchAvailableRooms(createForm.checkInDate, createForm.checkOutDate);
+      fetchAvailableRooms(createForm.checkInDate, createForm.checkOutDate, {
+        checkInTime: createForm.checkInTime,
+        checkOutTime: createForm.checkOutTime
+      });
     }
-  }, [createModalOpen, createForm.checkInDate, createForm.checkOutDate]);
+  }, [createModalOpen, createForm.checkInDate, createForm.checkOutDate, createForm.checkInTime, createForm.checkOutTime]);
+
+  useEffect(() => {
+    if (editModalRes && editForm.checkInDate && editForm.checkOutDate) {
+      fetchAvailableRooms(editForm.checkInDate, editForm.checkOutDate, {
+        checkInTime: editForm.checkInTime,
+        checkOutTime: editForm.checkOutTime,
+        excludeReservationId: editModalRes.id
+      });
+    }
+  }, [editModalRes?.id, editForm.checkInDate, editForm.checkOutDate, editForm.checkInTime, editForm.checkOutTime]);
+
+  useEffect(() => {
+    if (editGroupModal && editGroupModal.checkInDate && editGroupModal.checkOutDate) {
+      fetchAvailableRooms(editGroupModal.checkInDate, editGroupModal.checkOutDate, {
+        excludeGroupBookingId: editGroupModal.id
+      });
+    }
+  }, [editGroupModal?.id, editGroupModal?.checkInDate, editGroupModal?.checkOutDate]);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -326,8 +392,8 @@ export const ReservationsPage: React.FC = () => {
             groupName: groupExtraForm.groupName || undefined,
             purpose: groupExtraForm.purpose,
             source: createForm.source === "reception" ? "walk_in" : createForm.source,
-            checkInAt: `${createForm.checkInDate}T12:00:00+05:30`,
-            checkOutAt: `${createForm.checkOutDate}T09:30:00+05:30`,
+            checkInAt: `${createForm.checkInDate}T${createForm.checkInTime || "12:00"}:00+05:30`,
+            checkOutAt: `${createForm.checkOutDate}T${createForm.checkOutTime || "09:30"}:00+05:30`,
             rooms: selectedGroupRoomIds.map(rid => {
               const cfg = groupRoomConfigs[rid];
               const rm = availableRoomsList.find(x => x.id === rid);
@@ -419,7 +485,7 @@ export const ReservationsPage: React.FC = () => {
       const cIn = (g.check_in_at || "").slice(0, 10);
       const cOut = (g.check_out_at || "").slice(0, 10);
       if (cIn && cOut) {
-        fetchAvailableRooms(cIn, cOut);
+        fetchAvailableRooms(cIn, cOut, { excludeGroupBookingId: g.id });
       }
       setEditGroupModal({
         id: g.id,
@@ -706,8 +772,10 @@ export const ReservationsPage: React.FC = () => {
                 mobile: "",
                 email: "",
                 roomId: "",
-                checkInDate: new Date().toISOString().split("T")[0],
-                checkOutDate: new Date(Date.now() + 86400000).toISOString().split("T")[0],
+                checkInDate: toLocalIso(new Date()),
+                checkOutDate: toLocalIso(new Date(Date.now() + 86400000)),
+                checkInTime: "12:00",
+                checkOutTime: "09:30",
                 advancePaidPaise: 0,
                 paymentMode: "Cash",
                 source: "reception",
@@ -1058,7 +1126,11 @@ export const ReservationsPage: React.FC = () => {
                             variant="muted"
                             onClick={() => {
                               if (firstRoom) {
-                                fetchAvailableRooms(firstRoom.checkInDate, firstRoom.checkOutDate);
+                                fetchAvailableRooms(firstRoom.checkInDate, firstRoom.checkOutDate, {
+                                  checkInTime: (firstRoom as any).checkInTime || undefined,
+                                  checkOutTime: (firstRoom as any).checkOutTime || undefined,
+                                  excludeReservationId: res.id
+                                });
                               }
                               setTargetRoomId("");
                               setChangeRoomReason("");
@@ -1077,8 +1149,10 @@ export const ReservationsPage: React.FC = () => {
                           size="sm"
                           variant="muted"
                           onClick={() => {
-                            const cIn = firstRoom?.checkInDate || new Date().toISOString().split("T")[0];
-                            const cOut = firstRoom?.checkOutDate || new Date(Date.now() + 86400000).toISOString().split("T")[0];
+                            const cIn = firstRoom?.checkInDate || toLocalIso(new Date());
+                            const cOut = firstRoom?.checkOutDate || toLocalIso(new Date(Date.now() + 86400000));
+                            const cInTime = (firstRoom as any)?.checkInTime || (res as any).checkInTime || "12:00";
+                            const cOutTime = (firstRoom as any)?.checkOutTime || (res as any).checkOutTime || "09:30";
                             setEditForm({
                               guestName: res.guestName,
                               mobile: res.guestMobile,
@@ -1086,6 +1160,8 @@ export const ReservationsPage: React.FC = () => {
                               roomId: firstRoom?.roomId || "",
                               checkInDate: cIn,
                               checkOutDate: cOut,
+                              checkInTime: cInTime,
+                              checkOutTime: cOutTime,
                               ratePerNightPaise: firstRoom?.ratePerNightPaise || 250000,
                               adultsCount: (res as any).adultsCount || 2,
                               childrenCount: (res as any).childrenCount || 0,
@@ -1095,7 +1171,11 @@ export const ReservationsPage: React.FC = () => {
                               specialRequests: (res as any).specialRequests || (res as any).special_requests || "",
                               notes: (res as any).notes || ""
                             });
-                            fetchAvailableRooms(cIn, cOut);
+                            fetchAvailableRooms(cIn, cOut, {
+                              checkInTime: cInTime,
+                              checkOutTime: cOutTime,
+                              excludeReservationId: res.id
+                            });
                             setEditModalRes(res);
                           }}
                           className="text-xs flex items-center gap-1"
@@ -1354,7 +1434,7 @@ export const ReservationsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
               <label className="text-xs font-bold text-gray-700 block mb-1">Check-In Date *</label>
               <input
@@ -1362,7 +1442,16 @@ export const ReservationsPage: React.FC = () => {
                 required
                 value={createForm.checkInDate}
                 onChange={e => setCreateForm({ ...createForm, checkInDate: e.target.value })}
-                className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Check-In Time</label>
+              <input
+                type="time"
+                value={createForm.checkInTime}
+                onChange={e => setCreateForm({ ...createForm, checkInTime: e.target.value || "12:00" })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
               />
             </div>
             <div>
@@ -1372,15 +1461,46 @@ export const ReservationsPage: React.FC = () => {
                 required
                 value={createForm.checkOutDate}
                 onChange={e => setCreateForm({ ...createForm, checkOutDate: e.target.value })}
-                className="w-full p-2.5 text-xs border border-gray-300 rounded-xl"
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Check-Out Time</label>
+              <input
+                type="time"
+                value={createForm.checkOutTime}
+                onChange={e => setCreateForm({ ...createForm, checkOutTime: e.target.value || "09:30" })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl"
               />
             </div>
           </div>
 
+          {(createForm.checkOutDate < createForm.checkInDate ||
+            (createForm.checkOutDate === createForm.checkInDate && createForm.checkOutTime <= createForm.checkInTime)) && (
+            <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+              Check-out date/time must be after check-in date/time to check room availability.
+            </div>
+          )}
+
           {createBookingKind === "individual" ? (
             <>
-              <div>
-                <label className="text-xs font-bold text-gray-700 block mb-1">Assign Room *</label>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-gray-700">Assign Room *</label>
+                  <span className="text-[11px] font-semibold">
+                    {availabilityLoading ? (
+                      <span className="text-gray-500">Checking rooms…</span>
+                    ) : (
+                      <>
+                        <span className="text-emerald-700">✅ {availableRoomsList.length} Free</span>
+                        {" · "}
+                        <span className="text-rose-700">
+                          🔒 {allRoomsAvailability.filter(r => !r.available).length} Locked
+                        </span>
+                      </>
+                    )}
+                  </span>
+                </div>
                 <select
                   required
                   value={createForm.roomId}
@@ -1395,15 +1515,48 @@ export const ReservationsPage: React.FC = () => {
                   className="w-full p-2.5 text-xs border border-gray-300 rounded-xl bg-white"
                 >
                   {availableRoomsList.length === 0 ? (
-                    <option value="">No available rooms for these dates</option>
+                    <option value="">No available rooms for selected date/time</option>
                   ) : (
-                    availableRoomsList.map(r => (
-                      <option key={r.id} value={r.id}>
-                        Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")}) — {formatPaiseToINR(r.baseRatePaise || 250000)}/night
-                      </option>
-                    ))
+                    <optgroup label={`✅ Available Rooms (${availableRoomsList.length})`}>
+                      {availableRoomsList.map(r => (
+                        <option key={r.id} value={r.id}>
+                          Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")}) — {formatPaiseToINR(r.baseRatePaise || 250000)}/night
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {allRoomsAvailability.some(r => !r.available) && (
+                    <optgroup label={`🔒 Locked / Unavailable Rooms (${allRoomsAvailability.filter(r => !r.available).length})`}>
+                      {allRoomsAvailability
+                        .filter(r => !r.available)
+                        .map(r => (
+                          <option key={r.id} value={r.id} disabled>
+                            🔒 Room {r.roomNumber || r.room_number} — {r.lockReason || "Unavailable"}
+                          </option>
+                        ))}
+                    </optgroup>
                   )}
                 </select>
+                {allRoomsAvailability.some(r => !r.available) && (
+                  <div className="p-2 bg-rose-50/70 border border-rose-200 rounded-xl space-y-1 max-h-24 overflow-y-auto">
+                    <div className="text-[10px] font-bold text-rose-900 uppercase">
+                      🔒 Locked Rooms for {createForm.checkInDate} ({createForm.checkInTime}) → {createForm.checkOutDate} ({createForm.checkOutTime})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {allRoomsAvailability
+                        .filter(r => !r.available)
+                        .map(r => (
+                          <span
+                            key={r.id}
+                            title={r.lockReason || "Unavailable"}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-rose-300 text-[10px] font-semibold text-rose-800"
+                          >
+                            🔒 {r.roomNumber}: {r.lockReason || "Locked"}
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
@@ -1497,17 +1650,28 @@ export const ReservationsPage: React.FC = () => {
                 </div>
               )}
               <div>
-                <div className="text-xs font-bold text-indigo-900 mb-1.5">
-                  Select Group Rooms ({selectedGroupRoomIds.length} selected)
+                <div className="flex items-center justify-between text-xs font-bold text-indigo-900 mb-1.5">
+                  <span>Select Group Rooms ({selectedGroupRoomIds.length} selected)</span>
+                  <span className="text-[11px] font-semibold">
+                    <span className="text-emerald-700">✅ {availableRoomsList.length} Free</span>
+                    {" · "}
+                    <span className="text-rose-700">
+                      🔒 {allRoomsAvailability.filter(r => !r.available).length} Locked
+                    </span>
+                  </span>
                 </div>
-                <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 max-h-36 overflow-y-auto">
-                  {availableRoomsList.map(r => {
-                    const checked = selectedGroupRoomIds.includes(r.id);
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 max-h-44 overflow-y-auto">
+                  {(allRoomsAvailability.length > 0 ? allRoomsAvailability : availableRoomsList).map(r => {
+                    const isAvail = r.available !== false;
+                    const checked = isAvail && selectedGroupRoomIds.includes(r.id);
                     return (
                       <button
                         type="button"
                         key={r.id}
+                        disabled={!isAvail}
+                        title={isAvail ? `Available (${formatPaiseToINR(r.baseRatePaise || 250000)}/nt)` : (r.lockReason || "Locked")}
                         onClick={() => {
+                          if (!isAvail) return;
                           if (checked) {
                             setSelectedGroupRoomIds(prev => prev.filter(x => x !== r.id));
                           } else {
@@ -1518,13 +1682,19 @@ export const ReservationsPage: React.FC = () => {
                             }));
                           }
                         }}
-                        className={`p-1.5 rounded-lg border text-[11px] font-bold text-left ${
-                          checked ? "bg-[#14307a] text-white border-[#14307a]" : "bg-white text-gray-800 border-gray-300"
+                        className={`p-1.5 rounded-lg border text-[11px] font-bold text-left transition-all ${
+                          !isAvail
+                            ? "bg-rose-50/70 text-gray-500 border-rose-200 cursor-not-allowed opacity-85"
+                            : checked
+                            ? "bg-[#14307a] text-white border-[#14307a]"
+                            : "bg-white text-gray-800 border-gray-300 hover:border-indigo-400"
                         }`}
                       >
-                        Room {r.roomNumber || r.room_number}
-                        <span className="block text-[9px] font-normal opacity-80">
-                          {formatPaiseToINR(r.baseRatePaise || 250000)}/nt
+                        <div className="flex items-center justify-between gap-1">
+                          <span>{!isAvail ? "🔒 " : ""}Room {r.roomNumber || r.room_number}</span>
+                        </div>
+                        <span className={`block text-[9px] font-normal truncate ${!isAvail ? "text-rose-700 font-semibold" : "opacity-80"}`}>
+                          {!isAvail ? (r.lockReason || "Locked / Unavailable") : `${formatPaiseToINR(r.baseRatePaise || 250000)}/nt`}
                         </span>
                       </button>
                     );
@@ -1839,11 +2009,24 @@ export const ReservationsPage: React.FC = () => {
               className="w-full p-2.5 text-xs border border-gray-300 rounded-xl bg-white"
             >
               <option value="">-- Choose available room --</option>
-              {availableRoomsList.filter(r => r.id !== changeRoomModalRes?.rooms?.[0]?.roomId).map(r => (
-                <option key={r.id} value={r.id}>
-                  Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")})
-                </option>
-              ))}
+              <optgroup label="✅ Available Rooms">
+                {availableRoomsList.filter(r => r.id !== changeRoomModalRes?.rooms?.[0]?.roomId).map(r => (
+                  <option key={r.id} value={r.id}>
+                    Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")})
+                  </option>
+                ))}
+              </optgroup>
+              {allRoomsAvailability.some(r => !r.available && r.id !== changeRoomModalRes?.rooms?.[0]?.roomId) && (
+                <optgroup label="🔒 Locked / Unavailable Rooms">
+                  {allRoomsAvailability
+                    .filter(r => !r.available && r.id !== changeRoomModalRes?.rooms?.[0]?.roomId)
+                    .map(r => (
+                      <option key={r.id} value={r.id} disabled>
+                        🔒 Room {r.roomNumber || r.room_number} — {r.lockReason || "Unavailable"}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
             </select>
           </div>
 
@@ -2007,7 +2190,7 @@ export const ReservationsPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <div>
               <label className="text-xs font-bold text-gray-700 block mb-1">Check-In Date *</label>
               <input
@@ -2015,12 +2198,17 @@ export const ReservationsPage: React.FC = () => {
                 required
                 disabled={editModalRes?.status === "checked_in"}
                 value={editForm.checkInDate}
-                onChange={e => {
-                  setEditForm({ ...editForm, checkInDate: e.target.value });
-                  if (e.target.value && editForm.checkOutDate) {
-                    fetchAvailableRooms(e.target.value, editForm.checkOutDate);
-                  }
-                }}
+                onChange={e => setEditForm({ ...editForm, checkInDate: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl disabled:bg-gray-100 disabled:text-gray-500"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Check-In Time</label>
+              <input
+                type="time"
+                disabled={editModalRes?.status === "checked_in"}
+                value={editForm.checkInTime}
+                onChange={e => setEditForm({ ...editForm, checkInTime: e.target.value || "12:00" })}
                 className="w-full p-2 text-xs border border-gray-300 rounded-xl disabled:bg-gray-100 disabled:text-gray-500"
               />
             </div>
@@ -2031,12 +2219,17 @@ export const ReservationsPage: React.FC = () => {
                 required
                 disabled={editModalRes?.status === "checked_in"}
                 value={editForm.checkOutDate}
-                onChange={e => {
-                  setEditForm({ ...editForm, checkOutDate: e.target.value });
-                  if (editForm.checkInDate && e.target.value) {
-                    fetchAvailableRooms(editForm.checkInDate, e.target.value);
-                  }
-                }}
+                onChange={e => setEditForm({ ...editForm, checkOutDate: e.target.value })}
+                className="w-full p-2 text-xs border border-gray-300 rounded-xl disabled:bg-gray-100 disabled:text-gray-500"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1">Check-Out Time</label>
+              <input
+                type="time"
+                disabled={editModalRes?.status === "checked_in"}
+                value={editForm.checkOutTime}
+                onChange={e => setEditForm({ ...editForm, checkOutTime: e.target.value || "09:30" })}
                 className="w-full p-2 text-xs border border-gray-300 rounded-xl disabled:bg-gray-100 disabled:text-gray-500"
               />
             </div>
@@ -2062,11 +2255,24 @@ export const ReservationsPage: React.FC = () => {
                   Room {editModalRes?.rooms?.[0]?.roomNumber || editModalRes?.assignedRoomNumber || editForm.roomId} (Current)
                 </option>
               )}
-              {availableRoomsList.map(r => (
-                <option key={r.id} value={r.id}>
-                  Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")}) — {formatPaiseToINR(r.baseRatePaise || 250000)}/night
-                </option>
-              ))}
+              <optgroup label="✅ Available Rooms">
+                {availableRoomsList.map(r => (
+                  <option key={r.id} value={r.id}>
+                    Room {r.roomNumber || r.room_number} ({r.roomTypeName || (r.room_type_id === "rt_sea_view" ? "Sea View" : "Deluxe")}) — {formatPaiseToINR(r.baseRatePaise || 250000)}/night
+                  </option>
+                ))}
+              </optgroup>
+              {allRoomsAvailability.some(r => !r.available && r.id !== editForm.roomId) && (
+                <optgroup label="🔒 Locked / Unavailable Rooms">
+                  {allRoomsAvailability
+                    .filter(r => !r.available && r.id !== editForm.roomId)
+                    .map(r => (
+                      <option key={r.id} value={r.id} disabled>
+                        🔒 Room {r.roomNumber || r.room_number} — {r.lockReason || "Unavailable"}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
             </select>
           </div>
 
@@ -2397,6 +2603,13 @@ export const ReservationsPage: React.FC = () => {
                             .map(ar => (
                               <option key={ar.id} value={ar.id}>
                                 Room {ar.roomNumber} ({ar.roomTypeName})
+                              </option>
+                            ))}
+                          {allRoomsAvailability
+                            .filter(ar => !ar.available && ar.id !== rm.roomId)
+                            .map(ar => (
+                              <option key={ar.id} value={ar.id} disabled>
+                                🔒 Room {ar.roomNumber} — {ar.lockReason || "Unavailable"}
                               </option>
                             ))}
                         </select>

@@ -110,10 +110,21 @@ companiesRouter.patch("/:id", (req: Request, res: Response) => {
 groupBookingsRouter.get("/availability", (req: Request, res: Response) => {
   const checkInDate = String(req.query.checkInDate || "").slice(0, 10);
   const checkOutDate = String(req.query.checkOutDate || "").slice(0, 10);
+  const checkInTime = req.query.checkInTime ? String(req.query.checkInTime) : undefined;
+  const checkOutTime = req.query.checkOutTime ? String(req.query.checkOutTime) : undefined;
+  const excludeReservationId = req.query.excludeReservationId ? String(req.query.excludeReservationId) : undefined;
+  const excludeGroupBookingId = req.query.excludeGroupBookingId ? String(req.query.excludeGroupBookingId) : undefined;
   if (!checkInDate || !checkOutDate) {
     return res.status(400).json({ error: "checkInDate and checkOutDate are required" });
   }
-  res.json({ success: true, rooms: getRoomAvailabilityWithReasons(checkInDate, checkOutDate) });
+  res.json({
+    success: true,
+    rooms: getRoomAvailabilityWithReasons(checkInDate, checkOutDate, excludeReservationId, {
+      checkInTime,
+      checkOutTime,
+      excludeGroupBookingId
+    })
+  });
 });
 
 groupBookingsRouter.post("/auto-pick", (req: Request, res: Response) => {
@@ -212,7 +223,9 @@ groupBookingsRouter.patch("/:id", (req: Request, res: Response) => {
     const detail = updateGroupBooking(String(req.params.id), req.body || {}, (req as any).user?.id);
     res.json({ success: true, ...detail });
   } catch (err: any) {
-    res.status(400).json({ error: err.message || "Failed to update group booking" });
+    const msg = String(err.message || "Failed to update group booking");
+    const status = msg.toLowerCase().includes("not available") || msg.toLowerCase().includes("already") ? 409 : 400;
+    res.status(status).json({ error: msg });
   }
 });
 

@@ -201,64 +201,29 @@ export interface AutoPickRequest {
   preferAdjacent?: boolean;
 }
 
-export function getRoomAvailabilityWithReasons(checkInDate: string, checkOutDate: string, excludeReservationId?: string) {
+export function getRoomAvailabilityWithReasons(
+  checkInDate: string,
+  checkOutDate: string,
+  excludeReservationId?: string,
+  options?: { checkInTime?: string; checkOutTime?: string; excludeGroupBookingId?: string }
+) {
   const rooms = db.getRooms();
   const roomTypes = db.getRoomTypes();
-  const blocks = db.data.roomBlocks || [];
-  const resRooms = db.getReservationRooms();
-  const stays = db.getStays();
 
   return rooms.map(room => {
     const rt = roomTypes.find(t => t.id === room.room_type_id);
-    let available = true;
-    let reason: string | null = null;
-
-    if (String(room.status) === "maintenance" || String(room.status) === "out_of_order") {
-      available = false;
-      reason = "In maintenance";
-    } else if (room.status === "blocked") {
-      available = false;
-      reason = "Room blocked";
-    }
-
-    if (available) {
-      const block = blocks.find(
-        b => b.room_id === room.id && b.start_date < checkOutDate && b.end_date > checkInDate
-      );
-      if (block) {
-        available = false;
-        reason = `Blocked: ${block.reason || "Admin block"}`;
+    const avail = db.checkRoomAvailabilityDetailed(
+      room.id,
+      checkInDate,
+      checkOutDate,
+      undefined,
+      excludeReservationId,
+      {
+        checkInTime: options?.checkInTime,
+        checkOutTime: options?.checkOutTime,
+        excludeGroupBookingId: options?.excludeGroupBookingId
       }
-    }
-
-    if (available) {
-      const overlapRes = resRooms.find(
-        rr =>
-          rr.room_id === room.id &&
-          rr.reservation_id !== excludeReservationId &&
-          ["held", "confirmed", "checked_in"].includes(rr.status) &&
-          rr.check_in_date < checkOutDate &&
-          rr.check_out_date > checkInDate
-      );
-      if (overlapRes) {
-        available = false;
-        reason = overlapRes.status === "held" ? "Held by tentative booking" : "Already booked";
-      }
-    }
-
-    if (available) {
-      const overlapStay = stays.find(
-        s =>
-          s.room_id === room.id &&
-          s.status === "active" &&
-          s.check_in_date < checkOutDate &&
-          s.check_out_date > checkInDate
-      );
-      if (overlapStay) {
-        available = false;
-        reason = "Currently occupied";
-      }
-    }
+    );
 
     return {
       roomId: room.id,
@@ -268,8 +233,9 @@ export function getRoomAvailabilityWithReasons(checkInDate: string, checkOutDate
       roomTypeName: rt?.name || "Room",
       baseRatePaise: rt?.base_rate_paise || 250000,
       housekeepingStatus: room.housekeeping_status || "clean",
-      available,
-      reason
+      available: avail.available,
+      reason: avail.reason || null,
+      conflicts: avail.conflicts || []
     };
   });
 }
@@ -542,7 +508,9 @@ export function createGroupBooking(payload: CreateGroupBookingPayload, staffUser
     for (const r of normalizedRooms) {
       const checkInDate = r.checkInAt.slice(0, 10);
       const checkOutDate = r.checkOutAt.slice(0, 10);
-      if (!db.isRoomAvailableForStay(r.roomId, checkInDate, checkOutDate)) {
+      const checkInTime = r.checkInAt.includes("T") ? r.checkInAt.slice(11, 16) : undefined;
+      const checkOutTime = r.checkOutAt.includes("T") ? r.checkOutAt.slice(11, 16) : undefined;
+      if (!db.isRoomAvailableForStay(r.roomId, checkInDate, checkOutDate, null, null, { checkInTime, checkOutTime })) {
         throw new Error(`Room ${r.roomNumber} is not available for ${checkInDate} to ${checkOutDate}. Transaction rolled back.`);
       }
     }
@@ -1181,6 +1149,32 @@ export function updateGroupBooking(
   }
 
   const datesChanged = payload.checkInAt !== undefined || payload.checkOutAt !== undefined;
+  const nextCheckInAt = payload.checkInAt !== undefined ? payload.checkInAt : gb.check_in_at;
+  const nextCheckOutAt = payload.checkOutAt !== undefined ? payload.checkOutAt : gb.check_out_at;
+
+  if (datesChanged && ["tentative", "confirmed", "partly_checked_in", "checked_in"].includes(gb.status)) {
+    const inDate = String(nextCheckInAt).slice(0, 10);
+    const outDate = String(nextCheckOutAt).slice(0, 10);
+    const inTime = String(nextCheckInAt).includes("T") ? String(nextCheckInAt).slice(11, 16) : undefined;
+    const outTime = String(nextCheckOutAt).includes("T") ? String(nextCheckOutAt).slice(11, 16) : undefined;
+    const reassignedLineMap = new Map<string, string>();
+    for (const u of payload.roomRates || []) {
+      if (u.roomId) reassignedLineMap.set(u.roomLineId, u.roomId);
+    }
+    for (const rl of (db.data.groupRooms || []).filter((r: any) => r.group_booking_id === groupId && !["cancelled", "checked_out"].includes(r.status))) {
+      const effectiveRoomId = reassignedLineMap.get(rl.id) || rl.room_id;
+      const effRoom = db.findRoomById(effectiveRoomId);
+      const free = db.isRoomAvailableForStay(effectiveRoomId, inDate, outDate, gb.reservation_id || null, null, {
+        checkInTime: inTime,
+        checkOutTime: outTime,
+        excludeGroupBookingId: groupId
+      });
+      if (!free) {
+        throw new Error(`Room ${effRoom?.room_number || effectiveRoomId} is not available for ${inDate} to ${outDate}.`);
+      }
+    }
+  }
+
   if (payload.checkInAt !== undefined) gb.check_in_at = payload.checkInAt;
   if (payload.checkOutAt !== undefined) gb.check_out_at = payload.checkOutAt;
 
@@ -1239,7 +1233,9 @@ export function updateGroupBooking(
         }
         const inDate = String(rl.check_in_at || gb.check_in_at).slice(0, 10);
         const outDate = String(rl.check_out_at || gb.check_out_at).slice(0, 10);
-        const isFree = db.isRoomAvailableForStay(newRoom.id, inDate, outDate, gb.reservation_id || null);
+        const isFree = db.isRoomAvailableForStay(newRoom.id, inDate, outDate, gb.reservation_id || null, null, {
+          excludeGroupBookingId: groupId
+        });
         if (!isFree || (!gb.reservation_id && newRoom.status === "occupied")) {
           throw new Error(`Room ${newRoom.room_number} is not available for ${inDate} to ${outDate}.`);
         }
@@ -1503,8 +1499,10 @@ export function addGroupRoom(
 
   const checkInAt = roomInput.checkInAt || gb.check_in_at;
   const checkOutAt = roomInput.checkOutAt || gb.check_out_at;
+  const checkInTime = String(checkInAt).includes("T") ? String(checkInAt).slice(11, 16) : undefined;
+  const checkOutTime = String(checkOutAt).includes("T") ? String(checkOutAt).slice(11, 16) : undefined;
   const holdsRooms = ["tentative", "confirmed", "partly_checked_in", "checked_in"].includes(gb.status);
-  if (holdsRooms && !db.isRoomAvailableForStay(room.id, checkInAt.slice(0, 10), checkOutAt.slice(0, 10))) {
+  if (holdsRooms && !db.isRoomAvailableForStay(room.id, checkInAt.slice(0, 10), checkOutAt.slice(0, 10), null, null, { checkInTime, checkOutTime })) {
     throw new Error(`Room ${room.room_number} is not available for ${checkInAt.slice(0, 10)} to ${checkOutAt.slice(0, 10)}.`);
   }
 
