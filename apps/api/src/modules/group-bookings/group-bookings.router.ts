@@ -22,6 +22,7 @@ import {
   listCompanies,
   listGroupBookings,
   recordGroupPayment,
+  removeGroupGuest,
   removeGroupRoom,
   submitPublicRoomingListByToken,
   updateCompany,
@@ -264,8 +265,9 @@ groupBookingsRouter.post("/:id/rooms", (req: Request, res: Response) => {
     const detail = addGroupRoom(String(req.params.id), req.body, (req as any).user?.id);
     res.status(201).json({ success: true, ...detail });
   } catch (err: any) {
-    const status = String(err.message || "").includes("not available") ? 409 : 400;
-    res.status(status).json({ error: err.message || "Failed to add room to group" });
+    const msg = String(err.message || "");
+    const status = msg.includes("not available") || msg.includes("already added") ? 409 : 400;
+    res.status(status).json({ error: msg || "Failed to add room to group" });
   }
 });
 
@@ -289,6 +291,15 @@ groupBookingsRouter.post("/:id/guests", (req: Request, res: Response) => {
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to save guest" });
+  }
+});
+
+groupBookingsRouter.delete("/:id/guests/:guestId", (req: Request, res: Response) => {
+  try {
+    const detail = removeGroupGuest(String(req.params.id), String(req.params.guestId), (req as any).user?.id);
+    res.json({ success: true, ...detail });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || "Failed to remove guest" });
   }
 });
 

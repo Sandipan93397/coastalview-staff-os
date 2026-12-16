@@ -623,4 +623,151 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
       expect(rm.dayStatuses[dayAfter].status).toBe("available");
     }
   });
+
+  it("11. Supports per-room date edits, guest counts, room add/remove, named room guests, and locked target room guard", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const availRes = await request(app)
+      .get("/api/v1/group-bookings/availability?checkInDate=2026-12-30&checkOutDate=2027-01-03")
+      .set("Cookie", manager.cookie);
+    const freeRooms = (availRes.body.rooms || []).filter((r: any) => r.available);
+    expect(freeRooms.length).toBeGreaterThanOrEqual(4);
+    const [r1, r2, r3, rConflict] = freeRooms;
+
+    // Create a group booking with 2 rooms (2026-12-31 -> 2027-01-02)
+    const createRes = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie)
+      .send({
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Kalpana Sing", mobile: "9830099777" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "phone",
+        checkInAt: "2026-12-31T12:00:00+05:30",
+        checkOutAt: "2027-01-02T09:30:00+05:30",
+        rooms: [
+          { roomId: r1.roomId, adultsCount: 2, childrenCount: 1, appliedRatePaise: 250000 },
+          { roomId: r2.roomId, adultsCount: 2, childrenCount: 0, appliedRatePaise: 250000 }
+        ]
+      });
+    expect(createRes.status).toBe(201);
+    const groupId = createRes.body.group.id;
+    expect(createRes.body.guestSummary.roomsCount).toBe(2);
+    expect(createRes.body.guestSummary.totalAdults).toBe(4);
+    expect(createRes.body.guestSummary.totalChildren).toBe(1);
+    expect(createRes.body.guestSummary.totalGuests).toBe(5);
+
+    const line1 = createRes.body.rooms.find((x: any) => x.room_id === r1.roomId);
+    const line2 = createRes.body.rooms.find((x: any) => x.room_id === r2.roomId);
+
+    // Book rConflict separately on 2026-12-31 -> 2027-01-02 to verify swap lock guard
+    const blockRes = await request(app)
+      .post("/api/v1/reservations")
+      .set("Cookie", manager.cookie)
+      .send({
+        guestName: "Conflict Booking",
+        mobile: "+919876500888",
+        roomId: rConflict.roomId,
+        checkInDate: "2026-12-31",
+        checkOutDate: "2027-01-02"
+      });
+    expect(blockRes.status).toBe(201);
+
+    // Attempting to swap line2 onto locked rConflict returns 409
+    const badSwap = await request(app)
+      .patch(`/api/v1/group-bookings/${groupId}`)
+      .set("Cookie", manager.cookie)
+      .send({
+        roomRates: [{ roomLineId: line2.id, roomId: rConflict.roomId }]
+      });
+    expect(badSwap.status).toBe(409);
+
+    // Edit line1 per-room dates (3 nights), guests (3 adults, 2 children), extra bed, and note
+    const patchRes = await request(app)
+      .patch(`/api/v1/group-bookings/${groupId}`)
+      .set("Cookie", manager.cookie)
+      .send({
+        roomRates: [
+          {
+            roomLineId: line1.id,
+            checkInAt: "2026-12-30T12:00:00+05:30",
+            checkOutAt: "2027-01-02T09:30:00+05:30",
+            adultsCount: 3,
+            childrenCount: 2,
+            appliedRatePaise: 260000,
+            extraBed: true,
+            extraBedChargePaise: 50000,
+            roomNote: "Sea facing corner"
+          }
+        ]
+      });
+    expect(patchRes.status).toBe(200);
+    const updatedLine1 = patchRes.body.rooms.find((x: any) => x.id === line1.id);
+    expect(updatedLine1.nights).toBe(3);
+    expect(updatedLine1.adults_count).toBe(3);
+    expect(updatedLine1.children_count).toBe(2);
+    expect(updatedLine1.extra_bed).toBe(true);
+    expect(updatedLine1.extra_bed_charge_paise).toBe(50000);
+    expect(patchRes.body.guestSummary.totalAdults).toBe(5);
+    expect(patchRes.body.guestSummary.totalChildren).toBe(2);
+    expect(patchRes.body.guestSummary.totalGuests).toBe(7);
+
+    // Linked reservationRoom synced to 2026-12-30 on availability check
+    const avail30 = await request(app)
+      .get("/api/v1/group-bookings/availability?checkInDate=2026-12-30&checkOutDate=2026-12-31")
+      .set("Cookie", manager.cookie);
+    expect(avail30.body.rooms.find((r: any) => r.roomId === r1.roomId).available).toBe(false);
+
+    // Add named guest under line1, then remove cleanly
+    const addGuestRes = await request(app)
+      .post(`/api/v1/group-bookings/${groupId}/guests`)
+      .set("Cookie", manager.cookie)
+      .send({
+        group_room_id: line1.id,
+        full_name: "Anirban Sing",
+        guest_category: "adult",
+        age: 34
+      });
+    expect(addGuestRes.status).toBe(200);
+    expect(addGuestRes.body.guests.some((g: any) => g.full_name === "Anirban Sing" && g.group_room_id === line1.id)).toBe(true);
+    const guestId = addGuestRes.body.guests.find((g: any) => g.full_name === "Anirban Sing").id;
+
+    const delGuestRes = await request(app)
+      .delete(`/api/v1/group-bookings/${groupId}/guests/${guestId}`)
+      .set("Cookie", manager.cookie);
+    expect(delGuestRes.status).toBe(200);
+    expect(delGuestRes.body.guests.some((g: any) => g.id === guestId)).toBe(false);
+
+    // Add 3rd room with guests & note, verify duplicate room blocked with 409, then remove it
+    const addRoomRes = await request(app)
+      .post(`/api/v1/group-bookings/${groupId}/rooms`)
+      .set("Cookie", manager.cookie)
+      .send({
+        roomId: r3.roomId,
+        checkInAt: "2026-12-31T12:00:00+05:30",
+        checkOutAt: "2027-01-02T09:30:00+05:30",
+        adultsCount: 2,
+        childrenCount: 1,
+        extraBed: false,
+        appliedRatePaise: 240000,
+        roomNote: "Family room"
+      });
+    expect(addRoomRes.status).toBe(201);
+    expect(addRoomRes.body.guestSummary.roomsCount).toBe(3);
+    expect(addRoomRes.body.guestSummary.totalGuests).toBe(10);
+
+    const dupAddRes = await request(app)
+      .post(`/api/v1/group-bookings/${groupId}/rooms`)
+      .set("Cookie", manager.cookie)
+      .send({ roomId: r3.roomId });
+    expect(dupAddRes.status).toBe(409);
+
+    const line3 = addRoomRes.body.rooms.find((x: any) => x.room_id === r3.roomId);
+    const remRoomRes = await request(app)
+      .delete(`/api/v1/group-bookings/${groupId}/rooms/${line3.id}`)
+      .set("Cookie", manager.cookie)
+      .send({ reason: "No longer needed" });
+    expect(remRoomRes.status).toBe(200);
+    expect(remRoomRes.body.guestSummary.roomsCount).toBe(2);
+  });
 });

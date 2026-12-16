@@ -924,6 +924,8 @@ export function getGroupBookingDetail(groupId: string) {
   const restaurantOrders = db.data.orders.filter(o => o.stay_id && stayIds.includes(o.stay_id));
 
   const pricing = computeSummaryForGroupRecord(gb, activeRooms, company);
+  const totalAdults = activeRooms.reduce((s, r) => s + Number(r.adults_count || 0), 0);
+  const totalChildren = activeRooms.reduce((s, r) => s + Number(r.children_count || 0), 0);
 
   return {
     group: gb,
@@ -940,6 +942,13 @@ export function getGroupBookingDetail(groupId: string) {
     company: company || null,
     rooms,
     guests,
+    guestSummary: {
+      roomsCount: activeRooms.length,
+      totalAdults,
+      totalChildren,
+      totalGuests: totalAdults + totalChildren,
+      namedGuestsCount: guests.length
+    },
     paymentSchedule,
     folioRule,
     statusHistory,
@@ -1042,6 +1051,8 @@ export function updateGroupBooking(
     roomRates?: Array<{
       roomLineId: string;
       roomId?: string;
+      checkInAt?: string;
+      checkOutAt?: string;
       appliedRatePaise?: number;
       adultsCount?: number;
       childrenCount?: number;
@@ -1213,57 +1224,76 @@ export function updateGroupBooking(
     }
   }
 
+  const holdsRooms = ["tentative", "confirmed", "partly_checked_in", "checked_in"].includes(gb.status);
   for (const rUpdate of payload.roomRates || []) {
     const rl = (db.data.groupRooms || []).find((r: any) => r.id === rUpdate.roomLineId && r.group_booking_id === groupId);
-    if (rl) {
-      if (rUpdate.roomId && rUpdate.roomId !== rl.room_id) {
-        const newRoom = db.findRoomById(rUpdate.roomId);
-        if (!newRoom) {
-          throw new Error(`Target room '${rUpdate.roomId}' not found.`);
+    if (!rl) continue;
+
+    const targetRoomId = rUpdate.roomId || rl.room_id;
+    const targetCheckInAt = rUpdate.checkInAt || rl.check_in_at || gb.check_in_at;
+    const targetCheckOutAt = rUpdate.checkOutAt || rl.check_out_at || gb.check_out_at;
+    const targetInDate = String(targetCheckInAt).slice(0, 10);
+    const targetOutDate = String(targetCheckOutAt).slice(0, 10);
+    const targetInTime = String(targetCheckInAt).includes("T") ? String(targetCheckInAt).slice(11, 16) : undefined;
+    const targetOutTime = String(targetCheckOutAt).includes("T") ? String(targetCheckOutAt).slice(11, 16) : undefined;
+
+    if (!targetInDate || !targetOutDate || targetOutDate < targetInDate || (targetOutDate === targetInDate && (!targetInTime || !targetOutTime || targetOutTime <= targetInTime))) {
+      throw new Error(`Invalid check-in/check-out date for Room ${rl.room_number}. Check-out must be after check-in.`);
+    }
+
+    const roomChanged = targetRoomId !== rl.room_id;
+    const lineDatesChanged = targetCheckInAt !== rl.check_in_at || targetCheckOutAt !== rl.check_out_at;
+
+    if (roomChanged || lineDatesChanged) {
+      const targetRoom = db.findRoomById(targetRoomId);
+      if (!targetRoom) {
+        throw new Error(`Target room '${targetRoomId}' not found.`);
+      }
+      const duplicateInGroup = (db.data.groupRooms || []).some((other: any) => {
+        if (other.group_booking_id !== groupId || other.id === rl.id || ["cancelled", "checked_out"].includes(other.status)) {
+          return false;
         }
-        const duplicateInGroup = (db.data.groupRooms || []).some(
-          (other: any) =>
-            other.group_booking_id === groupId &&
-            other.id !== rl.id &&
-            other.status !== "cancelled" &&
-            other.room_id === newRoom.id
-        );
-        if (duplicateInGroup) {
-          throw new Error(`Room ${newRoom.room_number} is already assigned to another line in this group.`);
-        }
-        const inDate = String(rl.check_in_at || gb.check_in_at).slice(0, 10);
-        const outDate = String(rl.check_out_at || gb.check_out_at).slice(0, 10);
-        const isFree = db.isRoomAvailableForStay(newRoom.id, inDate, outDate, gb.reservation_id || null, null, {
+        if (other.room_id !== targetRoom.id) return false;
+        const oIn = String(other.check_in_at || gb.check_in_at).slice(0, 10);
+        const oOut = String(other.check_out_at || gb.check_out_at).slice(0, 10);
+        return oIn < targetOutDate && oOut > targetInDate;
+      });
+      if (duplicateInGroup) {
+        throw new Error(`Room ${targetRoom.room_number} is already assigned in this group for overlapping dates.`);
+      }
+
+      if (holdsRooms && !datesChanged) {
+        const isFree = db.isRoomAvailableForStay(targetRoom.id, targetInDate, targetOutDate, gb.reservation_id || null, null, {
+          checkInTime: targetInTime,
+          checkOutTime: targetOutTime,
           excludeGroupBookingId: groupId
         });
-        if (!isFree || (!gb.reservation_id && newRoom.status === "occupied")) {
-          throw new Error(`Room ${newRoom.room_number} is not available for ${inDate} to ${outDate}.`);
+        if (!isFree || (!gb.reservation_id && targetRoom.status === "occupied")) {
+          throw new Error(`Room ${targetRoom.room_number} is not available for ${targetInDate} to ${targetOutDate}.`);
         }
+      }
 
+      if (roomChanged) {
         const oldRoomId = rl.room_id;
         const oldRoomNumber = rl.room_number;
         const oldRoom = db.findRoomById(oldRoomId);
-        const newRt = db.findRoomTypeById(newRoom.room_type_id);
+        const newRt = db.findRoomTypeById(targetRoom.room_type_id);
 
-        rl.room_id = newRoom.id;
-        rl.room_number = newRoom.room_number;
-        rl.room_type_id = newRoom.room_type_id;
+        rl.room_id = targetRoom.id;
+        rl.room_number = targetRoom.room_number;
+        rl.room_type_id = targetRoom.room_type_id;
         if (!rl.is_driver_room) {
           rl.room_type_name = newRt?.name || rl.room_type_name;
-        }
-
-        if (rl.reservation_room_id) {
-          const rr = db.data.reservationRooms.find((x: any) => x.id === rl.reservation_room_id);
-          if (rr) rr.room_id = newRoom.id;
         }
 
         if (rl.stay_id) {
           const stay = db.data.stays.find((s: any) => s.id === rl.stay_id);
           if (stay) {
-            stay.room_id = newRoom.id;
+            stay.room_id = targetRoom.id;
+            stay.room_number = targetRoom.room_number;
             if (stay.status === "active") {
               if (oldRoom) oldRoom.status = "dirty";
-              newRoom.status = "occupied";
+              targetRoom.status = "occupied";
             }
           }
         }
@@ -1273,15 +1303,15 @@ export function updateGroupBooking(
             g.group_booking_id === groupId &&
             (g.group_room_id === rl.id || g.room_id === oldRoomId || g.room_number === oldRoomNumber)
         )) {
-          gg.room_id = newRoom.id;
-          gg.room_number = newRoom.room_number;
+          gg.room_id = targetRoom.id;
+          gg.room_number = targetRoom.room_number;
         }
 
         for (const gm of (db.data.groupMembers || []).filter(
           (m: any) => m.group_booking_id === groupId && m.assigned_room_id === oldRoomId
         )) {
-          gm.assigned_room_id = newRoom.id;
-          gm.assigned_room_number = newRoom.room_number;
+          gm.assigned_room_id = targetRoom.id;
+          gm.assigned_room_number = targetRoom.room_number;
         }
 
         appendStatusHistory(
@@ -1289,33 +1319,81 @@ export function updateGroupBooking(
           gb.status,
           gb.status,
           staffUserId,
-          `Changed room ${oldRoomNumber} → ${newRoom.room_number}`
+          `Changed room ${oldRoomNumber} → ${targetRoom.room_number}`
         );
       }
 
-      if (rUpdate.appliedRatePaise !== undefined) {
-        rl.applied_rate_paise = Math.max(0, Math.round(rUpdate.appliedRatePaise));
-      }
-      if (rUpdate.adultsCount !== undefined) rl.adults_count = Math.max(1, Math.round(rUpdate.adultsCount));
-      if (rUpdate.childrenCount !== undefined) rl.children_count = Math.max(0, Math.round(rUpdate.childrenCount));
-      if (rUpdate.extraBed !== undefined) rl.extra_bed = Boolean(rUpdate.extraBed);
-      if (rUpdate.extraBedChargePaise !== undefined) {
-        rl.extra_bed_charge_paise = Math.max(0, Math.round(rUpdate.extraBedChargePaise));
-      }
-      if (rUpdate.isDriverRoom !== undefined) {
-        rl.is_driver_room = Boolean(rUpdate.isDriverRoom);
-        rl.tax_category = rl.is_driver_room ? "driver_room" : "room_accommodation";
-      }
-      if (rUpdate.roomNote !== undefined) rl.room_note = rUpdate.roomNote || null;
-
-      if (rl.reservation_room_id) {
-        const rr = db.data.reservationRooms.find((x: any) => x.id === rl.reservation_room_id);
-        if (rr) {
-          rr.rate_per_night_paise = rl.applied_rate_paise;
-          rr.gst_rate_percent = db.getEffectiveTaxRate(rl.tax_category as any, rl.applied_rate_paise);
-        }
+      if (lineDatesChanged) {
+        rl.check_in_at = targetCheckInAt;
+        rl.check_out_at = targetCheckOutAt;
+        rl.nights = getNightsBetween(targetCheckInAt, targetCheckOutAt);
       }
     }
+
+    if (rUpdate.appliedRatePaise !== undefined) {
+      rl.applied_rate_paise = Math.max(0, Math.round(rUpdate.appliedRatePaise));
+    }
+    if (rUpdate.adultsCount !== undefined) rl.adults_count = Math.max(1, Math.round(rUpdate.adultsCount));
+    if (rUpdate.childrenCount !== undefined) rl.children_count = Math.max(0, Math.round(rUpdate.childrenCount));
+    if (rUpdate.extraBed !== undefined) rl.extra_bed = Boolean(rUpdate.extraBed);
+    if (rUpdate.extraBedChargePaise !== undefined) {
+      rl.extra_bed_charge_paise = Math.max(0, Math.round(rUpdate.extraBedChargePaise));
+    }
+    if (rUpdate.isDriverRoom !== undefined) {
+      rl.is_driver_room = Boolean(rUpdate.isDriverRoom);
+      rl.tax_category = rl.is_driver_room ? "driver_room" : "room_accommodation";
+      if (rl.is_driver_room) {
+        rl.room_type_name = "Driver Room";
+      } else {
+        const curRoom = db.findRoomById(rl.room_id);
+        const curRt = curRoom ? db.findRoomTypeById(curRoom.room_type_id) : undefined;
+        if (curRt?.name) rl.room_type_name = curRt.name;
+      }
+    }
+    if (rUpdate.roomNote !== undefined) rl.room_note = rUpdate.roomNote || null;
+
+    if (rl.reservation_room_id) {
+      const rr = db.data.reservationRooms.find((x: any) => x.id === rl.reservation_room_id);
+      if (rr) {
+        rr.room_id = rl.room_id;
+        rr.check_in_date = String(rl.check_in_at).slice(0, 10);
+        rr.check_out_date = String(rl.check_out_at).slice(0, 10);
+        rr.rate_per_night_paise = rl.applied_rate_paise;
+        rr.gst_rate_percent = db.getEffectiveTaxRate(rl.tax_category as any, rl.applied_rate_paise);
+      }
+    }
+    if (rl.stay_id) {
+      const stay = db.data.stays.find((s: any) => s.id === rl.stay_id);
+      if (stay && stay.status === "active") {
+        stay.check_in_date = String(rl.check_in_at).slice(0, 10);
+        stay.check_out_date = String(rl.check_out_at).slice(0, 10);
+        stay.expected_check_in_at = rl.check_in_at;
+        stay.expected_check_out_at = rl.check_out_at;
+        stay.rent_per_night_paise = rl.applied_rate_paise;
+        stay.rate_paise = rl.applied_rate_paise;
+        stay.bed_charge_paise = rl.extra_bed ? rl.extra_bed_charge_paise : 0;
+      }
+    }
+  }
+
+  // Re-sync group date span & balance schedule after room line updates
+  const activeLinesAfter = (db.data.groupRooms || []).filter((r: any) => r.group_booking_id === groupId && r.status !== "cancelled");
+  if (activeLinesAfter.length > 0 && !datesChanged && (payload.roomRates || []).some(r => r.checkInAt || r.checkOutAt)) {
+    const sortedIn = [...activeLinesAfter].sort((a, b) => String(a.check_in_at).localeCompare(String(b.check_in_at)));
+    const sortedOut = [...activeLinesAfter].sort((a, b) => String(b.check_out_at).localeCompare(String(a.check_out_at)));
+    gb.check_in_at = sortedIn[0].check_in_at;
+    gb.check_out_at = sortedOut[0].check_out_at;
+    const uniqueSpans = new Set(activeLinesAfter.map(r => `${String(r.check_in_at).slice(0, 10)}|${String(r.check_out_at).slice(0, 10)}`));
+    gb.same_dates_for_all = uniqueSpans.size <= 1;
+  }
+  const updatedCompany = gb.company_id ? (db.data.companies || []).find((c: any) => c.id === gb.company_id) : undefined;
+  const updatedSummary = computeSummaryForGroupRecord(gb, activeLinesAfter, updatedCompany);
+  const pendingBalanceItem = (db.data.groupPaymentSchedule || []).find(
+    (p: any) => p.group_booking_id === groupId && p.label === "Balance at Check-out" && p.status !== "paid"
+  );
+  if (pendingBalanceItem) {
+    pendingBalanceItem.due_amount_paise = updatedSummary.balanceDuePaise;
+    pendingBalanceItem.due_date = String(gb.check_out_at || "").slice(0, 10);
   }
 
   gb.updated_at = new Date().toISOString();
@@ -1488,6 +1566,9 @@ export function addGroupRoom(
     adultsCount?: number;
     childrenCount?: number;
     appliedRatePaise?: number;
+    extraBed?: boolean;
+    extraBedChargePaise?: number;
+    roomNote?: string;
   },
   staffUserId?: string
 ) {
@@ -1499,11 +1580,29 @@ export function addGroupRoom(
 
   const checkInAt = roomInput.checkInAt || gb.check_in_at;
   const checkOutAt = roomInput.checkOutAt || gb.check_out_at;
+  const inDate = String(checkInAt).slice(0, 10);
+  const outDate = String(checkOutAt).slice(0, 10);
+  if (!inDate || !outDate || outDate <= inDate) {
+    throw new Error("Check-out date must be after check-in date.");
+  }
+
+  const alreadyInGroup = (db.data.groupRooms || []).some((other: any) => {
+    if (other.group_booking_id !== groupId || ["cancelled", "checked_out"].includes(other.status) || other.room_id !== room.id) {
+      return false;
+    }
+    const oIn = String(other.check_in_at || gb.check_in_at).slice(0, 10);
+    const oOut = String(other.check_out_at || gb.check_out_at).slice(0, 10);
+    return oIn < outDate && oOut > inDate;
+  });
+  if (alreadyInGroup) {
+    throw new Error(`Room ${room.room_number} is already added to this group for overlapping dates.`);
+  }
+
   const checkInTime = String(checkInAt).includes("T") ? String(checkInAt).slice(11, 16) : undefined;
   const checkOutTime = String(checkOutAt).includes("T") ? String(checkOutAt).slice(11, 16) : undefined;
   const holdsRooms = ["tentative", "confirmed", "partly_checked_in", "checked_in"].includes(gb.status);
-  if (holdsRooms && !db.isRoomAvailableForStay(room.id, checkInAt.slice(0, 10), checkOutAt.slice(0, 10), null, null, { checkInTime, checkOutTime })) {
-    throw new Error(`Room ${room.room_number} is not available for ${checkInAt.slice(0, 10)} to ${checkOutAt.slice(0, 10)}.`);
+  if (holdsRooms && !db.isRoomAvailableForStay(room.id, inDate, outDate, null, null, { checkInTime, checkOutTime })) {
+    throw new Error(`Room ${room.room_number} is not available for ${inDate} to ${outDate}.`);
   }
 
   const rt = db.findRoomTypeById(room.room_type_id);
@@ -1516,10 +1615,10 @@ export function addGroupRoom(
       id: rrId,
       reservation_id: gb.reservation_id,
       room_id: room.id,
-      check_in_date: checkInAt.slice(0, 10),
-      check_out_date: checkOutAt.slice(0, 10),
+      check_in_date: inDate,
+      check_out_date: outDate,
       rate_per_night_paise: roomInput.appliedRatePaise ?? stdRate,
-      gst_rate_percent: db.getEffectiveTaxRate("room_accommodation", roomInput.appliedRatePaise ?? stdRate),
+      gst_rate_percent: db.getEffectiveTaxRate(roomInput.isDriverRoom ? "driver_room" : "room_accommodation", roomInput.appliedRatePaise ?? stdRate),
       status: gb.status === "tentative" ? "held" : "confirmed",
       created_at: now
     } as any);
@@ -1538,20 +1637,27 @@ export function addGroupRoom(
     check_in_at: checkInAt,
     check_out_at: checkOutAt,
     nights: getNightsBetween(checkInAt, checkOutAt),
-    adults_count: roomInput.adultsCount ?? 2,
-    children_count: roomInput.childrenCount ?? 0,
-    extra_bed: false,
-    extra_bed_charge_paise: 0,
+    adults_count: Math.max(1, Math.round(roomInput.adultsCount ?? 2)),
+    children_count: Math.max(0, Math.round(roomInput.childrenCount ?? 0)),
+    extra_bed: Boolean(roomInput.extraBed),
+    extra_bed_charge_paise: roomInput.extraBed ? Math.max(0, Math.round(roomInput.extraBedChargePaise ?? 50000)) : 0,
     meal_plan: "none",
     meal_plan_charge_paise: 0,
     standard_rate_paise: stdRate,
     applied_rate_paise: roomInput.appliedRatePaise ?? stdRate,
     discount_paise: 0,
     tax_category: roomInput.isDriverRoom ? "driver_room" : "room_accommodation",
-    room_note: null,
+    room_note: roomInput.roomNote || null,
     status: gb.status === "quotation" ? "pending" : gb.status === "tentative" ? "held" : "confirmed"
   };
   db.data.groupRooms!.push(line);
+
+  const activeLines = (db.data.groupRooms || []).filter((r: any) => r.group_booking_id === groupId && r.status !== "cancelled");
+  const uniqueSpans = new Set(activeLines.map(r => `${String(r.check_in_at).slice(0, 10)}|${String(r.check_out_at).slice(0, 10)}`));
+  gb.same_dates_for_all = uniqueSpans.size <= 1;
+  if (inDate < String(gb.check_in_at || "").slice(0, 10)) gb.check_in_at = checkInAt;
+  if (outDate > String(gb.check_out_at || "").slice(0, 10)) gb.check_out_at = checkOutAt;
+
   appendStatusHistory(groupId, gb.status, gb.status, staffUserId, `Added room ${room.room_number} to group`);
   db.save();
   return getGroupBookingDetail(groupId);
@@ -1758,6 +1864,18 @@ export function upsertGroupGuest(
   }
   db.save();
   logAudit({ userId: staffUserId, action: "group_guest:upserted", entityType: "group_booking", entityId: groupId, reason: `Updated rooming list guest ${guestInput.full_name}` });
+  return getGroupBookingDetail(groupId);
+}
+
+export function removeGroupGuest(groupId: string, guestId: string, staffUserId?: string) {
+  ensureGroupCollections();
+  const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
+  if (!gb) throw new Error("Group booking not found.");
+  const idx = (db.data.groupGuests || []).findIndex(g => g.id === guestId && g.group_booking_id === groupId);
+  if (idx === -1) throw new Error("Guest entry not found.");
+  const [removed] = db.data.groupGuests!.splice(idx, 1);
+  db.save();
+  logAudit({ userId: staffUserId, action: "group_guest:removed", entityType: "group_booking", entityId: groupId, reason: `Removed guest ${removed.full_name}` });
   return getGroupBookingDetail(groupId);
 }
 

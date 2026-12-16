@@ -6,19 +6,24 @@ import { DeleteBookingConfirmModal, DeleteBookingTarget } from "../components/De
 import { GstRateMode, parseGstOverridePercent } from "@coastal-view/shared";
 import {
   ArrowLeft,
+  BedDouble,
+  Calendar,
   Check,
   Copy,
   CreditCard,
   Download,
+  Edit2,
   Eye,
   FileText,
   KeyRound,
+  Plus,
   Printer,
   Receipt,
   ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
+  UserPlus,
   Users,
   Utensils,
   X
@@ -128,6 +133,52 @@ export const GroupBookingDetailPage: React.FC = () => {
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
   const [allRooms, setAllRooms] = useState<any[]>([]);
+  // Rooms tab Add / Edit / Guest Assignment state
+  const [pickerAvailRooms, setPickerAvailRooms] = useState<Array<{
+    roomId: string;
+    roomNumber: string;
+    roomTypeName: string;
+    baseRatePaise: number;
+    available: boolean;
+    reason: string | null;
+  }>>([]);
+  const [pickerAvailLoading, setPickerAvailLoading] = useState(false);
+  const [addRoomOpen, setAddRoomOpen] = useState(false);
+  const [addRoomForm, setAddRoomForm] = useState({
+    roomId: "",
+    checkInDate: "",
+    checkOutDate: "",
+    adultsCount: 2,
+    childrenCount: 0,
+    appliedRateRupees: 2500,
+    extraBed: false,
+    extraBedChargeRupees: 500,
+    isDriverRoom: false,
+    roomNote: ""
+  });
+  const [editingRoomLineId, setEditingRoomLineId] = useState<string | null>(null);
+  const [editRoomForm, setEditRoomForm] = useState({
+    roomId: "",
+    checkInDate: "",
+    checkOutDate: "",
+    adultsCount: 2,
+    childrenCount: 0,
+    appliedRateRupees: 2500,
+    extraBed: false,
+    extraBedChargeRupees: 500,
+    isDriverRoom: false,
+    roomNote: ""
+  });
+  const [addingGuestRoomLineId, setAddingGuestRoomLineId] = useState<string | null>(null);
+  const [roomGuestForm, setRoomGuestForm] = useState({
+    fullName: "",
+    guestCategory: "adult" as "adult" | "child" | "infant",
+    age: "",
+    relation: "",
+    idType: "Aadhaar",
+    idNumber: ""
+  });
+
   // Edit Group Info State
   const [editingGroup, setEditingGroup] = useState(false);
   const [editGroupForm, setEditGroupForm] = useState({
@@ -462,10 +513,11 @@ export const GroupBookingDetailPage: React.FC = () => {
   const runAction = async (url: string, body: any, successText: string, method: "POST" | "PATCH" | "DELETE" = "POST") => {
     setErr(null);
     setMsg(null);
+    const hasBody = body !== undefined && (method !== "DELETE" || Object.keys(body || {}).length > 0);
     const res = await fetch(url, {
       method,
       headers: { "Content-Type": "application/json" },
-      body: method === "DELETE" ? undefined : JSON.stringify(body)
+      body: hasBody ? JSON.stringify(body) : undefined
     });
     const data = await res.json();
     if (!res.ok) {
@@ -477,10 +529,72 @@ export const GroupBookingDetailPage: React.FC = () => {
     return data;
   };
 
+  const loadRoomPickerAvailability = async (inDate: string, outDate: string, excludeGroupId?: string) => {
+    if (!inDate || !outDate || outDate <= inDate) {
+      setPickerAvailRooms([]);
+      return [];
+    }
+    setPickerAvailLoading(true);
+    try {
+      const params = new URLSearchParams({
+        checkInDate: inDate,
+        checkOutDate: outDate
+      });
+      if (excludeGroupId) params.set("excludeGroupBookingId", excludeGroupId);
+      const res = await fetch(`/api/v1/group-bookings/availability?${params.toString()}`);
+      if (!res.ok) return [];
+      const data = await res.json();
+      const list = data.rooms || [];
+      setPickerAvailRooms(list);
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setPickerAvailLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (addRoomOpen && detail?.group && addRoomForm.checkInDate && addRoomForm.checkOutDate) {
+      loadRoomPickerAvailability(addRoomForm.checkInDate, addRoomForm.checkOutDate).then((list: any[]) => {
+        const activeIds = new Set((detail?.rooms || []).filter((r: any) => r.status !== "cancelled").map((r: any) => r.room_id));
+        const free = (list || []).filter(r => r.available && !activeIds.has(r.roomId));
+        if (free.length > 0 && (!addRoomForm.roomId || !free.some(r => r.roomId === addRoomForm.roomId))) {
+          setAddRoomForm(prev => ({
+            ...prev,
+            roomId: free[0].roomId,
+            appliedRateRupees: prev.isDriverRoom ? 700 : Math.round((free[0].baseRatePaise || 250000) / 100)
+          }));
+        } else if (free.length === 0) {
+          setAddRoomForm(prev => ({ ...prev, roomId: "" }));
+        }
+      });
+    }
+  }, [addRoomOpen, addRoomForm.checkInDate, addRoomForm.checkOutDate]);
+
+  useEffect(() => {
+    if (editingRoomLineId && detail?.group && editRoomForm.checkInDate && editRoomForm.checkOutDate) {
+      loadRoomPickerAvailability(editRoomForm.checkInDate, editRoomForm.checkOutDate, detail.group.id);
+    }
+  }, [editingRoomLineId, editRoomForm.checkInDate, editRoomForm.checkOutDate]);
+
   if (loading) return <div className="p-8 text-center text-xs">Loading group booking...</div>;
   if (!detail) return <div className="p-8 text-center text-xs text-red-600">Group booking not found.</div>;
 
   const { group, leadGuest, company, rooms, paymentSchedule, folioRule, statusHistory, invoices, pricing } = detail;
+  const groupGuestsList: any[] = detail.guests || [];
+  const activeRoomLines = (rooms || []).filter((r: any) => r.status !== "cancelled");
+  const totalAdults = activeRoomLines.reduce((s: number, r: any) => s + Number(r.adults_count || 0), 0);
+  const totalChildren = activeRoomLines.reduce((s: number, r: any) => s + Number(r.children_count || 0), 0);
+  const totalGuests = totalAdults + totalChildren;
+  const calcNights = (inStr?: string, outStr?: string) => {
+    const a = new Date(`${String(inStr || "").slice(0, 10)}T00:00:00Z`).getTime();
+    const b = new Date(`${String(outStr || "").slice(0, 10)}T00:00:00Z`).getTime();
+    if (isNaN(a) || isNaN(b) || b <= a) return 1;
+    return Math.max(1, Math.round((b - a) / 86400000));
+  };
+  const groupNights = calcNights(group.check_in_at, group.check_out_at);
+  const isGroupEditable = !["checked_out", "cancelled"].includes(group.status);
 
   const filteredMembers = membersData.members.filter(
     m =>
@@ -500,9 +614,49 @@ export const GroupBookingDetailPage: React.FC = () => {
             <span>{group.group_code}</span>
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 uppercase">{String(group.status).replace(/_/g, " ")}</span>
           </h1>
-          <p className="text-xs text-[#6b7468]">
-            {company ? `${company.name} (GSTIN: ${company.gstin || "N/A"})` : leadGuest?.fullName} · {(group.check_in_at || "").slice(0, 10)} → {(group.check_out_at || "").slice(0, 10)}
+          <p className="text-xs font-semibold text-[#1b2a22] mt-0.5">
+            {company ? `${company.name} (GSTIN: ${company.gstin || "N/A"})` : leadGuest?.fullName}
+            {leadGuest?.mobile ? <span className="text-[#6b7468] font-normal"> · {leadGuest.mobile}</span> : null}
           </p>
+
+          {/* Summary Section Under Name: Rooms with Dates & Number of Guests */}
+          <div className="mt-2 p-2.5 rounded-lg bg-[#f8f5ef] border border-[#e1d8c6] space-y-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#14307a]">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#e1d8c6]">
+                <BedDouble size={12} /> {activeRoomLines.length} Room{activeRoomLines.length === 1 ? "" : "s"}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#e1d8c6]">
+                <Calendar size={12} /> {(group.check_in_at || "").slice(0, 10)} → {(group.check_out_at || "").slice(0, 10)} ({groupNights} Night{groupNights > 1 ? "s" : ""})
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#e1d8c6]">
+                <Users size={12} /> {totalGuests} Guest{totalGuests === 1 ? "" : "s"} ({totalAdults} Adult{totalAdults === 1 ? "" : "s"} · {totalChildren} Child{totalChildren === 1 ? "" : "ren"})
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900">
+                Total {fmtRs(pricing.grandTotalPaise)} · Bal {fmtRs(pricing.balanceDuePaise)}
+              </span>
+            </div>
+            {activeRoomLines.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {activeRoomLines.map((rl: any) => {
+                  const rAdults = Number(rl.adults_count || 0);
+                  const rChildren = Number(rl.children_count || 0);
+                  const rNights = Number(rl.nights) || calcNights(rl.check_in_at || group.check_in_at, rl.check_out_at || group.check_out_at);
+                  return (
+                    <button
+                      type="button"
+                      key={rl.id}
+                      onClick={() => setTab("rooms")}
+                      className="text-left px-2 py-1 rounded-md bg-white hover:bg-indigo-50 border border-[#e1d8c6] text-[11px] text-[#1b2a22] transition-colors"
+                    >
+                      <span className="font-bold text-[#14307a]">Room {rl.room_number}</span>
+                      <span className="text-[#6b7468]"> · {(rl.check_in_at || group.check_in_at || "").slice(5, 10)} → {(rl.check_out_at || group.check_out_at || "").slice(5, 10)} ({rNights}n)</span>
+                      <span className="font-semibold text-indigo-800"> · {rAdults + rChildren} Guests ({rAdults}A{rChildren > 0 ? `, ${rChildren}C` : ""})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           {["quotation", "tentative"].includes(group.status) && (
@@ -950,16 +1104,686 @@ export const GroupBookingDetailPage: React.FC = () => {
         )}
 
         {tab === "rooms" && (
-          <div className="space-y-2">
-            {rooms.map((r: any) => (
-              <div key={r.id} className="p-3 border rounded-lg flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-bold text-sm">Room {r.room_number}</span> · {r.room_type_name}
-                  <div className="text-[#6b7468]">{(r.check_in_at || "").slice(0, 10)} → {(r.check_out_at || "").slice(0, 10)} · {fmtRs(r.applied_rate_paise)}/night</div>
-                </div>
-                <span className="px-2 py-0.5 rounded bg-slate-100 font-bold uppercase text-[10px]">{r.status}</span>
+          <div className="space-y-3">
+            {/* Rooms Section Header with Guest Totals & Add Room */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#e1d8c6]">
+              <div>
+                <h3 className="font-bold text-sm text-[#14307a]">
+                  Rooms, Stay Dates & Guest Allocation ({activeRoomLines.length} Active)
+                </h3>
+                <p className="text-[11px] text-[#6b7468]">
+                  Total Guests: <strong>{totalGuests}</strong> ({totalAdults} Adult{totalAdults === 1 ? "" : "s"}, {totalChildren} Child{totalChildren === 1 ? "" : "ren"})
+                  {groupGuestsList.length > 0 ? ` · ${groupGuestsList.length} Named Guest(s)` : ""}
+                  {" · "}Room Total: <strong>{fmtRs(pricing.grandTotalPaise)}</strong>
+                </p>
               </div>
-            ))}
+              {isGroupEditable && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextOpen = !addRoomOpen;
+                    if (nextOpen) {
+                      setAddRoomForm({
+                        roomId: "",
+                        checkInDate: (group.check_in_at || "").slice(0, 10),
+                        checkOutDate: (group.check_out_at || "").slice(0, 10),
+                        adultsCount: 2,
+                        childrenCount: 0,
+                        appliedRateRupees: 2500,
+                        extraBed: false,
+                        extraBedChargeRupees: 500,
+                        isDriverRoom: false,
+                        roomNote: ""
+                      });
+                    }
+                    setAddRoomOpen(nextOpen);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#14307a] hover:bg-[#0f255e] text-white font-bold text-xs inline-flex items-center gap-1"
+                >
+                  {addRoomOpen ? <X size={13} /> : <Plus size={13} />} {addRoomOpen ? "Close" : "Add Room"}
+                </button>
+              )}
+            </div>
+
+            {/* Add Room Inline Panel */}
+            {addRoomOpen && isGroupEditable && (
+              <div className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3">
+                <div className="font-bold text-xs text-[#14307a]">Add Another Room with Dates & Guests</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Check-In Date *</label>
+                    <input
+                      type="date"
+                      value={addRoomForm.checkInDate}
+                      onChange={e => setAddRoomForm({ ...addRoomForm, checkInDate: e.target.value })}
+                      className="w-full p-2 border rounded-lg bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Check-Out Date *</label>
+                    <input
+                      type="date"
+                      value={addRoomForm.checkOutDate}
+                      onChange={e => setAddRoomForm({ ...addRoomForm, checkOutDate: e.target.value })}
+                      className="w-full p-2 border rounded-lg bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#6b7468] block mb-1">
+                      Select Room * {pickerAvailLoading ? "(Checking…)" : ""}
+                    </label>
+                    <select
+                      value={addRoomForm.roomId}
+                      onChange={e => {
+                        const chosen = pickerAvailRooms.find(r => r.roomId === e.target.value);
+                        setAddRoomForm(prev => ({
+                          ...prev,
+                          roomId: e.target.value,
+                          appliedRateRupees: prev.isDriverRoom ? 700 : Math.round((chosen?.baseRatePaise || 250000) / 100)
+                        }));
+                      }}
+                      className="w-full p-2 border rounded-lg bg-white text-xs font-semibold"
+                    >
+                      {pickerAvailRooms.filter(r => r.available && !activeRoomLines.some((rl: any) => rl.room_id === r.roomId)).length === 0 ? (
+                        <option value="">No available rooms for these dates</option>
+                      ) : (
+                        <optgroup label="✅ Available Rooms">
+                          {pickerAvailRooms
+                            .filter(r => r.available && !activeRoomLines.some((rl: any) => rl.room_id === r.roomId))
+                            .map(r => (
+                              <option key={r.roomId} value={r.roomId}>
+                                Room {r.roomNumber} ({r.roomTypeName}) — {fmtRs(r.baseRatePaise)}/nt
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                      {pickerAvailRooms.some(r => !r.available || activeRoomLines.some((rl: any) => rl.room_id === r.roomId)) && (
+                        <optgroup label="🔒 Locked / Already in Group">
+                          {pickerAvailRooms
+                            .filter(r => !r.available || activeRoomLines.some((rl: any) => rl.room_id === r.roomId))
+                            .map(r => (
+                              <option key={r.roomId} value={r.roomId} disabled>
+                                🔒 Room {r.roomNumber} — {activeRoomLines.some((rl: any) => rl.room_id === r.roomId) ? "Already in group" : (r.reason || "Locked")}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div>
+                    <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Adults *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={addRoomForm.adultsCount}
+                      onChange={e => setAddRoomForm({ ...addRoomForm, adultsCount: Math.max(1, Number(e.target.value) || 1) })}
+                      className="w-full p-2 border rounded-lg bg-white text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Children</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={addRoomForm.childrenCount}
+                      onChange={e => setAddRoomForm({ ...addRoomForm, childrenCount: Math.max(0, Number(e.target.value) || 0) })}
+                      className="w-full p-2 border rounded-lg bg-white text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Rent / Night (₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={addRoomForm.appliedRateRupees}
+                      onChange={e => setAddRoomForm({ ...addRoomForm, appliedRateRupees: Math.max(0, Number(e.target.value) || 0) })}
+                      className="w-full p-2 border rounded-lg bg-white text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Guests Total</label>
+                    <div className="p-2 border rounded-lg bg-white text-xs font-bold text-[#14307a]">
+                      {addRoomForm.adultsCount + addRoomForm.childrenCount} Guest(s) · {calcNights(addRoomForm.checkInDate, addRoomForm.checkOutDate)} Night(s)
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={addRoomForm.isDriverRoom}
+                      onChange={e => {
+                        const drv = e.target.checked;
+                        const chosen = pickerAvailRooms.find(r => r.roomId === addRoomForm.roomId);
+                        setAddRoomForm(prev => ({
+                          ...prev,
+                          isDriverRoom: drv,
+                          appliedRateRupees: drv ? 700 : Math.round((chosen?.baseRatePaise || 250000) / 100)
+                        }));
+                      }}
+                    />
+                    Driver Room
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={addRoomForm.extraBed}
+                      onChange={e => setAddRoomForm({ ...addRoomForm, extraBed: e.target.checked })}
+                    />
+                    Extra Bed
+                  </label>
+                  {addRoomForm.extraBed && (
+                    <div className="inline-flex items-center gap-1 text-xs">
+                      <span>Bed Charge/nt ₹</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={addRoomForm.extraBedChargeRupees}
+                        onChange={e => setAddRoomForm({ ...addRoomForm, extraBedChargeRupees: Math.max(0, Number(e.target.value) || 0) })}
+                        className="w-20 p-1 border rounded bg-white font-bold"
+                      />
+                    </div>
+                  )}
+                  <input
+                    placeholder="Room note (optional)"
+                    value={addRoomForm.roomNote}
+                    onChange={e => setAddRoomForm({ ...addRoomForm, roomNote: e.target.value })}
+                    className="flex-1 min-w-[160px] p-1.5 border rounded-lg bg-white text-xs"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAddRoomOpen(false)}
+                    className="px-3 py-1.5 border rounded-lg bg-white text-xs font-bold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!addRoomForm.roomId}
+                    onClick={async () => {
+                      if (!addRoomForm.roomId) return;
+                      const ok = await runAction(
+                        `/api/v1/group-bookings/${group.id}/rooms`,
+                        {
+                          roomId: addRoomForm.roomId,
+                          isDriverRoom: addRoomForm.isDriverRoom,
+                          checkInAt: `${addRoomForm.checkInDate}T12:00:00+05:30`,
+                          checkOutAt: `${addRoomForm.checkOutDate}T09:30:00+05:30`,
+                          adultsCount: addRoomForm.adultsCount,
+                          childrenCount: addRoomForm.childrenCount,
+                          appliedRatePaise: Math.max(0, Math.round(addRoomForm.appliedRateRupees * 100)),
+                          extraBed: addRoomForm.extraBed,
+                          extraBedChargePaise: addRoomForm.extraBed ? Math.max(0, Math.round(addRoomForm.extraBedChargeRupees * 100)) : 0,
+                          roomNote: addRoomForm.roomNote || undefined
+                        },
+                        "Room added to group booking.",
+                        "POST"
+                      );
+                      if (ok) setAddRoomOpen(false);
+                    }}
+                    className="px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold text-xs"
+                  >
+                    Save & Add Room
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Room Cards with Dates, Guests & Actions */}
+            <div className="space-y-3">
+              {rooms.map((r: any) => {
+                const rIn = (r.check_in_at || group.check_in_at || "").slice(0, 10);
+                const rOut = (r.check_out_at || group.check_out_at || "").slice(0, 10);
+                const rNights = Number(r.nights) || calcNights(rIn, rOut);
+                const rAdults = Number(r.adults_count || 0);
+                const rChildren = Number(r.children_count || 0);
+                const rTotalGuests = rAdults + rChildren;
+                const extraBedTotal = r.extra_bed ? Number(r.extra_bed_charge_paise || 0) * rNights : 0;
+                const lineSubtotal = Number(r.applied_rate_paise || 0) * rNights + extraBedTotal;
+                const roomNamedGuests = groupGuestsList.filter(
+                  (gg: any) => gg.group_room_id === r.id || (!gg.group_room_id && gg.room_id === r.room_id)
+                );
+                const isRoomEditable = isGroupEditable && !["cancelled", "checked_out"].includes(r.status);
+                const isEditingThis = editingRoomLineId === r.id;
+                const isAddingGuestHere = addingGuestRoomLineId === r.id;
+
+                return (
+                  <div
+                    key={r.id}
+                    className={`p-3 border rounded-xl space-y-2.5 ${
+                      r.status === "cancelled" ? "bg-rose-50/40 border-rose-200 opacity-75" : "bg-white border-[#e1d8c6]"
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-sm text-[#14307a]">Room {r.room_number}</span>
+                          <span className="text-xs text-[#6b7468]">· {r.room_type_name}</span>
+                          {r.is_driver_room && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
+                              DRIVER ROOM
+                            </span>
+                          )}
+                          {r.extra_bed && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 font-bold text-[10px]">
+                              EXTRA BED ({fmtRs(r.extra_bed_charge_paise)}/nt)
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                          <span className="inline-flex items-center gap-1 text-[#1b2a22] font-medium">
+                            <Calendar size={12} className="text-[#14307a]" />
+                            {rIn} → {rOut} ({rNights} Night{rNights > 1 ? "s" : ""})
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-bold text-[#14307a] bg-indigo-50 px-2 py-0.5 rounded">
+                            <Users size={12} />
+                            {rTotalGuests} Guest{rTotalGuests === 1 ? "" : "s"} ({rAdults} Adult{rAdults === 1 ? "" : "s"}, {rChildren} Child{rChildren === 1 ? "" : "ren"})
+                          </span>
+                        </div>
+                        <div className="mt-1 text-[11px] text-[#6b7468]">
+                          Rate: <strong>{fmtRs(r.applied_rate_paise)}/night</strong> · Line Total:{" "}
+                          <strong className="text-[#14307a]">{fmtRs(lineSubtotal)}</strong>
+                          {r.room_note ? ` · Note: ${r.room_note}` : ""}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
+                          r.status === "checked_in"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : r.status === "cancelled"
+                            ? "bg-rose-100 text-rose-800"
+                            : r.status === "checked_out"
+                            ? "bg-slate-200 text-slate-800"
+                            : "bg-slate-100 text-slate-800"
+                        }`}
+                      >
+                        {String(r.status).replace(/_/g, " ")}
+                      </span>
+                    </div>
+
+                    {/* Assigned Guest Names under this Room */}
+                    {(roomNamedGuests.length > 0 || isRoomEditable) && (
+                      <div className="p-2 rounded-lg bg-[#f8f5ef] border border-[#e1d8c6]/80 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#14307a]">
+                            Guests in Room {r.room_number} ({roomNamedGuests.length} named / {rTotalGuests} allotted)
+                          </span>
+                          {isRoomEditable && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRoomGuestForm({
+                                  fullName: "",
+                                  guestCategory: "adult",
+                                  age: "",
+                                  relation: "",
+                                  idType: "Aadhaar",
+                                  idNumber: ""
+                                });
+                                setAddingGuestRoomLineId(isAddingGuestHere ? null : r.id);
+                              }}
+                              className="px-2 py-0.5 rounded bg-white border border-[#14307a] text-[#14307a] font-bold text-[10px] inline-flex items-center gap-1"
+                            >
+                              <UserPlus size={11} /> {isAddingGuestHere ? "Close" : "+ Add Guest Name"}
+                            </button>
+                          )}
+                        </div>
+                        {roomNamedGuests.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {roomNamedGuests.map((gg: any) => (
+                              <span
+                                key={gg.id}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#e1d8c6] text-[11px]"
+                              >
+                                <strong>{gg.full_name}</strong>
+                                <span className="text-[#6b7468] capitalize">
+                                  ({gg.guest_category || "adult"}
+                                  {gg.age !== null && gg.age !== undefined ? `, ${gg.age}y` : ""}
+                                  {gg.is_lead ? ", Lead" : ""})
+                                </span>
+                                {isRoomEditable && (
+                                  <button
+                                    type="button"
+                                    title="Remove guest from room"
+                                    onClick={() =>
+                                      runAction(
+                                        `/api/v1/group-bookings/${group.id}/guests/${gg.id}`,
+                                        {},
+                                        `Removed guest ${gg.full_name} from Room ${r.room_number}.`,
+                                        "DELETE"
+                                      )
+                                    }
+                                    className="ml-0.5 text-rose-600 hover:text-rose-800 font-bold"
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-[#6b7468]">
+                            {rTotalGuests} guest(s) reserved — tap "+ Add Guest Name" to record individual guest names or IDs.
+                          </div>
+                        )}
+
+                        {isAddingGuestHere && isRoomEditable && (
+                          <div className="pt-1.5 border-t border-[#e1d8c6] grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                            <input
+                              placeholder="Guest Full Name *"
+                              value={roomGuestForm.fullName}
+                              onChange={e => setRoomGuestForm({ ...roomGuestForm, fullName: e.target.value })}
+                              className="col-span-2 sm:col-span-2 p-1.5 border rounded bg-white text-xs"
+                            />
+                            <select
+                              value={roomGuestForm.guestCategory}
+                              onChange={e => setRoomGuestForm({ ...roomGuestForm, guestCategory: e.target.value as any })}
+                              className="p-1.5 border rounded bg-white text-xs"
+                            >
+                              <option value="adult">Adult</option>
+                              <option value="child">Child</option>
+                              <option value="infant">Infant</option>
+                            </select>
+                            <input
+                              type="number"
+                              min={0}
+                              max={120}
+                              placeholder="Age"
+                              value={roomGuestForm.age}
+                              onChange={e => setRoomGuestForm({ ...roomGuestForm, age: e.target.value })}
+                              className="p-1.5 border rounded bg-white text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!roomGuestForm.fullName.trim()) {
+                                  setErr("Please enter the guest full name.");
+                                  return;
+                                }
+                                const ok = await runAction(
+                                  `/api/v1/group-bookings/${group.id}/guests`,
+                                  {
+                                    group_room_id: r.id,
+                                    full_name: roomGuestForm.fullName.trim(),
+                                    guest_category: roomGuestForm.guestCategory,
+                                    age: roomGuestForm.age ? Number(roomGuestForm.age) : undefined,
+                                    relation: roomGuestForm.relation || undefined,
+                                    id_type: roomGuestForm.idNumber ? roomGuestForm.idType : undefined,
+                                    idNumber: roomGuestForm.idNumber || undefined
+                                  },
+                                  `Added ${roomGuestForm.fullName.trim()} to Room ${r.room_number}.`,
+                                  "POST"
+                                );
+                                if (ok) setAddingGuestRoomLineId(null);
+                              }}
+                              className="p-1.5 rounded bg-[#14307a] text-white font-bold text-xs"
+                            >
+                              Save Guest
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Room Action Buttons */}
+                    {isRoomEditable && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditingThis) {
+                              setEditingRoomLineId(null);
+                              return;
+                            }
+                            setEditRoomForm({
+                              roomId: r.room_id,
+                              checkInDate: rIn,
+                              checkOutDate: rOut,
+                              adultsCount: Math.max(1, rAdults || 2),
+                              childrenCount: Math.max(0, rChildren || 0),
+                              appliedRateRupees: Math.round((r.applied_rate_paise || 0) / 100),
+                              extraBed: Boolean(r.extra_bed),
+                              extraBedChargeRupees: r.extra_bed ? Math.round((r.extra_bed_charge_paise || 0) / 100) : 500,
+                              isDriverRoom: Boolean(r.is_driver_room),
+                              roomNote: r.room_note || ""
+                            });
+                            setEditingRoomLineId(r.id);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-[#14307a] text-[#14307a] hover:bg-indigo-50 font-bold text-[11px] inline-flex items-center gap-1"
+                        >
+                          <Edit2 size={11} /> {isEditingThis ? "Close Edit" : "Edit Room / Dates / Guests"}
+                        </button>
+                        {["confirmed", "partly_checked_in", "tentative"].includes(group.status) && r.status !== "checked_in" && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              runAction(
+                                `/api/v1/group-bookings/${group.id}/check-in`,
+                                { roomLineIds: [r.id], skipIdReason: "Pending verification at desk" },
+                                `Room ${r.room_number} checked in.`,
+                                "POST"
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] inline-flex items-center gap-1"
+                          >
+                            <Check size={11} /> Check-In Room
+                          </button>
+                        )}
+                        {r.status !== "checked_in" && activeRoomLines.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!window.confirm(`Remove Room ${r.room_number} from this group booking?`)) return;
+                              runAction(
+                                `/api/v1/group-bookings/${group.id}/rooms/${r.id}`,
+                                { reason: "Removed from group Rooms tab" },
+                                `Removed Room ${r.room_number} from group.`,
+                                "DELETE"
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] inline-flex items-center gap-1"
+                          >
+                            <Trash2 size={11} /> Remove
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Per-Room Inline Editor */}
+                    {isEditingThis && isRoomEditable && (
+                      <div className="p-3 rounded-xl bg-[#f3ece0]/50 border border-[#e1d8c6] space-y-2.5">
+                        <div className="font-bold text-xs text-[#14307a]">
+                          Edit Room {r.room_number} · Dates, Guests & Tariff
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="text-[11px] font-bold text-[#6b7468] block mb-1">
+                              Room {pickerAvailLoading ? "(Checking…)" : ""}
+                            </label>
+                            <select
+                              value={editRoomForm.roomId}
+                              onChange={e => setEditRoomForm({ ...editRoomForm, roomId: e.target.value })}
+                              className="w-full p-2 border rounded-lg bg-white text-xs font-semibold"
+                            >
+                              <option value={r.room_id}>
+                                Room {r.room_number} ({r.room_type_name}) — Current
+                              </option>
+                              {(pickerAvailRooms.length > 0 ? pickerAvailRooms : allRooms.map(ar => ({
+                                roomId: ar.id,
+                                roomNumber: ar.roomNumber || ar.room_number,
+                                roomTypeName: ar.roomTypeName || ar.room_type_name || "Room",
+                                available: true,
+                                reason: null
+                              })))
+                                .filter(ar => ar.roomId !== r.room_id)
+                                .map(ar => {
+                                  const usedInGroup = activeRoomLines.some((other: any) => other.id !== r.id && other.room_id === ar.roomId);
+                                  const locked = !ar.available || usedInGroup;
+                                  return (
+                                    <option key={ar.roomId} value={ar.roomId} disabled={locked}>
+                                      {locked
+                                        ? `🔒 Room ${ar.roomNumber} — ${usedInGroup ? "Already in group" : (ar.reason || "Locked")}`
+                                        : `Room ${ar.roomNumber} (${ar.roomTypeName})`}
+                                    </option>
+                                  );
+                                })}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Check-In Date *</label>
+                            <input
+                              type="date"
+                              value={editRoomForm.checkInDate}
+                              onChange={e => setEditRoomForm({ ...editRoomForm, checkInDate: e.target.value })}
+                              className="w-full p-2 border rounded-lg bg-white text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Check-Out Date *</label>
+                            <input
+                              type="date"
+                              value={editRoomForm.checkOutDate}
+                              onChange={e => setEditRoomForm({ ...editRoomForm, checkOutDate: e.target.value })}
+                              className="w-full p-2 border rounded-lg bg-white text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <div>
+                            <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Adults *</label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={editRoomForm.adultsCount}
+                              onChange={e => setEditRoomForm({ ...editRoomForm, adultsCount: Math.max(1, Number(e.target.value) || 1) })}
+                              className="w-full p-2 border rounded-lg bg-white text-xs font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Children</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={editRoomForm.childrenCount}
+                              onChange={e => setEditRoomForm({ ...editRoomForm, childrenCount: Math.max(0, Number(e.target.value) || 0) })}
+                              className="w-full p-2 border rounded-lg bg-white text-xs font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Rent / Night (₹)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={editRoomForm.appliedRateRupees}
+                              onChange={e => setEditRoomForm({ ...editRoomForm, appliedRateRupees: Math.max(0, Number(e.target.value) || 0) })}
+                              className="w-full p-2 border rounded-lg bg-white text-xs font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-bold text-[#6b7468] block mb-1">Summary</label>
+                            <div className="p-2 border rounded-lg bg-white text-xs font-bold text-[#14307a]">
+                              {editRoomForm.adultsCount + editRoomForm.childrenCount} Guests · {calcNights(editRoomForm.checkInDate, editRoomForm.checkOutDate)} Night(s)
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={editRoomForm.isDriverRoom}
+                              onChange={e => setEditRoomForm({ ...editRoomForm, isDriverRoom: e.target.checked })}
+                            />
+                            Driver Room
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={editRoomForm.extraBed}
+                              onChange={e =>
+                                setEditRoomForm({
+                                  ...editRoomForm,
+                                  extraBed: e.target.checked,
+                                  extraBedChargeRupees: e.target.checked ? editRoomForm.extraBedChargeRupees || 500 : 0
+                                })
+                              }
+                            />
+                            Extra Bed
+                          </label>
+                          {editRoomForm.extraBed && (
+                            <div className="inline-flex items-center gap-1 text-xs">
+                              <span>Bed/nt ₹</span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={editRoomForm.extraBedChargeRupees}
+                                onChange={e => setEditRoomForm({ ...editRoomForm, extraBedChargeRupees: Math.max(0, Number(e.target.value) || 0) })}
+                                className="w-20 p-1 border rounded bg-white font-bold"
+                              />
+                            </div>
+                          )}
+                          <input
+                            placeholder="Room note"
+                            value={editRoomForm.roomNote}
+                            onChange={e => setEditRoomForm({ ...editRoomForm, roomNote: e.target.value })}
+                            className="flex-1 min-w-[150px] p-1.5 border rounded-lg bg-white text-xs"
+                          />
+                        </div>
+
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingRoomLineId(null)}
+                            className="px-3 py-1.5 border rounded-lg bg-white text-xs font-bold"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const ok = await runAction(
+                                `/api/v1/group-bookings/${group.id}`,
+                                {
+                                  roomRates: [
+                                    {
+                                      roomLineId: r.id,
+                                      roomId: editRoomForm.roomId,
+                                      checkInAt: `${editRoomForm.checkInDate}T12:00:00+05:30`,
+                                      checkOutAt: `${editRoomForm.checkOutDate}T09:30:00+05:30`,
+                                      adultsCount: editRoomForm.adultsCount,
+                                      childrenCount: editRoomForm.childrenCount,
+                                      appliedRatePaise: Math.max(0, Math.round(editRoomForm.appliedRateRupees * 100)),
+                                      extraBed: editRoomForm.extraBed,
+                                      extraBedChargePaise: editRoomForm.extraBed ? Math.max(0, Math.round(editRoomForm.extraBedChargeRupees * 100)) : 0,
+                                      isDriverRoom: editRoomForm.isDriverRoom,
+                                      roomNote: editRoomForm.roomNote || undefined
+                                    }
+                                  ]
+                                },
+                                `Updated Room ${r.room_number} dates, guests, and tariff.`,
+                                "PATCH"
+                              );
+                              if (ok) setEditingRoomLineId(null);
+                            }}
+                            className="px-4 py-1.5 rounded-lg bg-[#14307a] hover:bg-[#0f255e] text-white font-bold text-xs"
+                          >
+                            Save Room Changes
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 
