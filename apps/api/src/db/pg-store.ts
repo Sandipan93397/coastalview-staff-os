@@ -19,6 +19,64 @@ const lastSavedJsonByKey = new Map<string, string>();
 const syncedAuditIds = new Set<string>();
 const syncedInvoiceIds = new Set<string>();
 const syncedPaymentIds = new Set<string>();
+const syncedRowJsonByTable = new Map<string, Map<string, string>>();
+
+const QUOTA_BACKOFF_MS = 5 * 60 * 1000;
+const TRANSIENT_BACKOFF_MS = 30 * 1000;
+const PERIODIC_FLUSH_MS = 30 * 1000;
+const SAVE_DEBOUNCE_MS = 250;
+
+let pgBackoffUntilMs = 0;
+let lastBackoffLogMs = 0;
+let lastAuthRefreshAtMs = 0;
+let authRefreshInFlight: Promise<void> | null = null;
+let saveDebounceTimer: NodeJS.Timeout | null = null;
+
+export function isQuotaOrComputeError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const anyErr = err as { code?: string; status?: number; statusCode?: number; message?: string };
+  if (anyErr.code === "53000" || anyErr.status === 402 || anyErr.statusCode === 402) return true;
+  const msg = String(anyErr.message || "");
+  return /quota|402|exceeded|compute time|suspended/i.test(msg);
+}
+
+export function getPostgresStoreHealth(): {
+  backoffActive: boolean;
+  backoffUntil: string | null;
+  quotaExceeded: boolean;
+} {
+  const active = Date.now() < pgBackoffUntilMs;
+  return {
+    backoffActive: active,
+    backoffUntil: active ? new Date(pgBackoffUntilMs).toISOString() : null,
+    quotaExceeded: lastFailureWasQuota && active
+  };
+}
+
+let lastFailureWasQuota = false;
+
+function recordPgFailure(err: unknown, context: string): void {
+  const quota = isQuotaOrComputeError(err);
+  lastFailureWasQuota = quota;
+  const backoffMs = quota ? QUOTA_BACKOFF_MS : TRANSIENT_BACKOFF_MS;
+  const now = Date.now();
+  pgBackoffUntilMs = Math.max(pgBackoffUntilMs, now + backoffMs);
+  if (now - lastBackoffLogMs >= 30_000) {
+    lastBackoffLogMs = now;
+    const msg = (err as Error)?.message || String(err);
+    console.warn(
+      `[PG-Store] ${context} paused for ${Math.round(backoffMs / 1000)}s (${quota ? "Neon quota/compute limit reached" : "connection error"}): ${msg}. Local/in-memory data remains preserved and will sync automatically when Postgres recovers.`
+    );
+  }
+}
+
+function clearPgBackoff(): void {
+  if (pgBackoffUntilMs > 0) {
+    pgBackoffUntilMs = 0;
+    lastFailureWasQuota = false;
+    console.log("[PG-Store] PostgreSQL connection recovered; queued writes resumed.");
+  }
+}
 
 export function isPostgresStoreEnabled(): boolean {
   return Boolean(testPoolOverride) || (config.DATABASE_DIALECT === "postgres" && config.NODE_ENV !== "test");
@@ -33,6 +91,20 @@ export function setPostgresStorePoolForTest(customPool: pg.Pool | null): void {
   syncedAuditIds.clear();
   syncedInvoiceIds.clear();
   syncedPaymentIds.clear();
+  syncedRowJsonByTable.clear();
+  pgBackoffUntilMs = 0;
+  lastBackoffLogMs = 0;
+  lastAuthRefreshAtMs = 0;
+  lastFailureWasQuota = false;
+  authRefreshInFlight = null;
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+  }
+  if (periodicTimer) {
+    clearInterval(periodicTimer);
+    periodicTimer = null;
+  }
 }
 
 function getPool(): pg.Pool {
@@ -42,7 +114,8 @@ function getPool(): pg.Pool {
     pool = new pg.Pool({
       connectionString: config.DATABASE_URL,
       max: maxConns,
-      idleTimeoutMillis: 30_000,
+      idleTimeoutMillis: 10_000,
+      allowExitOnIdle: true,
       connectionTimeoutMillis: 8_000,
       query_timeout: 8_000,
       statement_timeout: 8_000
@@ -356,10 +429,37 @@ async function hydrateFromPostgres(targetDb: MemoryDbClient, client: pg.PoolClie
   }
 }
 
+function getSyncedRowMap(table: string): Map<string, string> {
+  let map = syncedRowJsonByTable.get(table);
+  if (!map) {
+    map = new Map<string, string>();
+    syncedRowJsonByTable.set(table, map);
+  }
+  return map;
+}
+
+async function syncChangedRow(
+  client: pg.PoolClient,
+  table: string,
+  rowKey: string,
+  sql: string,
+  params: any[],
+  pendingCommits: Array<() => void>
+): Promise<void> {
+  const rowMap = getSyncedRowMap(table);
+  const sig = JSON.stringify(params);
+  if (rowMap.get(rowKey) === sig) return;
+  await client.query(sql, params);
+  pendingCommits.push(() => {
+    rowMap.set(rowKey, sig);
+  });
+}
+
 async function syncRelationalTables(
   targetDb: MemoryDbClient,
   client: pg.PoolClient,
-  dirtyKeys: Set<string>
+  dirtyKeys: Set<string>,
+  pendingCommits: Array<() => void>
 ): Promise<void> {
   const validRoleIds = new Set(targetDb.data.roles.map(r => r.id));
   const validUserIds = new Set(targetDb.data.users.map(u => u.id));
@@ -370,22 +470,30 @@ async function syncRelationalTables(
 
   if (dirtyKeys.has("roles")) {
     for (const r of targetDb.data.roles) {
-      await client.query(
+      await syncChangedRow(
+        client,
+        "roles",
+        String(r.id),
         `INSERT INTO roles (id, name, description, created_at)
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (name) DO NOTHING`,
-        [r.id, r.name, r.description ?? null, toIsoRequired(r.created_at)]
+        [r.id, r.name, r.description ?? null, toIsoRequired(r.created_at)],
+        pendingCommits
       );
     }
   }
 
   if (dirtyKeys.has("permissions")) {
     for (const p of targetDb.data.permissions) {
-      await client.query(
+      await syncChangedRow(
+        client,
+        "permissions",
+        String(p.id),
         `INSERT INTO permissions (id, code, description)
          VALUES ($1, $2, $3)
          ON CONFLICT (code) DO NOTHING`,
-        [p.id, p.code, p.description ?? null]
+        [p.id, p.code, p.description ?? null],
+        pendingCommits
       );
     }
   }
@@ -393,7 +501,10 @@ async function syncRelationalTables(
   if (dirtyKeys.has("users")) {
     for (const u of targetDb.data.users) {
       if (!validRoleIds.has(u.role_id)) continue;
-      await client.query(
+      await syncChangedRow(
+        client,
+        "users",
+        String(u.id),
         `INSERT INTO users (
            id, username, email, mobile, full_name, role_id, lead_cook, password_hash, password_history,
            pin_hash, must_change_password, temp_password_expires_at, require_2fa_setup, totp_enabled,
@@ -459,7 +570,8 @@ async function syncRelationalTables(
           toIsoOrNull(u.last_login_at),
           toIsoRequired(u.created_at),
           toIsoRequired(u.updated_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
@@ -467,7 +579,10 @@ async function syncRelationalTables(
   if (dirtyKeys.has("userSessions")) {
     for (const s of targetDb.data.userSessions) {
       if (!validUserIds.has(s.user_id)) continue;
-      await client.query(
+      await syncChangedRow(
+        client,
+        "user_sessions",
+        String(s.id),
         `INSERT INTO user_sessions (
            id, user_id, token_hash, device_id, device_key, login_type, user_agent, ip_address,
            is_revoked, expires_at, idle_expires_at, absolute_expires_at, created_at, last_active_at
@@ -491,7 +606,8 @@ async function syncRelationalTables(
           toIsoOrNull(s.absolute_expires_at),
           toIsoRequired(s.created_at),
           toIsoRequired(s.last_active_at || s.last_activity_at || s.created_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
@@ -502,7 +618,10 @@ async function syncRelationalTables(
       if (!sid || !validUserIds.has(sid)) continue;
       const u = targetDb.data.users.find(x => x.id === sid);
       const roleName = sh.role || targetDb.data.roles.find(r => r.id === u?.role_id)?.name || "staff";
-      await client.query(
+      await syncChangedRow(
+        client,
+        "staff_shifts",
+        String(sid),
         `INSERT INTO staff_shifts (id, user_id, staff_id, staff_name, role, on_duty, shift_start, shift_end, updated_at)
          VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8)
          ON CONFLICT (staff_id) DO UPDATE SET
@@ -519,7 +638,8 @@ async function syncRelationalTables(
           toIsoOrNull(sh.shift_start || sh.started_at),
           toIsoOrNull(sh.shift_end || sh.ended_at),
           toIsoRequired(sh.updated_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
@@ -527,7 +647,10 @@ async function syncRelationalTables(
   if (dirtyKeys.has("staffStatuses")) {
     for (const st of targetDb.data.staffStatuses as any[]) {
       if (!st.user_id || !validUserIds.has(st.user_id)) continue;
-      await client.query(
+      await syncChangedRow(
+        client,
+        "staff_statuses",
+        String(st.user_id),
         `INSERT INTO staff_statuses (user_id, on_duty, status, manual_override, auto_off_duty, updated_at)
          VALUES ($1,$2,$3,$4,$5,$6)
          ON CONFLICT (user_id) DO UPDATE SET
@@ -543,14 +666,18 @@ async function syncRelationalTables(
           Boolean(st.manual_override),
           Boolean(st.auto_off_duty),
           toIsoRequired(st.updated_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
 
   if (dirtyKeys.has("systemSettings")) {
     for (const s of targetDb.data.systemSettings as any[]) {
-      await client.query(
+      await syncChangedRow(
+        client,
+        "system_settings",
+        String(s.key),
         `INSERT INTO system_settings (key, value, category, description, updated_by, updated_by_name, updated_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7)
          ON CONFLICT (key) DO UPDATE SET
@@ -567,14 +694,18 @@ async function syncRelationalTables(
           s.updated_by ?? null,
           s.updated_by_name ?? null,
           toIsoRequired(s.updated_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
 
   if (dirtyKeys.has("roomTypes")) {
     for (const rt of targetDb.data.roomTypes as any[]) {
-      await client.query(
+      await syncChangedRow(
+        client,
+        "room_types",
+        String(rt.id),
         `INSERT INTO room_types (id, name, base_rate_paise, base_occupancy, max_occupancy, extra_bed_rate_paise)
          VALUES ($1,$2,$3,$4,$5,$6)
          ON CONFLICT (id) DO UPDATE SET
@@ -590,7 +721,8 @@ async function syncRelationalTables(
           Number(rt.base_occupancy ?? 2),
           Number(rt.max_occupancy ?? 3),
           Math.round(Number(rt.extra_bed_rate_paise ?? 50000))
-        ]
+        ],
+        pendingCommits
       );
     }
   }
@@ -598,7 +730,10 @@ async function syncRelationalTables(
   if (dirtyKeys.has("rooms")) {
     for (const rm of targetDb.data.rooms as any[]) {
       if (!validRoomTypeIds.has(rm.room_type_id)) continue;
-      await client.query(
+      await syncChangedRow(
+        client,
+        "rooms",
+        String(rm.id),
         `INSERT INTO rooms (id, room_number, floor, room_type_id, status, base_rate_paise, notes, updated_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
          ON CONFLICT (id) DO UPDATE SET
@@ -615,14 +750,18 @@ async function syncRelationalTables(
           rm.base_rate_paise != null ? Math.round(Number(rm.base_rate_paise)) : null,
           rm.notes ?? null,
           toIsoRequired(rm.updated_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
 
   if (dirtyKeys.has("guests")) {
     for (const g of targetDb.data.guests as any[]) {
-      await client.query(
+      await syncChangedRow(
+        client,
+        "guests",
+        String(g.id),
         `INSERT INTO guests (id, full_name, mobile, email, nationality, id_type, id_number, address, visits_count, do_not_message, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
          ON CONFLICT (id) DO UPDATE SET
@@ -646,7 +785,8 @@ async function syncRelationalTables(
           Number(g.visits_count ?? 1),
           Boolean(g.do_not_message),
           toIsoRequired(g.created_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
@@ -654,7 +794,10 @@ async function syncRelationalTables(
   if (dirtyKeys.has("reservations")) {
     for (const resv of targetDb.data.reservations as any[]) {
       if (!validGuestIds.has(resv.guest_id)) continue;
-      await client.query(
+      await syncChangedRow(
+        client,
+        "reservations",
+        String(resv.id),
         `INSERT INTO reservations (
            id, guest_id, status, booked_by, source, external_reference, booking_reference,
            special_requests, idempotency_key, cancel_reason, cancellation_fee_paise, is_test, room_change_log,
@@ -683,7 +826,8 @@ async function syncRelationalTables(
           JSON.stringify(resv.room_change_log ?? []),
           toIsoRequired(resv.created_at),
           toIsoRequired(resv.updated_at || resv.created_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
@@ -691,7 +835,10 @@ async function syncRelationalTables(
   if (dirtyKeys.has("reservationRooms")) {
     for (const rr of targetDb.data.reservationRooms as any[]) {
       if (!validReservationIds.has(rr.reservation_id) || !validRoomIds.has(rr.room_id)) continue;
-      await client.query(
+      await syncChangedRow(
+        client,
+        "reservation_rooms",
+        String(rr.id),
         `INSERT INTO reservation_rooms (
            id, reservation_id, room_id, check_in_date, check_out_date, rate_per_night_paise, gst_rate_percent, status, created_at
          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -711,7 +858,8 @@ async function syncRelationalTables(
           Number(rr.gst_rate_percent ?? 5),
           rr.status || "confirmed",
           toIsoRequired(rr.created_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
@@ -728,7 +876,10 @@ async function syncRelationalTables(
       }
       const resvId = s.reservation_id && validReservationIds.has(s.reservation_id) ? s.reservation_id : null;
       const leadGuestId = s.lead_guest_id && validGuestIds.has(s.lead_guest_id) ? s.lead_guest_id : null;
-      await client.query(
+      await syncChangedRow(
+        client,
+        "stays",
+        String(s.id),
         `INSERT INTO stays (
            id, reservation_id, room_id, room_number, lead_guest_id, check_in_date, check_out_date,
            rate_per_night_paise, status, stay_type, billing_unit, hours_booked,
@@ -764,7 +915,8 @@ async function syncRelationalTables(
           Boolean(s.do_not_message),
           toIsoRequired(s.created_at),
           toIsoRequired(s.updated_at || s.created_at)
-        ]
+        ],
+        pendingCommits
       );
     }
   }
@@ -790,7 +942,9 @@ async function syncRelationalTables(
           toIsoRequired(a.created_at)
         ]
       );
-      syncedAuditIds.add(a.id);
+      pendingCommits.push(() => {
+        syncedAuditIds.add(a.id);
+      });
     }
   }
 
@@ -843,7 +997,9 @@ async function syncRelationalTables(
           toIsoRequired(inv.created_at)
         ]
       );
-      syncedInvoiceIds.add(invId);
+      pendingCommits.push(() => {
+        syncedInvoiceIds.add(invId);
+      });
     }
   }
 
@@ -864,14 +1020,17 @@ async function syncRelationalTables(
           toIsoRequired(p.created_at)
         ]
       );
-      syncedPaymentIds.add(p.id);
+      pendingCommits.push(() => {
+        syncedPaymentIds.add(p.id);
+      });
     }
   }
 }
 
-async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
-  if (!isPostgresStoreEnabled()) return;
-
+function getDirtyCollections(targetDb: MemoryDbClient): {
+  dirtyEntries: Array<[string, string]>;
+  dirtyKeys: Set<string>;
+} {
   const dirtyEntries: Array<[string, string]> = [];
   const dirtyKeys = new Set<string>();
   for (const key of Object.keys(targetDb.data) as Array<Extract<keyof DatabaseState, string>>) {
@@ -881,10 +1040,23 @@ async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
       dirtyKeys.add(key);
     }
   }
+  return { dirtyEntries, dirtyKeys };
+}
+
+async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
+  if (!isPostgresStoreEnabled()) return;
+
+  const { dirtyEntries, dirtyKeys } = getDirtyCollections(targetDb);
   if (dirtyEntries.length === 0) return;
 
-  const client = await getPool().connect();
+  if (Date.now() < pgBackoffUntilMs) {
+    // Keep dirty keys unsaved so pending in-memory mutations flush once backoff expires
+    return;
+  }
+
+  let client: pg.PoolClient | null = null;
   try {
+    client = await getPool().connect();
     await client.query("BEGIN");
     for (const [key, serialized] of dirtyEntries) {
       await client.query(
@@ -896,40 +1068,67 @@ async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
         [key, serialized]
       );
     }
-    await syncRelationalTables(targetDb, client, dirtyKeys);
+    const pendingCommits: Array<() => void> = [];
+    await syncRelationalTables(targetDb, client, dirtyKeys, pendingCommits);
     await client.query("COMMIT");
 
     for (const [key, serialized] of dirtyEntries) {
       lastSavedJsonByKey.set(key, serialized);
     }
+    for (const applyCommit of pendingCommits) {
+      applyCommit();
+    }
+    clearPgBackoff();
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
-    console.error("[PG-Store] Persistence transaction failed:", (err as Error).message);
-    throw err;
+    if (client) {
+      await client.query("ROLLBACK").catch(() => {});
+    }
+    recordPgFailure(err, "Persistence");
   } finally {
-    client.release();
+    if (client) {
+      try {
+        client.release();
+      } catch {
+        // ignore release error
+      }
+    }
   }
+}
+
+function scheduleCoalescedPersist(targetDb: MemoryDbClient): void {
+  if (!isPostgresStoreEnabled() || !initialized) return;
+  if (Date.now() < pgBackoffUntilMs || saveDebounceTimer) return;
+  saveDebounceTimer = setTimeout(() => {
+    saveDebounceTimer = null;
+    void enqueuePostgresPersist(targetDb);
+  }, SAVE_DEBOUNCE_MS);
+  if (saveDebounceTimer.unref) saveDebounceTimer.unref();
 }
 
 export function enqueuePostgresPersist(targetDb: MemoryDbClient): Promise<void> {
   if (!isPostgresStoreEnabled() || !initialized) return Promise.resolve();
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+  }
   persistChain = persistChain
     .then(() => persistDirtyToPostgres(targetDb))
     .catch(err => {
-      console.error("[PG-Store] Background flush error:", (err as Error).message);
+      recordPgFailure(err, "Background flush");
     });
   return persistChain;
 }
 
 export async function flushPostgresWrites(targetDb: MemoryDbClient): Promise<void> {
   if (!isPostgresStoreEnabled() || !initialized) return;
+  if (Date.now() < pgBackoffUntilMs) return;
   try {
     await Promise.race([
       enqueuePostgresPersist(targetDb),
       new Promise<void>(resolve => setTimeout(resolve, 6_000))
     ]);
   } catch (err) {
-    console.warn("[pg-store] flushPostgresWrites failed (continuing with in-memory state):", (err as Error)?.message || err);
+    recordPgFailure(err, "flushPostgresWrites");
   }
 }
 
@@ -937,79 +1136,98 @@ export async function flushPostgresWrites(targetDb: MemoryDbClient): Promise<voi
  * Reloads roles, users, active sessions, shifts & statuses from PostgreSQL so
  * external scripts (npm run staff:create, owner:recover) take effect without restarting the server.
  */
-export async function refreshAuthFromPostgres(targetDb: MemoryDbClient): Promise<void> {
+export async function refreshAuthFromPostgres(
+  targetDb: MemoryDbClient,
+  options?: { minIntervalMs?: number }
+): Promise<void> {
   if (!isPostgresStoreEnabled()) return;
-  let client: pg.PoolClient | null = null;
-  try {
-    if (initialized) {
-      await flushPostgresWrites(targetDb);
-    }
-    client = await Promise.race([
-      getPool().connect(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("pg connect timeout")), 5_000))
-    ]);
-    const [rolesRes, usersRes, sessionsRes, shiftsRes, statusesRes] = await Promise.race([
-      Promise.all([
-        client.query(`SELECT id, name, description, created_at FROM roles`),
-        client.query(`SELECT * FROM users`),
-        client.query(`SELECT * FROM user_sessions WHERE expires_at > NOW() - INTERVAL '1 day'`),
-        client.query(`SELECT * FROM staff_shifts`).catch(() => ({ rows: [] })),
-        client.query(`SELECT * FROM staff_statuses`).catch(() => ({ rows: [] }))
-      ]),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("pg auth refresh query timeout")), 5_000))
-    ]);
-    if (rolesRes.rows.length > 0) {
-      targetDb.data.roles = mergeById(
-        targetDb.data.roles,
-        rolesRes.rows.map(r => ({ ...r, created_at: toIsoRequired(r.created_at) }))
-      );
-    }
-    if (usersRes.rows.length > 0) {
-      targetDb.data.users = mergeById(targetDb.data.users, usersRes.rows.map(mapPgUserRow));
-    }
-    if (sessionsRes.rows.length > 0) {
-      targetDb.data.userSessions = mergeById(targetDb.data.userSessions, sessionsRes.rows.map(mapPgSessionRow));
-    }
-    if (shiftsRes.rows.length > 0) {
-      targetDb.data.staffShifts = mergeById(
-        targetDb.data.staffShifts,
-        shiftsRes.rows.map((s: any) => ({
-          ...s,
-          staff_id: s.staff_id || s.user_id,
-          user_id: s.user_id || s.staff_id,
-          on_duty: Boolean(s.on_duty),
-          shift_start: toIsoOrNull(s.shift_start || s.started_at),
-          shift_end: toIsoOrNull(s.shift_end || s.ended_at),
-          updated_at: toIsoRequired(s.updated_at)
-        })),
-        "staff_id"
-      );
-    }
-    if (statusesRes.rows.length > 0) {
-      targetDb.data.staffStatuses = mergeById(
-        targetDb.data.staffStatuses ?? [],
-        statusesRes.rows.map((st: any) => ({
-          ...st,
-          on_duty: Boolean(st.on_duty),
-          updated_at: toIsoRequired(st.updated_at)
-        })),
-        "user_id"
-      );
-    }
-    for (const key of ["roles", "users", "userSessions", "staffShifts", "staffStatuses"] as Array<Extract<keyof DatabaseState, string>>) {
-      lastSavedJsonByKey.set(key, JSON.stringify(targetDb.data[key]));
-    }
-  } catch (err) {
-    console.warn("[pg-store] refreshAuthFromPostgres timed out or failed (using in-memory state):", (err as Error)?.message || err);
-  } finally {
-    if (client) {
-      try {
-        client.release();
-      } catch {
-        // ignore release errors
-      }
-    }
+  const now = Date.now();
+  if (now < pgBackoffUntilMs) return;
+  if (options?.minIntervalMs && lastAuthRefreshAtMs > 0 && now - lastAuthRefreshAtMs < options.minIntervalMs) {
+    return;
   }
+  if (authRefreshInFlight) {
+    return authRefreshInFlight;
+  }
+
+  authRefreshInFlight = (async () => {
+    let client: pg.PoolClient | null = null;
+    try {
+      if (initialized && getDirtyCollections(targetDb).dirtyEntries.length > 0) {
+        await flushPostgresWrites(targetDb);
+      }
+      client = await Promise.race([
+        getPool().connect(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("pg connect timeout")), 5_000))
+      ]);
+      const [rolesRes, usersRes, sessionsRes, shiftsRes, statusesRes] = await Promise.race([
+        Promise.all([
+          client.query(`SELECT id, name, description, created_at FROM roles`),
+          client.query(`SELECT * FROM users`),
+          client.query(`SELECT * FROM user_sessions WHERE expires_at > NOW() - INTERVAL '1 day'`),
+          client.query(`SELECT * FROM staff_shifts`).catch(() => ({ rows: [] })),
+          client.query(`SELECT * FROM staff_statuses`).catch(() => ({ rows: [] }))
+        ]),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("pg auth refresh query timeout")), 5_000))
+      ]);
+      if (rolesRes.rows.length > 0) {
+        targetDb.data.roles = mergeById(
+          targetDb.data.roles,
+          rolesRes.rows.map(r => ({ ...r, created_at: toIsoRequired(r.created_at) }))
+        );
+      }
+      if (usersRes.rows.length > 0) {
+        targetDb.data.users = mergeById(targetDb.data.users, usersRes.rows.map(mapPgUserRow));
+      }
+      if (sessionsRes.rows.length > 0) {
+        targetDb.data.userSessions = mergeById(targetDb.data.userSessions, sessionsRes.rows.map(mapPgSessionRow));
+      }
+      if (shiftsRes.rows.length > 0) {
+        targetDb.data.staffShifts = mergeById(
+          targetDb.data.staffShifts,
+          shiftsRes.rows.map((s: any) => ({
+            ...s,
+            staff_id: s.staff_id || s.user_id,
+            user_id: s.user_id || s.staff_id,
+            on_duty: Boolean(s.on_duty),
+            shift_start: toIsoOrNull(s.shift_start || s.started_at),
+            shift_end: toIsoOrNull(s.shift_end || s.ended_at),
+            updated_at: toIsoRequired(s.updated_at)
+          })),
+          "staff_id"
+        );
+      }
+      if (statusesRes.rows.length > 0) {
+        targetDb.data.staffStatuses = mergeById(
+          targetDb.data.staffStatuses ?? [],
+          statusesRes.rows.map((st: any) => ({
+            ...st,
+            on_duty: Boolean(st.on_duty),
+            updated_at: toIsoRequired(st.updated_at)
+          })),
+          "user_id"
+        );
+      }
+      for (const key of ["roles", "users", "userSessions", "staffShifts", "staffStatuses"] as Array<Extract<keyof DatabaseState, string>>) {
+        lastSavedJsonByKey.set(key, JSON.stringify(targetDb.data[key]));
+      }
+      lastAuthRefreshAtMs = Date.now();
+      clearPgBackoff();
+    } catch (err) {
+      recordPgFailure(err, "refreshAuthFromPostgres");
+    } finally {
+      if (client) {
+        try {
+          client.release();
+        } catch {
+          // ignore release errors
+        }
+      }
+      authRefreshInFlight = null;
+    }
+  })();
+
+  return authRefreshInFlight;
 }
 
 async function connectWithRetry(maxAttempts = 8): Promise<pg.PoolClient> {
@@ -1019,6 +1237,11 @@ async function connectWithRetry(maxAttempts = 8): Promise<pg.PoolClient> {
       return await getPool().connect();
     } catch (err) {
       lastErr = err;
+      if (isQuotaOrComputeError(err)) {
+        throw new Error(
+          `[PG-Store] Neon compute quota reached (SQLSTATE 53000 / HTTP 402): ${(err as Error).message}. Existing data remains intact in PostgreSQL; reset/upgrade plan in Neon Console or wait for monthly reset.`
+        );
+      }
       const delayMs = Math.min(30_000, 1000 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 500);
       console.warn(`[PG-Store] Connect attempt ${attempt}/${maxAttempts} failed (${(err as Error).message}). Retrying in ${delayMs}ms...`);
       await new Promise(r => setTimeout(r, delayMs));
@@ -1040,13 +1263,15 @@ export async function initPostgresRuntimeStore(targetDb: MemoryDbClient): Promis
         lastSavedJsonByKey.set(key, JSON.stringify(targetDb.data[key]));
       }
       initialized = true;
+      pgBackoffUntilMs = 0;
+      lastFailureWasQuota = false;
       targetDb.setSaveHook(() => {
-        void enqueuePostgresPersist(targetDb);
+        scheduleCoalescedPersist(targetDb);
       });
       if (!periodicTimer) {
         periodicTimer = setInterval(() => {
           void enqueuePostgresPersist(targetDb);
-        }, 5000);
+        }, PERIODIC_FLUSH_MS);
         periodicTimer.unref();
       }
       console.log(
@@ -1061,6 +1286,10 @@ export async function initPostgresRuntimeStore(targetDb: MemoryDbClient): Promis
 }
 
 export async function closePostgresRuntimeStore(targetDb: MemoryDbClient): Promise<void> {
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+  }
   if (periodicTimer) {
     clearInterval(periodicTimer);
     periodicTimer = null;

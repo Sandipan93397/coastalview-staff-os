@@ -4,6 +4,7 @@ import { useAlarm } from "../context/AlarmContext";
 import { offlineSync } from "../utils/OfflineSyncEngine";
 import { StaffStatusBar } from "../components/routing/StaffStatusBar";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 import { formatPaiseToINR, RoleName } from "@coastal-view/shared";
 import {
   Bell,
@@ -93,9 +94,7 @@ export const StaffMobilePage: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchTasks();
-    const interval = setInterval(fetchTasks, 6000);
-    return () => clearInterval(interval);
+    return startVisibilityPoll(fetchTasks, 6000);
   }, [activeRole]);
 
   const showToast = (msg: string) => {

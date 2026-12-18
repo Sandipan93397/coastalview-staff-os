@@ -4,6 +4,7 @@ import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { StaffStatusBar } from "../components/routing/StaffStatusBar";
 import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { AppUpdateButton } from "../components/ui/AppUpdateButton";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 import { HousekeepingTaskDTO } from "@coastal-view/shared";
 import {
   ReadinessDonutDiagram,
@@ -174,9 +175,7 @@ export const HousekeepingPage: React.FC = () => {
   }, [isManagerOrOwner, usersList.length]);
 
   useEffect(() => {
-    refreshData();
-    const timer = setInterval(refreshData, 4000);
-    return () => clearInterval(timer);
+    return startVisibilityPoll(refreshData, 4000);
   }, [refreshData]);
 
   const toggleShift = async () => {

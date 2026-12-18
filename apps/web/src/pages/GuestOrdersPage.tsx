@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { OrderDTO, formatPaiseToINR } from "@coastal-view/shared";
 import { Button } from "../components/ui/Button";
 import { Dialog } from "../components/ui/Dialog";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 import {
   UtensilsCrossed,
   Package,
@@ -79,9 +80,7 @@ export const GuestOrdersPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    fetchBoard();
-    const interval = setInterval(fetchBoard, 4000);
-    return () => clearInterval(interval);
+    return startVisibilityPoll(fetchBoard, 4000);
   }, [fetchBoard]);
 
   // Handle Confirm Order (Atomic Claim)

@@ -158,7 +158,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   let session = db.findSessionByTokenHash(tokenHash);
 
   if (!session && isPostgresStoreEnabled()) {
-    await refreshAuthFromPostgres(db);
+    await refreshAuthFromPostgres(db, { minIntervalMs: 60_000 });
     session = db.findSessionByTokenHash(tokenHash);
   }
 
@@ -186,10 +186,17 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
 
-  // Slide idle timeout window
+  // Slide idle timeout window (throttled so polling GET requests do not dirty userSessions every few seconds)
   const timeouts = getRoleTimeouts(req.user!.role);
-  session.idle_expires_at = new Date(now.getTime() + timeouts.idleMs).toISOString();
-  session.last_active_at = nowIso;
+  const nowMs = now.getTime();
+  const lastActiveMs = session.last_active_at ? new Date(session.last_active_at).getTime() : 0;
+  const maxStepMs = Math.max(30_000, Math.min(4 * 60 * 1000, Math.floor(timeouts.idleMs / 3)));
+  const writeStepMs = Math.min(60_000, maxStepMs);
+  const slideIntervalMs = req.method === "GET" || req.method === "HEAD" ? maxStepMs : writeStepMs;
+  if (!session.idle_expires_at || !Number.isFinite(lastActiveMs) || nowMs - lastActiveMs >= slideIntervalMs) {
+    session.idle_expires_at = new Date(nowMs + timeouts.idleMs).toISOString();
+    session.last_active_at = nowIso;
+  }
   next();
 }
 
@@ -208,7 +215,7 @@ export async function requireSessionOrDeviceAuth(req: Request, res: Response, ne
 
   let device = verifyDeviceCredential(deviceIdHeader, deviceCredHeader);
   if (!device && isPostgresStoreEnabled()) {
-    await refreshAuthFromPostgres(db);
+    await refreshAuthFromPostgres(db, { minIntervalMs: 60_000 });
     device = verifyDeviceCredential(deviceIdHeader, deviceCredHeader);
   }
 
@@ -219,7 +226,7 @@ export async function requireSessionOrDeviceAuth(req: Request, res: Response, ne
   const nowIso = new Date().toISOString();
   let activeSessions = db.getActiveUserSessions(device.userId, nowIso);
   if (activeSessions.length === 0 && isPostgresStoreEnabled()) {
-    await refreshAuthFromPostgres(db);
+    await refreshAuthFromPostgres(db, { minIntervalMs: 60_000 });
     activeSessions = db.getActiveUserSessions(device.userId, nowIso);
   }
   if (activeSessions.length === 0) {

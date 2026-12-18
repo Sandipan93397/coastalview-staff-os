@@ -17,7 +17,7 @@ publicStatusRouter.get("/", async (_req: Request, res: Response) => {
   const metrics = getRuntimeMetrics();
   const dbOk =
     config.DATABASE_DIALECT === "postgres"
-      ? (await checkPostgresHealth()).ok
+      ? (await checkPostgresHealth({ maxCacheMs: 15 * 60 * 1000 })).ok
       : true;
 
   res.json({

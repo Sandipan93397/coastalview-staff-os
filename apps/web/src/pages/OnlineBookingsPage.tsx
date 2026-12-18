@@ -6,6 +6,7 @@ import { Dialog } from "../components/ui/Dialog";
 import { ConfirmBookingModal, PendingBookingForConfirm } from "../components/ui/ConfirmBookingModal";
 import { CancelBookingModal } from "../components/ui/CancelBookingModal";
 import { PostActionSummaryModal } from "../components/ui/PostActionSummaryModal";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 import {
   OnlineBookingRequestDTO,
   OnlineBookingStatus,
@@ -202,9 +203,7 @@ export const OnlineBookingsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData();
-    const interval = setInterval(loadData, 15000); // 15s live refresh
-    return () => clearInterval(interval);
+    return startVisibilityPoll(loadData, 15000);
   }, [activeTab, sourceFilter, hideTestData]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {

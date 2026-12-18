@@ -5,6 +5,7 @@ import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { StaffStatusBar } from "../components/routing/StaffStatusBar";
 import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { AppUpdateButton } from "../components/ui/AppUpdateButton";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 import { CookBoardResponseDTO, KotDTO } from "@coastal-view/shared";
 import {
   Flame,
@@ -115,17 +116,17 @@ export const CookKDSPage: React.FC = () => {
       fetchBoard();
     };
     window.addEventListener("coastal:app-resume", handleAppResume);
-    const safetyPoll = setInterval(() => {
+    const stopSafetyPoll = startVisibilityPoll(() => {
       fetchBoard();
-    }, 30_000);
+    }, 30_000, { runImmediately: false });
     const clockTick = setInterval(() => {
-      setNowTick(Date.now());
+      if (!document.hidden) setNowTick(Date.now());
     }, 1000);
 
     return () => {
       unsubscribe();
       window.removeEventListener("coastal:app-resume", handleAppResume);
-      clearInterval(safetyPoll);
+      stopSafetyPoll();
       clearInterval(clockTick);
     };
   }, [fetchBoard, runReconcileAndRefresh, subscribeKitchenUpdates]);

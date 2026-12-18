@@ -8,6 +8,7 @@ import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { StationModeModal } from "../components/ui/StationModeModal";
 import { ProfileMenu } from "../components/ui/ProfileMenu";
 import { Bell, Search, Sparkles, Monitor, LayoutGrid, Inbox, Calendar, Clock } from "lucide-react";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, switchRoleDemo } = useAuth();
@@ -38,9 +39,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           }
         } catch { }
       };
-      fetchCounts();
-      const int = setInterval(fetchCounts, 10000);
-      return () => clearInterval(int);
+      return startVisibilityPoll(fetchCounts, 10000);
     }
   }, [user]);
 

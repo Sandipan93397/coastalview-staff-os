@@ -8,6 +8,7 @@ import { Badge, BadgeStatus } from "../components/ui/Badge";
 import { StatTile, ColourTile } from "../components/ui/Tiles";
 import { Dialog } from "../components/ui/Dialog";
 import { POSModal } from "../components/ui/POSModal";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 import { CheckOutModal } from "../components/ui/CheckOutModal";
 import { FinalInvoiceModal } from "../components/ui/FinalInvoiceModal";
 import { ExtendOrMoveModal } from "../components/ui/ExtendOrMoveModal";
@@ -312,23 +313,20 @@ export const DashboardPage: React.FC = () => {
   useEffect(() => {
     loadData();
     if (["manager", "owner", "reception"].includes(user?.role || "")) {
-      loadPendingApprovals();
-      const interval = setInterval(loadPendingApprovals, 5000);
-      const tick = setInterval(() => setNowTick(Date.now()), 1000);
+      const stopPoll = startVisibilityPoll(loadPendingApprovals, 5000);
+      const tick = setInterval(() => {
+        if (!document.hidden) setNowTick(Date.now());
+      }, 1000);
       return () => {
-        clearInterval(interval);
+        stopPoll();
         clearInterval(tick);
       };
     }
     if (user?.role === "cook") {
-      loadKitchenTickets();
-      const interval = setInterval(loadKitchenTickets, 5000);
-      return () => clearInterval(interval);
+      return startVisibilityPoll(loadKitchenTickets, 5000);
     }
     if (user?.role === "waiter") {
-      loadWaiterTickets();
-      const interval = setInterval(loadWaiterTickets, 5000);
-      return () => clearInterval(interval);
+      return startVisibilityPoll(loadWaiterTickets, 5000);
     }
   }, [user?.role]);
 

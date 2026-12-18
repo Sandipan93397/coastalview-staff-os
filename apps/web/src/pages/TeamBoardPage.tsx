@@ -8,6 +8,7 @@ import {
 } from "@coastal-view/shared";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 import { StatTile } from "../components/ui/Tiles";
 import {
   CheckCircle2,
@@ -98,8 +99,7 @@ export const TeamBoardPage: React.FC = () => {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const poll = setInterval(() => loadBoard(false), 4000);
-    return () => clearInterval(poll);
+    return startVisibilityPoll(() => loadBoard(false), 4000, { runImmediately: false });
   }, [autoRefresh]);
 
   useEffect(() => {

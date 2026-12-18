@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { Activity, AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 
 export const SystemStatusPage: React.FC = () => {
   const { user } = useAuth();
@@ -29,9 +30,7 @@ export const SystemStatusPage: React.FC = () => {
   };
 
   useEffect(() => {
-    load();
-    const t = setInterval(load, 15_000);
-    return () => clearInterval(t);
+    return startVisibilityPoll(load, 15_000);
   }, [user]);
 
   const toggleSafeMode = async () => {

@@ -1,12 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { MemoryDbClient } from "../src/db/client.js";
 import {
   initPostgresRuntimeStore,
   flushPostgresWrites,
   refreshAuthFromPostgres,
   closePostgresRuntimeStore,
-  setPostgresStorePoolForTest
+  setPostgresStorePoolForTest,
+  getPostgresStoreHealth
 } from "../src/db/pg-store.js";
+import { checkPostgresHealth } from "../src/db/pg-health.js";
 
 function createFakePgPool(seedTables: Partial<Record<string, any[]>> = {}) {
   const executedSql: Array<{ sql: string; params?: any[] }> = [];
@@ -259,5 +261,158 @@ describe("PostgreSQL Runtime Persistence Store", () => {
     expect(report.totals.grandTotalPaise).toBe(648900);
 
     await closePostgresRuntimeStore(testDb);
+  });
+
+  it("syncs only modified relational rows on subsequent flushes (per-row delta diffing)", async () => {
+    const fakePool = createFakePgPool({
+      roles: [{ id: "role_owner", name: "owner", description: "Owner", created_at: "2026-12-01T00:00:00.000Z" }],
+      users: [
+        {
+          id: "usr_owner",
+          username: "owner",
+          email: "owner@coastalview.local",
+          full_name: "Owner",
+          role_id: "role_owner",
+          password_hash: "h",
+          is_active: true,
+          created_at: "2026-12-01T00:00:00.000Z",
+          updated_at: "2026-12-01T00:00:00.000Z"
+        }
+      ]
+    });
+
+    setPostgresStorePoolForTest(fakePool);
+    const testDb = new MemoryDbClient(":memory:");
+    await initPostgresRuntimeStore(testDb);
+
+    testDb.data.userSessions.push(
+      {
+        id: "ses_1",
+        user_id: "usr_owner",
+        token_hash: "th_1",
+        is_revoked: false,
+        expires_at: "2026-12-10T00:00:00.000Z",
+        idle_expires_at: "2026-12-01T00:15:00.000Z",
+        created_at: "2026-12-01T00:00:00.000Z",
+        last_active_at: "2026-12-01T00:00:00.000Z"
+      } as any,
+      {
+        id: "ses_2",
+        user_id: "usr_owner",
+        token_hash: "th_2",
+        is_revoked: false,
+        expires_at: "2026-12-10T00:00:00.000Z",
+        idle_expires_at: "2026-12-01T00:15:00.000Z",
+        created_at: "2026-12-01T00:00:00.000Z",
+        last_active_at: "2026-12-01T00:00:00.000Z"
+      } as any
+    );
+    await flushPostgresWrites(testDb);
+
+    const firstCount = fakePool.executedSql.filter((q: any) => q.sql.startsWith("INSERT INTO user_sessions")).length;
+    expect(firstCount).toBe(2);
+
+    fakePool.executedSql.length = 0;
+    testDb.data.userSessions[0].last_active_at = "2026-12-01T00:05:00.000Z";
+    testDb.data.userSessions[0].idle_expires_at = "2026-12-01T00:20:00.000Z";
+    await flushPostgresWrites(testDb);
+
+    const secondQueries = fakePool.executedSql.filter((q: any) => q.sql.startsWith("INSERT INTO user_sessions"));
+    expect(secondQueries).toHaveLength(1);
+    expect(secondQueries[0].params?.[0]).toBe("ses_1");
+
+    await closePostgresRuntimeStore(testDb);
+  });
+
+  it("backs off on Neon quota limit (SQLSTATE 53000) without dropping data and syncs once quota recovers", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t0 = new Date("2026-12-18T10:00:00.000Z").getTime();
+    vi.setSystemTime(t0);
+
+    try {
+      const fakePool = createFakePgPool({
+        roles: [{ id: "role_owner", name: "owner", description: "Owner", created_at: "2026-12-01T00:00:00.000Z" }]
+      });
+
+      let rejectWrites = false;
+      const baseConnect = fakePool.connect.bind(fakePool);
+      fakePool.connect = async () => {
+        const client = await baseConnect();
+        return {
+          query: async (sql: string, params?: any[]) => {
+            if (rejectWrites && sql.trim().startsWith("INSERT INTO app_state_collections")) {
+              const quotaErr: any = new Error("Your project has exceeded the compute time quota");
+              quotaErr.code = "53000";
+              throw quotaErr;
+            }
+            return client.query(sql, params);
+          },
+          release: () => client.release()
+        };
+      };
+
+      setPostgresStorePoolForTest(fakePool);
+      const testDb = new MemoryDbClient(":memory:");
+      await initPostgresRuntimeStore(testDb);
+
+      // Simulate hitting Neon Free compute quota
+      rejectWrites = true;
+      testDb.data.guests.push({
+        id: "gst_safe_1",
+        full_name: "Safe Guest",
+        mobile: "9999988888",
+        nationality: "India",
+        visits_count: 1,
+        do_not_message: false,
+        created_at: "2026-12-18T10:00:00.000Z"
+      });
+
+      await expect(flushPostgresWrites(testDb)).resolves.toBeUndefined();
+      const healthDuringQuota = getPostgresStoreHealth();
+      expect(healthDuringQuota.backoffActive).toBe(true);
+      expect(healthDuringQuota.quotaExceeded).toBe(true);
+
+      // Health check must immediately report degraded without hitting Postgres during backoff
+      const pgHealth = await checkPostgresHealth({ force: true });
+      expect(pgHealth.ok).toBe(false);
+      expect(pgHealth.backoffActive).toBe(true);
+
+      // Further saves during the 5-minute backoff must stay queued locally without hammering Neon
+      fakePool.executedSql.length = 0;
+      testDb.data.guests.push({
+        id: "gst_safe_2",
+        full_name: "Second Safe Guest",
+        mobile: "9999977777",
+        nationality: "India",
+        visits_count: 1,
+        do_not_message: false,
+        created_at: "2026-12-18T10:01:00.000Z"
+      });
+      await flushPostgresWrites(testDb);
+      expect(fakePool.executedSql).toHaveLength(0);
+      expect(testDb.data.guests).toHaveLength(2);
+
+      // Neon quota resets / recovers after backoff expires -> all pending rows sync completely
+      rejectWrites = false;
+      vi.setSystemTime(t0 + 6 * 60 * 1000);
+      await flushPostgresWrites(testDb);
+
+      expect(getPostgresStoreHealth().backoffActive).toBe(false);
+      const guestSnap = fakePool.tables.app_state_collections.find((r: any) => r.collection_key === "guests");
+      expect(guestSnap?.payload).toHaveLength(2);
+
+      // Verify refreshAuthFromPostgres honors minIntervalMs cooldown
+      fakePool.executedSql.length = 0;
+      await refreshAuthFromPostgres(testDb, { minIntervalMs: 60_000 });
+      expect(fakePool.executedSql.length).toBeGreaterThan(0);
+
+      fakePool.executedSql.length = 0;
+      await refreshAuthFromPostgres(testDb, { minIntervalMs: 60_000 });
+      expect(fakePool.executedSql).toHaveLength(0);
+
+      await closePostgresRuntimeStore(testDb);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

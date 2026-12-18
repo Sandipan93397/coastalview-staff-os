@@ -4,6 +4,7 @@ import { useAlarm } from "../context/AlarmContext";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { AppUpdateButton } from "../components/ui/AppUpdateButton";
+import { startVisibilityPoll } from "../utils/visibilityPoll";
 import { MenuItemDTO, formatPaiseToINR } from "@coastal-view/shared";
 import { WAITER_COPY, WaiterLang } from "../components/waiter/waiterCopy";
 import {
@@ -238,14 +239,13 @@ export const WaiterPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    refreshAll();
-    const timer = setInterval(refreshAll, 3500);
+    const stopPoll = startVisibilityPoll(refreshAll, 3500);
     const unsubKitchen = subscribeKitchenUpdates(() => {
       refreshAll();
     });
     const unsubUnlock = WebAlarmAudio.subscribeUnlockState(setAudioReady);
     return () => {
-      clearInterval(timer);
+      stopPoll();
       unsubKitchen();
       unsubUnlock();
     };

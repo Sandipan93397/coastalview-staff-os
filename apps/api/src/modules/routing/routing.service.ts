@@ -1925,6 +1925,7 @@ export async function tickDispatcher(
   ensureCollections(customDb);
   const settings = getRoutingSettings(customDb);
   const nowIso = new Date(nowMs).toISOString();
+  let mutated = false;
 
   // 1. Expire timed-out offers
   const expiredOffers = customDb.data.jobOffers!.filter(
@@ -1933,6 +1934,7 @@ export async function tickDispatcher(
   const jobsToRedispatch = new Set<string>();
 
   for (const off of expiredOffers) {
+    mutated = true;
     off.status = "expired";
     off.responded_at = nowIso;
     cancelOfferAlarm(off, "Offer timed out", customDb);
@@ -1970,12 +1972,14 @@ export async function tickDispatcher(
       job.current_step += 1;
       job.updated_at = nowIso;
       jobsToRedispatch.add(job.id);
+      mutated = true;
     }
   }
 
   // 2. Auto-release expired manual Breaks
   for (const st of customDb.data.staffStatuses!) {
     if (st.status === "ON_BREAK" && st.break_expires_at && new Date(st.break_expires_at).getTime() <= nowMs) {
+      mutated = true;
       st.status = "AVAILABLE";
       st.manual_flag = false;
       st.break_expires_at = null;
@@ -2021,6 +2025,7 @@ export async function tickDispatcher(
           nowMs - new Date(a.accepted_at).getTime() > staleMs
       );
       if (openAssignments.length > 0) {
+        mutated = true;
         const user = customDb.findUserById(st.user_id);
         createManagerAlert(
           `${user?.full_name || "Staff"} is unreachable with ${openAssignments.length} open job(s)`,
@@ -2045,9 +2050,13 @@ export async function tickDispatcher(
     }
   }
 
-  customDb.save();
+  if (mutated) {
+    customDb.save();
+    mutated = false;
+  }
 
   for (const jid of jobsToRedispatch) {
+    mutated = true;
     await dispatchJobLocked(jid, customDb, nowMs);
   }
 
@@ -2066,6 +2075,7 @@ export async function tickDispatcher(
       // Ring all on-duty people together if enabled and threshold passed — but NEVER re-ring anyone who already rejected/expired once
       if (settings.ringAllIfAllBusyEnabled && ageSec >= settings.ringAllAfterSec && !job.ring_all_triggered) {
         job.ring_all_triggered = true;
+        mutated = true;
         const excludedForJob = getRejectedOrExpiredUserIdsForJob(job.id, customDb);
         const onDutyIds = customDb.getUsers()
           .filter(u => u.is_active !== false && getUserRoleName(u.id, customDb) === job.target_role && !excludedForJob.has(u.id))
@@ -2113,6 +2123,7 @@ export async function tickDispatcher(
 
       if (ageSec >= settings.queueAlertManagerSec && job.escalation_level < 1) {
         job.escalation_level = 1;
+        mutated = true;
         createManagerAlert(
           `Waiting for a free ${job.target_role}: ${job.metadata?.title || job.subject_id}`,
           `Job has been waiting ${Math.round(ageSec)}s in queue.`,
@@ -2137,6 +2148,7 @@ export async function tickDispatcher(
 
       if (ageSec >= settings.queueEscalateOwnerSec && job.escalation_level < 2) {
         job.escalation_level = 2;
+        mutated = true;
         createManagerAlert(
           `ESCALATED (${Math.round(ageSec)}s): Waiting for ${job.target_role}`,
           `${job.metadata?.title || job.subject_id} has waited 3+ minutes.`,
@@ -2168,6 +2180,7 @@ export async function tickDispatcher(
     ) {
       job.voice_fallback_triggered = true;
       job.escalation_level = 3;
+      mutated = true;
       createManagerAlert(
         `VOICE-CALL FALLBACK TRIGGERED: ${job.metadata?.title || job.subject_id}`,
         `No Manager or Owner responded within ${settings.voiceCallFallbackSec}s. Initiating voice call fallback.`,
@@ -2201,6 +2214,7 @@ export async function tickDispatcher(
     if (alarm.urgency === "critical" && alarmAgeMs >= maxCriticalRingMs && !(alarm as any).max_ring_silenced) {
       (alarm as any).max_ring_silenced = true;
       alarm.updated_at = nowIso;
+      mutated = true;
       const targets = alarm.offered_to_user_id ? [alarm.offered_to_user_id] : undefined;
       emitAlarmEvent({
         type: "alarm_silenced",
@@ -2218,6 +2232,7 @@ export async function tickDispatcher(
       alarm.snooze_until = null;
       alarm.snooze_until_by_user = {};
       alarm.updated_at = nowIso;
+      mutated = true;
       const targets = alarm.offered_to_user_id
         ? [alarm.offered_to_user_id]
         : customDb.getUsers()
@@ -2254,7 +2269,9 @@ export async function tickDispatcher(
     reconcileKitchenState(customDb, nowMs);
   }
 
-  customDb.save();
+  if (mutated) {
+    customDb.save();
+  }
 }
 
 export async function recoverDispatcherOnStartup(customDb: LocalJsonDb = db, nowMs: number = Date.now()): Promise<void> {

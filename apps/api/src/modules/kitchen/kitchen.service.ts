@@ -685,7 +685,15 @@ export function reconcileKitchenState(
     }
   }
 
-  customDb.save();
+  if (
+    report.releasedOrphanOffers.length > 0 ||
+    report.releasedOrphanJobs.length > 0 ||
+    report.releasedOrphanAssignments.length > 0 ||
+    report.managerAlertsCreated > 0 ||
+    report.mismatchDetails.length > 0
+  ) {
+    customDb.save();
+  }
   return report;
 }
 
