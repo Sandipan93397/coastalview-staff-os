@@ -715,20 +715,20 @@ export function syncOrderLifecycleWithKitchenAndAlarms(
   const matchingKots = customDb.getKots().filter(k => k.order_id === orderId);
 
   if (action === "edited" && order) {
-    const orderItems = customDb.getOrderItems(orderId);
-    for (const kot of matchingKots) {
-      if (["new", "preparing"].includes(kot.status)) {
-        kot.items = orderItems.map(oi => ({
-          menu_item_id: oi.menu_item_id,
-          item_name: oi.item_name,
-          quantity: oi.quantity,
-          modifiers: (oi as any).modifiers,
-          notes: (oi as any).notes,
-          is_sold_out: false
-        }));
-        kot.notes = order.notes || null;
-        kot.updated_at = nowIso;
-      }
+    const orderItems = customDb.getOrderItems(orderId).filter(oi => !oi.is_cancelled);
+    const activeKots = matchingKots.filter(k => ["new", "preparing"].includes(k.status));
+    if (activeKots.length === 1) {
+      const kot = activeKots[0];
+      kot.items = orderItems.map(oi => ({
+        menu_item_id: oi.menu_item_id,
+        item_name: oi.item_name,
+        quantity: oi.quantity,
+        modifiers: (oi as any).modifiers,
+        notes: (oi as any).notes,
+        is_sold_out: false
+      }));
+      kot.notes = order.notes || null;
+      kot.updated_at = nowIso;
     }
     customDb.save();
     broadcastAlarmEvent({

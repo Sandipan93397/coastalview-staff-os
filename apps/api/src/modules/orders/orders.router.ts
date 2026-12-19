@@ -612,6 +612,125 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
   res.json({ success: true, order, cancelledItem: item });
 });
 
+// PATCH /api/v1/orders/:id/items — Adjust item quantities (+/-) on an open table/order bill
+ordersRouter.patch("/:id/items", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
+  const orderId = String(req.params.id);
+  const { items, reason } = req.body || {};
+
+  const order = db.findOrderById(orderId);
+  if (!order) return res.status(404).json({ error: "Order not found." });
+
+  const beforeTotal = order.total_paise;
+  const result = db.updateOrderItemQuantities(orderId, items, reason);
+  if (!result.success || !result.order) {
+    return res.status(400).json({ error: result.error || "Failed to update order items." });
+  }
+
+  // Release reservations / log wastage for items reduced to 0
+  if (result.removedItems && result.removedItems.length > 0) {
+    const removedIds = new Set(result.removedItems.map(i => i.id));
+    for (const resRec of db.data.stockReservations || []) {
+      if (resRec.order_id !== orderId || !removedIds.has(resRec.order_item_id || "")) continue;
+      if (resRec.status === "active") {
+        resRec.status = "released";
+        resRec.override_reason = reason || "Removed via bill edit";
+        resRec.updated_at = new Date().toISOString();
+      } else if (resRec.status === "consumed") {
+        const invItem = db.data.inventoryItems?.find(i => i.id === resRec.inventory_item_id);
+        const unitCost = invItem ? getEffectiveUnitCostPaise(db, invItem) : 0;
+        const removedOi = result.removedItems.find(i => i.id === resRec.order_item_id);
+        db.data.wastageRecords?.push({
+          id: crypto.randomUUID(),
+          inventory_item_id: resRec.inventory_item_id,
+          menu_item_id: removedOi?.menu_item_id,
+          quantity_base: resRec.quantity_base,
+          reason: "returned_by_guest",
+          cost_paise: resRec.quantity_base * unitCost,
+          notes: `Removed during bill edit: ${reason || "qty reduced to 0"}`,
+          recorded_by: req.user?.id ?? null,
+          created_at: new Date().toISOString()
+        });
+      }
+    }
+  }
+
+  // Sync remaining active stock reservations if the order uses recipe reservations
+  const hasActiveReservations = (db.data.stockReservations || []).some(
+    r => r.order_id === orderId && r.status === "active"
+  );
+  if (hasActiveReservations) {
+    try {
+      adjustOrderReservation(db, {
+        orderId,
+        newLines: (result.items || []).map((oi: any) => ({
+          orderItemId: oi.id,
+          menuItemId: oi.menu_item_id,
+          variantId: oi.variant_id ?? null,
+          optionId: oi.option_id ?? null,
+          itemName: oi.item_name,
+          quantity: oi.quantity
+        })),
+        userId: req.user?.id,
+        allowOverride: req.user?.role === "manager" || req.user?.role === "owner"
+      });
+    } catch (err: any) {
+      if (err instanceof InsufficientStockError && result.previousSnapshot) {
+        // Restore previous item quantities cleanly on stock shortfall
+        const allItems = db.getOrderItems(orderId);
+        for (const prev of result.previousSnapshot) {
+          const oi = allItems.find(x => x.id === prev.id);
+          if (oi) {
+            oi.quantity = prev.quantity;
+            oi.total_paise = prev.total_paise;
+            oi.is_cancelled = prev.is_cancelled;
+            (oi as any).cancelled_reason = prev.cancelled_reason;
+          }
+        }
+        db.recalculateOrderTotals(orderId);
+        db.save();
+        return res.status(409).json({ error: err.message, code: err.code, shortItems: err.shortItems });
+      }
+    }
+  }
+
+  reconcileInventoryAlerts(db);
+  logAudit({
+    userId: req.user?.id,
+    action: "order:items_edited",
+    entityType: "order",
+    entityId: order.id,
+    reason: reason || "Table bill item quantity adjustment",
+    beforeState: { totalPaise: beforeTotal },
+    afterState: {
+      totalPaise: result.order.total_paise,
+      itemsCount: (result.items || []).reduce((s, i) => s + i.quantity, 0)
+    },
+    ipAddress: req.ip
+  });
+
+  db.save();
+  syncOrderLifecycleWithKitchenAndAlarms(
+    order.id,
+    "edited",
+    reason || "Order item quantities updated",
+    req.user!.id,
+    req.user!.fullName,
+    db
+  );
+
+  res.json({
+    success: true,
+    order: {
+      id: result.order.id,
+      orderNumber: result.order.order_number,
+      subtotalPaise: result.order.subtotal_paise,
+      taxPaise: result.order.tax_paise,
+      totalPaise: result.order.total_paise
+    },
+    items: result.items
+  });
+});
+
 // 4. Kitchen Display System (KDS) live orders
 ordersRouter.get("/kitchen-tickets", requireAuth, requirePermission(PermissionCode.KITCHEN_DISPLAY_VIEW), (req: Request, res: Response) => {
   const allOrders = db.getOrders();

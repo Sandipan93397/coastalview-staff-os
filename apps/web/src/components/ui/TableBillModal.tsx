@@ -2,13 +2,14 @@ import React, { useEffect, useState } from "react";
 import { formatPaiseToINR, formatTableLabel } from "@coastal-view/shared";
 import { useSettings } from "../../context/SettingsContext";
 import { Button } from "./Button";
-import { Printer, BedDouble, CreditCard, Plus, Copy, X, Scissors, Eye } from "lucide-react";
+import { Printer, BedDouble, CreditCard, Plus, Minus, Copy, X, Scissors, Eye, Save, Bell } from "lucide-react";
 
 interface TableBillModalProps {
   isOpen: boolean;
   tableNumber: string | null;
   onClose: () => void;
   onSuccess: (message: string) => void;
+  onItemsSaved?: () => void;
   onAddMoreItems?: (tableNumber: string) => void;
 }
 
@@ -17,6 +18,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
   tableNumber,
   onClose,
   onSuccess,
+  onItemsSaved,
   onAddMoreItems
 }) => {
   const { displayName, hotelName, gstin } = useSettings();
@@ -41,6 +43,8 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
   const [upiRs, setUpiRs] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [draftQuantities, setDraftQuantities] = useState<Record<string, number>>({});
+  const [inlineNotice, setInlineNotice] = useState<string | null>(null);
 
   const loadPreview = async () => {
     if (!tableNumber) return;
@@ -51,6 +55,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to load bill preview");
       setData(json);
+      setDraftQuantities({});
       if (json.occupiedRooms?.length > 0 && !selectedRoom) {
         setSelectedRoom(json.occupiedRooms[0].roomNumber);
       }
@@ -73,6 +78,8 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       setMode("print");
       setSplitCount(1);
       setPreviewHtml(null);
+      setDraftQuantities({});
+      setInlineNotice(null);
       loadPreview();
     }
   }, [isOpen, tableNumber]);
@@ -83,12 +90,98 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
   const items: any[] = data?.items || [];
   const occupiedRooms: any[] = data?.occupiedRooms || [];
 
+  const getEffectiveQty = (it: any) =>
+    draftQuantities[it.id] !== undefined ? draftQuantities[it.id] : Number(it.quantity || 1);
+
+  const hasItemEdits = items.some(
+    it => draftQuantities[it.id] !== undefined && draftQuantities[it.id] !== Number(it.quantity || 1)
+  );
+  const activeTotalQty = items.reduce((s, it) => s + getEffectiveQty(it), 0);
+
+  const computeLiveTotals = () => {
+    if (!hasItemEdits) {
+      return {
+        subtotalPaise: order?.subtotalPaise || 0,
+        taxPaise: order?.taxPaise || 0
+      };
+    }
+    let subtotalPaise = 0;
+    let taxPaise = 0;
+    for (const it of items) {
+      const qty = getEffectiveQty(it);
+      if (qty <= 0) continue;
+      const unitRate = it.unitPricePaise ?? Math.round((it.totalPaise || 0) / Math.max(1, it.quantity || 1));
+      const lineTotal = unitRate * qty;
+      const treatment = it.taxTreatment || "restaurant_service";
+      const rate = Number(it.taxPercent ?? 5);
+      if (treatment === "exempt_nil" || treatment === "non_gst_pass_through" || rate === 0) {
+        subtotalPaise += lineTotal;
+      } else if (treatment === "goods_mrp") {
+        const taxable = Math.round((lineTotal * 100) / (100 + rate));
+        subtotalPaise += taxable;
+        taxPaise += Math.max(0, lineTotal - taxable);
+      } else {
+        subtotalPaise += lineTotal;
+        taxPaise += Math.round((lineTotal * rate) / 100);
+      }
+    }
+    return { subtotalPaise, taxPaise };
+  };
+
+  const liveTotals = computeLiveTotals();
   const discountPaise = Math.max(0, Math.round(Number(discountRs || 0) * 100));
-  const rawTotalPaise = (order?.subtotalPaise || 0) + (order?.taxPaise || 0);
-  const netTotalPaise = Math.max(0, (rawTotalPaise > 0 ? rawTotalPaise : order?.totalPaise || 0) - discountPaise);
+  const rawTotalPaise = liveTotals.subtotalPaise + liveTotals.taxPaise;
+  const netTotalPaise = Math.max(0, (hasItemEdits ? rawTotalPaise : (rawTotalPaise > 0 ? rawTotalPaise : order?.totalPaise || 0)) - discountPaise);
   const perPersonPaise = splitCount > 1 ? Math.ceil(netTotalPaise / splitCount) : netTotalPaise;
-  const cgstPaise = Math.floor((order?.taxPaise || 0) / 2);
-  const sgstPaise = (order?.taxPaise || 0) - cgstPaise;
+  const cgstPaise = Math.floor(liveTotals.taxPaise / 2);
+  const sgstPaise = liveTotals.taxPaise - cgstPaise;
+
+  const adjustItemQty = (itemId: string, nextQty: number) => {
+    const clamped = Math.max(0, Math.min(999, Math.floor(nextQty)));
+    setInlineNotice(null);
+    setDraftQuantities(prev => ({ ...prev, [itemId]: clamped }));
+  };
+
+  const saveItemEditsInternal = async (): Promise<boolean> => {
+    if (!order || !hasItemEdits) return true;
+    if (activeTotalQty <= 0) {
+      setError("Order must keep at least 1 item.");
+      return false;
+    }
+    const changedUpdates = items
+      .filter(it => draftQuantities[it.id] !== undefined && draftQuantities[it.id] !== Number(it.quantity || 1))
+      .map(it => ({ orderItemId: it.id, quantity: draftQuantities[it.id] }));
+    if (changedUpdates.length === 0) return true;
+
+    const res = await fetch(`/api/v1/orders/${order.id}/items`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ items: changedUpdates })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json.error || "Failed to save item changes");
+    }
+    await loadPreview();
+    onItemsSaved?.();
+    return true;
+  };
+
+  const handleSaveItemEdits = async () => {
+    if (!order || !hasItemEdits) return;
+    setSubmitting(true);
+    setError(null);
+    setInlineNotice(null);
+    try {
+      await saveItemEditsInternal();
+      setInlineNotice("Item changes saved and bill updated.");
+    } catch (e: any) {
+      setError(e.message || "Failed to save item changes");
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const buildBillQuery = (extra?: Record<string, string>) => {
     const params = new URLSearchParams({
@@ -129,6 +222,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
+      await saveItemEditsInternal();
       const res = await fetch(`/api/v1/orders/${order.id}/bill-pdf?${buildBillQuery({ output: "html" })}`, {
         credentials: "include"
       });
@@ -144,11 +238,35 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     }
   };
 
+  const handleRequestBillOnly = async () => {
+    if (!order) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await saveItemEditsInternal();
+      const reqRes = await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/request-bill`, {
+        method: "POST",
+        credentials: "include"
+      });
+      if (!reqRes.ok) {
+        const errJson = await reqRes.json().catch(() => ({}));
+        throw new Error(errJson.error || "Failed to request bill");
+      }
+      onSuccess(`Bill requested for ${formatTableLabel(tableNumber)} (${formatPaiseToINR(netTotalPaise)}).`);
+      onClose();
+    } catch (e: any) {
+      setError(e.message || "Failed to request bill");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handlePrintBill = async () => {
     if (!order) return;
     setSubmitting(true);
     setError(null);
     try {
+      await saveItemEditsInternal();
       await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -164,11 +282,12 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       if ((window as any).CoastalStaffNative) {
         // Android WebView does not expose desktop OS print spooler on hidden iframes; show preview + allow download
         setPreviewHtml(json.html);
-        onSuccess(`Bill ready (${format}) for Table ${tableNumber}.`);
+        onSuccess(`Bill ready (${format}) for ${formatTableLabel(tableNumber)}.`);
       } else {
         printHtmlViaIframe(json.html);
-        onSuccess(`Print dialog opened (${format}) for Table ${tableNumber}.`);
+        onSuccess(`Print dialog opened (${format}) for ${formatTableLabel(tableNumber)}.`);
       }
+      onItemsSaved?.();
     } catch (e: any) {
       setError(e.message || "Failed to print bill");
     } finally {
@@ -181,6 +300,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
+      await saveItemEditsInternal();
       await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -231,6 +351,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
+      await saveItemEditsInternal();
       const res = await fetch(`/api/v1/orders/${order.id}/attach-room`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -256,6 +377,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
+      await saveItemEditsInternal();
       const res = await fetch(`/api/v1/orders/${order.id}/settle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -297,6 +419,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
         {/* Body */}
         <div className="p-4 overflow-y-auto space-y-3 text-xs">
           {error && <div className="bg-red-50 border border-red-300 text-red-900 px-3 py-2 rounded-lg font-semibold">{error}</div>}
+          {inlineNotice && <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-3 py-2 rounded-lg font-semibold">{inlineNotice}</div>}
           {loading ? (
             <div className="py-8 text-center text-[#6b7468]">Loading KOT bill...</div>
           ) : !order ? (
@@ -345,25 +468,62 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                 {items.length === 0 ? (
                   <div className="text-[#6b7468] py-2">No items in this order yet.</div>
                 ) : (
-                  <div className="max-h-44 overflow-y-auto">
-                    <div className="grid grid-cols-12 text-[10px] font-bold text-[#6b7468] border-b border-[#e5decb] pb-1 mb-1">
-                      <span className="col-span-6">ITEM</span>
-                      <span className="col-span-2 text-center">QTY</span>
+                  <div className="max-h-56 overflow-y-auto">
+                    <div className="grid grid-cols-12 text-[10px] font-bold text-[#6b7468] border-b border-[#e5decb] pb-1 mb-1.5">
+                      <span className="col-span-5">ITEM</span>
+                      <span className="col-span-3 text-center">QTY (- / +)</span>
                       <span className="col-span-2 text-right">RATE</span>
                       <span className="col-span-2 text-right">AMT</span>
                     </div>
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       {items.map(it => {
                         const unitRate = it.unitPricePaise ?? Math.round(it.totalPaise / Math.max(1, it.quantity));
+                        const qty = getEffectiveQty(it);
+                        const origQty = Number(it.quantity || 1);
+                        const isChanged = qty !== origQty;
+                        const lineTotal = unitRate * qty;
                         return (
                           <div key={it.id} className="grid grid-cols-12 items-center gap-1">
-                            <span className="col-span-6 truncate font-medium">{it.itemName}</span>
-                            <span className="col-span-2 text-center font-mono">{it.quantity}</span>
+                            <span
+                              className={`col-span-5 truncate font-medium ${qty === 0 ? "line-through text-rose-500" : ""}`}
+                              title={it.itemName}
+                            >
+                              {it.itemName}
+                            </span>
+                            <div className="col-span-3 flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                disabled={submitting || qty <= 0 || (qty === 1 && activeTotalQty <= 1)}
+                                onClick={() => adjustItemQty(it.id, qty - 1)}
+                                className="w-6 h-6 rounded bg-[#ece4d4] hover:bg-[#ded3be] disabled:opacity-35 font-bold flex items-center justify-center cursor-pointer"
+                                aria-label={`Decrease ${it.itemName}`}
+                                title={qty === 1 && activeTotalQty <= 1 ? "At least 1 item must remain" : "Minus 1"}
+                              >
+                                <Minus size={11} />
+                              </button>
+                              <span
+                                className={`w-6 text-center font-mono font-bold ${
+                                  qty === 0 ? "text-rose-600 line-through" : isChanged ? "text-[#14307a]" : ""
+                                }`}
+                              >
+                                {qty}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={submitting || qty >= 999}
+                                onClick={() => adjustItemQty(it.id, qty + 1)}
+                                className="w-6 h-6 rounded bg-[#ece4d4] hover:bg-[#ded3be] disabled:opacity-35 font-bold flex items-center justify-center cursor-pointer"
+                                aria-label={`Increase ${it.itemName}`}
+                                title="Plus 1"
+                              >
+                                <Plus size={11} />
+                              </button>
+                            </div>
                             <span className="col-span-2 text-right font-mono text-[#6b7468]">
                               {Math.round(unitRate / 100)}
                             </span>
                             <span className="col-span-2 text-right font-mono font-semibold whitespace-nowrap">
-                              {formatPaiseToINR(it.totalPaise)}
+                              {formatPaiseToINR(lineTotal)}
                             </span>
                           </div>
                         );
@@ -372,10 +532,36 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                   </div>
                 )}
 
+                {hasItemEdits && (
+                  <div className="bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-amber-900">
+                      Edited quantities not saved yet
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDraftQuantities({})}
+                        disabled={submitting}
+                        className="px-2 py-1 rounded bg-white border border-neutral-300 text-[11px] font-semibold text-neutral-700 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveItemEdits}
+                        disabled={submitting}
+                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Save size={12} /> {submitting ? "Saving..." : "Save"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="border-t border-dashed border-[#d9d0c0] pt-2 space-y-0.5">
                   <div className="flex justify-between text-[#6b7468]">
                     <span>Subtotal</span>
-                    <span>{formatPaiseToINR(order.subtotalPaise)}</span>
+                    <span>{formatPaiseToINR(liveTotals.subtotalPaise)}</span>
                   </div>
                   <div className="flex justify-between text-[#6b7468]">
                     <span>CGST (2.5%)</span>
@@ -459,13 +645,19 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
               {/* MODE 1: PRINT & DOWNLOAD */}
               {mode === "print" && (
                 <div className="space-y-2 pt-1">
-                  <div className="flex gap-2">
-                    <Button variant="navy" className="flex-1" onClick={handlePrintBill} disabled={submitting}>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button className="bg-amber-600 hover:bg-amber-700 text-white" onClick={handleRequestBillOnly} disabled={submitting}>
+                      <Bell size={14} className="mr-1.5 inline" />
+                      Request Bill
+                    </Button>
+                    <Button variant="navy" onClick={handlePrintBill} disabled={submitting}>
                       <Printer size={14} className="mr-1.5 inline" />
                       Print ({format})
                     </Button>
+                  </div>
+                  <div className="flex gap-2">
                     <Button className="flex-1" onClick={handleMarkBillRequestedAndDownload} disabled={submitting}>
-                      Download ({format})
+                      Download PDF ({format})
                     </Button>
                     <Button variant="secondary" onClick={handleOpenBillPdf} disabled={submitting} title="Preview formatted bill">
                       <Eye size={14} />

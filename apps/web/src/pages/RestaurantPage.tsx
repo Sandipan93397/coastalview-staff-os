@@ -579,28 +579,39 @@ export const RestaurantPage: React.FC = () => {
                 return (
                   <div
                     key={table.id}
-                    className={`rounded-xl border p-3 flex flex-col justify-between shadow-xs transition-all hover:shadow-md ${borderClr}`}
+                    onClick={() => {
+                      if (isFree) {
+                        setPosTableNumber(table.tableNumber);
+                        setPosModalOpen(true);
+                      } else {
+                        setBillModalTable(table.tableNumber);
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={e => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        if (isFree) {
+                          setPosTableNumber(table.tableNumber);
+                          setPosModalOpen(true);
+                        } else {
+                          setBillModalTable(table.tableNumber);
+                        }
+                      }
+                    }}
+                    className={`rounded-xl border p-3 flex flex-col justify-between shadow-xs transition-all hover:shadow-md cursor-pointer ${borderClr}`}
                   >
                     <div>
-                      <div className="flex items-start justify-between gap-1 mb-1.5">
-                        <div className="min-w-0">
-                          <span className="text-sm font-bold text-neutral-900 break-words">
-                            {formatTableLabel(table.tableNumber)}
-                          </span>
-                          <div className="text-[10px] text-neutral-500">
-                            {table.section || (table.tableNumber.startsWith("MC-") ? "Mocktail Counter" : "Restaurant")}
-                          </div>
-                        </div>
+                      <div className="flex items-center justify-between gap-1 mb-1.5">
                         <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full uppercase shrink-0 ${badgeClr}`}>
                           {table.status === "busy" ? "Occupied" : table.status.replace("_", " ")}
                         </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-1 mb-2">
-                        <p className="text-[11px] text-neutral-500">Cap: {table.capacity} Guests</p>
                         {canManageTables && (
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={e => {
+                              e.stopPropagation();
                               setEditingTable(table);
                               setEditTableName(table.tableNumber);
                               setEditTableCap(String(table.capacity || 4));
@@ -617,6 +628,12 @@ export const RestaurantPage: React.FC = () => {
                           </button>
                         )}
                       </div>
+                      <div className="text-sm font-bold text-neutral-900 leading-snug mb-0.5 break-words">
+                        {formatTableLabel(table.tableNumber)}
+                      </div>
+                      <p className="text-[11px] text-neutral-500 mb-2">
+                        {table.section || (table.tableNumber.startsWith("MC-") ? "Mocktail Counter" : "Restaurant")} · Cap: {table.capacity}
+                      </p>
 
                       {isBusy || isBillReq ? (
                         <div className="bg-white/80 rounded-md p-2 border border-neutral-200 text-xs space-y-1 mb-2">
@@ -643,7 +660,9 @@ export const RestaurantPage: React.FC = () => {
                     <div className="space-y-1 pt-2 border-t border-neutral-200/60">
                       {isFree && (
                         <button
-                          onClick={() => {
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
                             setPosTableNumber(table.tableNumber);
                             setPosModalOpen(true);
                           }}
@@ -654,18 +673,26 @@ export const RestaurantPage: React.FC = () => {
                       )}
                       {isBusy && (
                         <button
-                          onClick={() => setBillModalTable(table.tableNumber)}
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setBillModalTable(table.tableNumber);
+                          }}
                           className="w-full py-1 bg-amber-600 hover:bg-amber-700 text-white rounded text-[11px] font-semibold transition-all cursor-pointer"
                         >
-                          Request Bill
+                          Edit / Request Bill
                         </button>
                       )}
                       {isBillReq && (
                         <button
-                          onClick={() => setBillModalTable(table.tableNumber)}
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setBillModalTable(table.tableNumber);
+                          }}
                           className="w-full py-1 bg-rose-600 hover:bg-rose-700 text-white rounded text-[11px] font-semibold transition-all cursor-pointer"
                         >
-                          Settle & Free
+                          Edit / Settle & Free
                         </button>
                       )}
                     </div>
@@ -1325,6 +1352,10 @@ export const RestaurantPage: React.FC = () => {
         isOpen={Boolean(billModalTable)}
         tableNumber={billModalTable}
         onClose={() => setBillModalTable(null)}
+        onItemsSaved={() => {
+          loadTables();
+          loadDailySales(salesDate);
+        }}
         onSuccess={msg => {
           showBanner(msg);
           loadTables();

@@ -132,4 +132,101 @@ describe("Table Request Bill Popup (Preview, Print PDF, Attach to Room & Settle)
     const table2 = db.getRestaurantTables().find((t: any) => t.table_number === "2")!;
     expect(table2.status).toBe("free");
   });
+
+  it("4. Adjusts existing order item quantities (- / + / remove) and updates bill-preview and printable bill totals", async () => {
+    const items = db.getMenuItems(false, false);
+    const secondMenuItemId = items[1].id;
+
+    const ordRes = await request(app)
+      .post("/api/v1/orders")
+      .set("Cookie", waiterCookie)
+      .send({
+        targetType: "table",
+        tableNumber: "3",
+        items: [
+          { menuItemId, quantity: 3 },
+          { menuItemId: secondMenuItemId, quantity: 2 }
+        ]
+      });
+    expect(ordRes.status).toBe(201);
+    const orderId = ordRes.body.order.id;
+
+    const prevBefore = await request(app)
+      .get("/api/v1/tables/3/bill-preview")
+      .set("Cookie", managerCookie);
+    expect(prevBefore.status).toBe(200);
+    expect(prevBefore.body.items).toHaveLength(2);
+    const line1 = prevBefore.body.items.find((i: any) => i.menuItemId === menuItemId);
+    const line2 = prevBefore.body.items.find((i: any) => i.menuItemId === secondMenuItemId);
+    expect(line1.quantity).toBe(3);
+    expect(line2.quantity).toBe(2);
+
+    // Minus line1 (3 -> 1) and Plus line2 (2 -> 4)
+    const editRes = await request(app)
+      .patch(`/api/v1/orders/${orderId}/items`)
+      .set("Cookie", managerCookie)
+      .send({
+        items: [
+          { orderItemId: line1.id, quantity: 1 },
+          { orderItemId: line2.id, quantity: 4 }
+        ]
+      });
+    expect(editRes.status).toBe(200);
+    expect(editRes.body.success).toBe(true);
+
+    const prevAfter = await request(app)
+      .get("/api/v1/tables/3/bill-preview")
+      .set("Cookie", managerCookie);
+    expect(prevAfter.status).toBe(200);
+    const updated1 = prevAfter.body.items.find((i: any) => i.id === line1.id);
+    const updated2 = prevAfter.body.items.find((i: any) => i.id === line2.id);
+    expect(updated1.quantity).toBe(1);
+    expect(updated2.quantity).toBe(4);
+    expect(prevAfter.body.order.totalPaise).toBe(editRes.body.order.totalPaise);
+
+    // Remove line2 completely (qty -> 0) while keeping line1
+    const removeRes = await request(app)
+      .patch(`/api/v1/orders/${orderId}/items`)
+      .set("Cookie", managerCookie)
+      .send({
+        items: [{ orderItemId: line2.id, quantity: 0 }]
+      });
+    expect(removeRes.status).toBe(200);
+
+    // Cannot reduce last remaining item to 0
+    const emptyBlocked = await request(app)
+      .patch(`/api/v1/orders/${orderId}/items`)
+      .set("Cookie", managerCookie)
+      .send({
+        items: [{ orderItemId: line1.id, quantity: 0 }]
+      });
+    expect(emptyBlocked.status).toBe(400);
+
+    // Request bill & verify printable bill matches reduced total
+    const reqBillRes = await request(app)
+      .post("/api/v1/tables/3/request-bill")
+      .set("Cookie", managerCookie);
+    expect(reqBillRes.status).toBe(200);
+
+    const htmlRes = await request(app)
+      .get(`/api/v1/orders/${orderId}/bill-pdf?format=80mm&output=html`)
+      .set("Cookie", managerCookie);
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.body.totalPaise).toBe(removeRes.body.order.totalPaise);
+    expect(htmlRes.body.subtotalPaise).toBe(removeRes.body.order.subtotalPaise);
+
+    // Settle and confirm settled orders reject further item edits
+    const settleRes = await request(app)
+      .post(`/api/v1/orders/${orderId}/settle`)
+      .set("Cookie", managerCookie)
+      .send({ paymentMode: "cash" });
+    expect(settleRes.status).toBe(200);
+    expect(settleRes.body.totalPaise).toBe(removeRes.body.order.totalPaise);
+
+    const afterSettleEdit = await request(app)
+      .patch(`/api/v1/orders/${orderId}/items`)
+      .set("Cookie", managerCookie)
+      .send({ items: [{ orderItemId: line1.id, quantity: 5 }] });
+    expect(afterSettleEdit.status).toBe(400);
+  });
 });

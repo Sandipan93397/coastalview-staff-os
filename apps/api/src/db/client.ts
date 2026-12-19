@@ -89,6 +89,7 @@ import {
   HourlyStayReportDTO,
   GstRateMode,
   parseGstOverridePercent,
+  splitGstAmount
   splitGstAmount,
   formatTableLabel
 } from "@coastal-view/shared";
@@ -3633,16 +3634,9 @@ export class MemoryDbClient {
       const treatment = (menuItem as any).tax_treatment || "restaurant_service";
       const effectiveRate = this.getMenuItemEffectiveTaxRate(menuItem, menuItem.price_paise);
 
-      if (treatment === "exempt_nil" || treatment === "non_gst_pass_through" || effectiveRate === 0) {
-        subtotalPaise += totalItemPaise;
-      } else if (treatment === "goods_mrp") {
-        const taxable = Math.round((totalItemPaise * 100) / (100 + effectiveRate));
-        subtotalPaise += taxable;
-        taxPaise += Math.max(0, totalItemPaise - taxable);
-      } else {
-        subtotalPaise += totalItemPaise;
-        taxPaise += Math.round((totalItemPaise * effectiveRate) / 100);
-      }
+      const lineCalc = this.computeOrderLineTax(totalItemPaise, treatment, effectiveRate);
+      subtotalPaise += lineCalc.subtotalPaise;
+      taxPaise += lineCalc.taxPaise;
 
       orderItemsToInsert.push({
         id: "oi_" + crypto.randomUUID(),
@@ -5305,10 +5299,11 @@ export class MemoryDbClient {
         sourceLabel: "POS / Restaurant Bill",
         reference: String((ord as any).settlement_bill_number || ord.order_number || ord.id),
         party: ord.table_number
-          ? formatTableLabel(ord.table_number)
-          : ord.room_number
-            ? `Room ${ord.room_number}`
-            : String(ord.target_type || "Takeaway"),
+          ? `Table ${ord.table_number}`
+            ? formatTableLabel(ord.table_number)
+            : ord.room_number
+              ? `Room ${ord.room_number}`
+              : String(ord.target_type || "Takeaway"),
         paymentMode: String(inferredMode),
         amountPaise: amt,
         recordedAt: String((ord as any).settled_at || ord.updated_at || ord.created_at || "")
@@ -5646,6 +5641,7 @@ export class MemoryDbClient {
       .map(o => ({
         id: o.id,
         orderNumber: o.order_number,
+        target: o.room_number ? `Room ${o.room_number}` : o.table_number ? `Table ${o.table_number}` : "Takeaway",
         target: o.room_number ? `Room ${o.room_number}` : o.table_number ? formatTableLabel(o.table_number) : "Takeaway",
         amountPaise: o.total_paise || 0,
         reason: (o as any).cancel_reason || "Order voided",
@@ -8964,6 +8960,7 @@ export class MemoryDbClient {
   // ==========================================
   addRestaurantTable(tableNumber: string, capacity = 4): RestaurantTableRecord {
     this.ensureTables();
+    const existing = (this.data.restaurantTables || []).find(t => t.table_number === String(tableNumber));
     const cleanNum = String(tableNumber).trim();
     const existing = (this.data.restaurantTables || []).find(
       t => t.table_number.toLowerCase() === cleanNum.toLowerCase()
@@ -8971,6 +8968,8 @@ export class MemoryDbClient {
     if (existing) return existing;
     const safeSlug = cleanNum.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "table";
     const newTbl: RestaurantTableRecord = {
+      id: "tbl_" + Date.now() + "_" + tableNumber,
+      table_number: String(tableNumber),
       id: `tbl_${Date.now()}_${safeSlug}`,
       table_number: cleanNum,
       capacity,
@@ -10336,6 +10335,123 @@ export class MemoryDbClient {
     return true;
   }
   purgeExpiredOrderIps(): void { }
+
+  private computeOrderLineTax(
+    totalItemPaise: number,
+    treatment: string,
+    effectiveRate: number
+  ): { subtotalPaise: number; taxPaise: number } {
+    if (treatment === "exempt_nil" || treatment === "non_gst_pass_through" || effectiveRate === 0) {
+      return { subtotalPaise: totalItemPaise, taxPaise: 0 };
+    }
+    if (treatment === "goods_mrp") {
+      const taxable = Math.round((totalItemPaise * 100) / (100 + effectiveRate));
+      return { subtotalPaise: taxable, taxPaise: Math.max(0, totalItemPaise - taxable) };
+    }
+    return {
+      subtotalPaise: totalItemPaise,
+      taxPaise: Math.round((totalItemPaise * effectiveRate) / 100)
+    };
+  }
+
+  recalculateOrderTotals(orderId: string): { subtotalPaise: number; taxPaise: number; totalPaise: number } | null {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return null;
+    const activeItems = this.getOrderItems(orderId).filter(oi => !oi.is_cancelled);
+    let subtotalPaise = 0;
+    let taxPaise = 0;
+    for (const oi of activeItems as any[]) {
+      const mi = this.findMenuItemById(oi.menu_item_id);
+      const treatment = oi.tax_treatment || (mi as any)?.tax_treatment || "restaurant_service";
+      const rate = Number(
+        oi.tax_percent ?? (mi ? this.getMenuItemEffectiveTaxRate(mi, oi.unit_price_paise) : 5)
+      );
+      const calc = this.computeOrderLineTax(Number(oi.total_paise || 0), treatment, rate);
+      subtotalPaise += calc.subtotalPaise;
+      taxPaise += calc.taxPaise;
+    }
+    const discountPaise = Number((order as any).discount_paise || 0);
+    const totalPaise = Math.max(0, subtotalPaise + taxPaise - discountPaise);
+    order.subtotal_paise = subtotalPaise;
+    order.tax_paise = taxPaise;
+    order.total_paise = totalPaise;
+    return { subtotalPaise, taxPaise, totalPaise };
+  }
+
+  updateOrderItemQuantities(
+    orderId: string,
+    itemUpdates: Array<{ orderItemId: string; quantity: number }>,
+    reason?: string
+  ): {
+    success: boolean;
+    order?: OrderRecord;
+    items?: OrderItemRecord[];
+    removedItems?: OrderItemRecord[];
+    previousSnapshot?: Array<{ id: string; quantity: number; total_paise: number; is_cancelled?: boolean; cancelled_reason?: string }>;
+    error?: string;
+  } {
+    const order = this.data.orders.find(o => o.id === orderId);
+    if (!order) return { success: false, error: "Order not found." };
+    if (["settled", "cancelled", "rejected"].includes(order.status) || order.payment_status !== "pending") {
+      return { success: false, error: "Only open, unsettled orders can be edited." };
+    }
+    if (!Array.isArray(itemUpdates) || itemUpdates.length === 0) {
+      return { success: false, error: "No item updates provided." };
+    }
+
+    const orderItems = this.getOrderItems(orderId);
+    const previousSnapshot = orderItems.map(oi => ({
+      id: oi.id,
+      quantity: oi.quantity,
+      total_paise: oi.total_paise,
+      is_cancelled: oi.is_cancelled,
+      cancelled_reason: (oi as any).cancelled_reason
+    }));
+
+    const updateById = new Map<string, number>();
+    for (const upd of itemUpdates) {
+      if (!upd?.orderItemId) continue;
+      const qty = Math.max(0, Math.min(999, Math.floor(Number(upd.quantity))));
+      if (Number.isFinite(qty)) {
+        updateById.set(String(upd.orderItemId), qty);
+      }
+    }
+
+    const removedItems: OrderItemRecord[] = [];
+    for (const oi of orderItems) {
+      if (oi.is_cancelled) continue;
+      if (!updateById.has(oi.id)) continue;
+      const nextQty = updateById.get(oi.id)!;
+      if (nextQty === 0) {
+        oi.is_cancelled = true;
+        (oi as any).cancelled_reason = reason?.trim() || "Removed via bill edit";
+        removedItems.push(oi);
+      } else {
+        oi.quantity = nextQty;
+        oi.total_paise = oi.unit_price_paise * nextQty;
+      }
+    }
+
+    const activeItems = this.getOrderItems(orderId).filter(oi => !oi.is_cancelled);
+    if (activeItems.length === 0) {
+      // Roll back so an active table never silently ends up with 0 items
+      for (const prev of previousSnapshot) {
+        const oi = orderItems.find(x => x.id === prev.id);
+        if (oi) {
+          oi.quantity = prev.quantity;
+          oi.total_paise = prev.total_paise;
+          oi.is_cancelled = prev.is_cancelled;
+          (oi as any).cancelled_reason = prev.cancelled_reason;
+        }
+      }
+      return { success: false, error: "Order must keep at least 1 item. Use Cancel/Void if removing all items." };
+    }
+
+    this.recalculateOrderTotals(orderId);
+    order.updated_at = new Date().toISOString();
+    this.save();
+    return { success: true, order, items: activeItems, removedItems, previousSnapshot };
+  }
 
   editPendingOrder(orderId: string, itemsInput: { menuItemId: string; quantity: number }[], notes?: string): { success: boolean; order?: OrderRecord; items?: OrderItemRecord[]; error?: string } {
     const order = this.data.orders.find(o => o.id === orderId);

@@ -169,6 +169,7 @@ tablesRouter.get("/:tableNumber/bill-preview", requireAuth, requireRole(["waiter
       quantity: oi.quantity,
       unitPricePaise: oi.unit_price_paise,
       taxPercent: oi.tax_percent ?? 5,
+      taxTreatment: (oi as any).tax_treatment || "restaurant_service",
       totalPaise: oi.total_paise,
       notes: oi.notes || null
     })),
