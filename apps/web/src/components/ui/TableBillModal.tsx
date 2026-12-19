@@ -468,42 +468,48 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                 {items.length === 0 ? (
                   <div className="text-[#6b7468] py-2">No items in this order yet.</div>
                 ) : (
-                  <div className="max-h-56 overflow-y-auto">
-                    <div className="grid grid-cols-12 text-[10px] font-bold text-[#6b7468] border-b border-[#e5decb] pb-1 mb-1.5">
-                      <span className="col-span-5">ITEM</span>
-                      <span className="col-span-3 text-center">QTY (- / +)</span>
-                      <span className="col-span-2 text-right">RATE</span>
-                      <span className="col-span-2 text-right">AMT</span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {items.map(it => {
-                        const unitRate = it.unitPricePaise ?? Math.round(it.totalPaise / Math.max(1, it.quantity));
-                        const qty = getEffectiveQty(it);
-                        const origQty = Number(it.quantity || 1);
-                        const isChanged = qty !== origQty;
-                        const lineTotal = unitRate * qty;
-                        return (
-                          <div key={it.id} className="grid grid-cols-12 items-center gap-1">
+                  <div className="max-h-60 overflow-y-auto divide-y divide-[#ede6d8]">
+                    {items.map(it => {
+                      const unitRate = it.unitPricePaise ?? Math.round(it.totalPaise / Math.max(1, it.quantity));
+                      const qty = getEffectiveQty(it);
+                      const origQty = Number(it.quantity || 1);
+                      const isChanged = qty !== origQty;
+                      const lineTotal = unitRate * qty;
+                      return (
+                        <div key={it.id} className="py-1.5 space-y-1">
+                          <div className="flex items-start justify-between gap-2">
                             <span
-                              className={`col-span-5 truncate font-medium ${qty === 0 ? "line-through text-rose-500" : ""}`}
-                              title={it.itemName}
+                              className={`font-semibold text-[12px] leading-tight ${
+                                qty === 0 ? "line-through text-rose-500" : "text-[#1b2a22]"
+                              }`}
                             >
                               {it.itemName}
+                              {qty === 0 && (
+                                <span className="ml-1.5 text-[10px] no-underline font-bold">(Removed)</span>
+                              )}
                             </span>
-                            <div className="col-span-3 flex items-center justify-center gap-1">
+                            <span className="font-mono font-bold text-[12px] text-[#14307a] whitespace-nowrap shrink-0">
+                              {formatPaiseToINR(lineTotal)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-mono text-[#6b7468]">
+                              Rate: ₹{Math.round(unitRate / 100)} × {qty}
+                            </span>
+                            <div className="inline-flex items-center gap-1.5 bg-white border border-[#dfd5c3] rounded-lg px-1 py-0.5 shadow-2xs">
                               <button
                                 type="button"
                                 disabled={submitting || qty <= 0 || (qty === 1 && activeTotalQty <= 1)}
                                 onClick={() => adjustItemQty(it.id, qty - 1)}
-                                className="w-6 h-6 rounded bg-[#ece4d4] hover:bg-[#ded3be] disabled:opacity-35 font-bold flex items-center justify-center cursor-pointer"
+                                className="w-7 h-7 rounded-md bg-[#f3ece0] hover:bg-[#e5dbc8] disabled:opacity-35 font-bold flex items-center justify-center cursor-pointer text-[#14307a]"
                                 aria-label={`Decrease ${it.itemName}`}
                                 title={qty === 1 && activeTotalQty <= 1 ? "At least 1 item must remain" : "Minus 1"}
                               >
-                                <Minus size={11} />
+                                <Minus size={13} />
                               </button>
                               <span
-                                className={`w-6 text-center font-mono font-bold ${
-                                  qty === 0 ? "text-rose-600 line-through" : isChanged ? "text-[#14307a]" : ""
+                                className={`min-w-[24px] text-center font-mono text-xs font-bold ${
+                                  qty === 0 ? "text-rose-600 line-through" : isChanged ? "text-[#14307a]" : "text-[#1b2a22]"
                                 }`}
                               >
                                 {qty}
@@ -512,23 +518,17 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                                 type="button"
                                 disabled={submitting || qty >= 999}
                                 onClick={() => adjustItemQty(it.id, qty + 1)}
-                                className="w-6 h-6 rounded bg-[#ece4d4] hover:bg-[#ded3be] disabled:opacity-35 font-bold flex items-center justify-center cursor-pointer"
+                                className="w-7 h-7 rounded-md bg-[#14307a] hover:bg-[#0f245c] disabled:opacity-35 text-white font-bold flex items-center justify-center cursor-pointer"
                                 aria-label={`Increase ${it.itemName}`}
                                 title="Plus 1"
                               >
-                                <Plus size={11} />
+                                <Plus size={13} />
                               </button>
                             </div>
-                            <span className="col-span-2 text-right font-mono text-[#6b7468]">
-                              {Math.round(unitRate / 100)}
-                            </span>
-                            <span className="col-span-2 text-right font-mono font-semibold whitespace-nowrap">
-                              {formatPaiseToINR(lineTotal)}
-                            </span>
                           </div>
-                        );
-                      })}
-                    </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 

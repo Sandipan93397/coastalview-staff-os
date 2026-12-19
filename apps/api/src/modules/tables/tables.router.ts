@@ -162,17 +162,20 @@ tablesRouter.get("/:tableNumber/bill-preview", requireAuth, requireRole(["waiter
           createdAt: activeOrder.created_at
         }
       : null,
-    items: items.map(oi => ({
-      id: oi.id,
-      menuItemId: oi.menu_item_id,
-      itemName: oi.item_name,
-      quantity: oi.quantity,
-      unitPricePaise: oi.unit_price_paise,
-      taxPercent: oi.tax_percent ?? 5,
-      taxTreatment: (oi as any).tax_treatment || "restaurant_service",
-      totalPaise: oi.total_paise,
-      notes: oi.notes || null
-    })),
+    items: items.map(oi => {
+      const mi = db.findMenuItemById(oi.menu_item_id);
+      return {
+        id: oi.id,
+        menuItemId: oi.menu_item_id,
+        itemName: oi.item_name,
+        quantity: oi.quantity,
+        unitPricePaise: oi.unit_price_paise,
+        taxPercent: oi.tax_percent ?? (mi ? db.getMenuItemEffectiveTaxRate(mi, oi.unit_price_paise) : 5),
+        taxTreatment: (oi as any).tax_treatment || (mi as any)?.tax_treatment || "restaurant_service",
+        totalPaise: oi.total_paise,
+        notes: oi.notes || null
+      };
+    }),
     occupiedRooms
   });
 });

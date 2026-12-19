@@ -89,7 +89,6 @@ import {
   HourlyStayReportDTO,
   GstRateMode,
   parseGstOverridePercent,
-  splitGstAmount
   splitGstAmount,
   formatTableLabel
 } from "@coastal-view/shared";
@@ -5299,11 +5298,10 @@ export class MemoryDbClient {
         sourceLabel: "POS / Restaurant Bill",
         reference: String((ord as any).settlement_bill_number || ord.order_number || ord.id),
         party: ord.table_number
-          ? `Table ${ord.table_number}`
-            ? formatTableLabel(ord.table_number)
-            : ord.room_number
-              ? `Room ${ord.room_number}`
-              : String(ord.target_type || "Takeaway"),
+          ? formatTableLabel(ord.table_number)
+          : ord.room_number
+          ? `Room ${ord.room_number}`
+          : String(ord.target_type || "Takeaway"),
         paymentMode: String(inferredMode),
         amountPaise: amt,
         recordedAt: String((ord as any).settled_at || ord.updated_at || ord.created_at || "")
@@ -5641,7 +5639,6 @@ export class MemoryDbClient {
       .map(o => ({
         id: o.id,
         orderNumber: o.order_number,
-        target: o.room_number ? `Room ${o.room_number}` : o.table_number ? `Table ${o.table_number}` : "Takeaway",
         target: o.room_number ? `Room ${o.room_number}` : o.table_number ? formatTableLabel(o.table_number) : "Takeaway",
         amountPaise: o.total_paise || 0,
         reason: (o as any).cancel_reason || "Order voided",
@@ -8960,7 +8957,6 @@ export class MemoryDbClient {
   // ==========================================
   addRestaurantTable(tableNumber: string, capacity = 4): RestaurantTableRecord {
     this.ensureTables();
-    const existing = (this.data.restaurantTables || []).find(t => t.table_number === String(tableNumber));
     const cleanNum = String(tableNumber).trim();
     const existing = (this.data.restaurantTables || []).find(
       t => t.table_number.toLowerCase() === cleanNum.toLowerCase()
@@ -8968,8 +8964,6 @@ export class MemoryDbClient {
     if (existing) return existing;
     const safeSlug = cleanNum.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "table";
     const newTbl: RestaurantTableRecord = {
-      id: "tbl_" + Date.now() + "_" + tableNumber,
-      table_number: String(tableNumber),
       id: `tbl_${Date.now()}_${safeSlug}`,
       table_number: cleanNum,
       capacity,

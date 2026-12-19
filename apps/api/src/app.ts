@@ -425,7 +425,15 @@ if (config.NODE_ENV !== "test" && process.env.SERVE_WEB_DIST !== "false") {
       if (config.API_HOST && (req.hostname || "").toLowerCase() === config.API_HOST.toLowerCase()) {
         return next();
       }
-      return express.static(webDistDir, { index: false })(req, res, next);
+      return express.static(webDistDir, {
+        index: false,
+        setHeaders: (staticRes, filePath) => {
+          if (filePath.endsWith("index.html")) {
+            staticRes.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+            staticRes.setHeader("Pragma", "no-cache");
+          }
+        }
+      })(req, res, next);
     });
     app.get("*", (req, res, next) => {
       if (
@@ -437,6 +445,8 @@ if (config.NODE_ENV !== "test" && process.env.SERVE_WEB_DIST !== "false") {
       ) {
         return next();
       }
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.setHeader("Pragma", "no-cache");
       return res.sendFile(webIndexHtml);
     });
   }
