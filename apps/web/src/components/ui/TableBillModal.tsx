@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { formatPaiseToINR } from "@coastal-view/shared";
+import { formatPaiseToINR, formatTableLabel } from "@coastal-view/shared";
 import { useSettings } from "../../context/SettingsContext";
 import { Button } from "./Button";
 import { Printer, BedDouble, CreditCard, Plus, Copy, X, Scissors, Eye } from "lucide-react";
@@ -202,7 +202,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       a.click();
       a.remove();
       setTimeout(() => window.URL.revokeObjectURL(url), 10_000);
-      onSuccess(`Bill requested & downloaded (${format}) for Table ${tableNumber}.`);
+      onSuccess(`Bill requested & downloaded (${format}) for ${formatTableLabel(tableNumber)}.`);
       onClose();
     } catch (e: any) {
       setError(e.message || "Failed to download bill");
@@ -215,7 +215,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     if (!order) return;
     const lines = [
       `*${displayName || hotelName || "Coastal View"}*`,
-      `Table ${tableNumber} · ${order.orderNumber}`,
+      `Table: ${formatTableLabel(tableNumber)} · ${order.orderNumber}`,
       ...items.map(i => `${i.quantity}x ${i.itemName} - ${formatPaiseToINR(i.totalPaise)}`),
       `Subtotal: ${formatPaiseToINR(order.subtotalPaise)}`,
       `GST: ${formatPaiseToINR(order.taxPaise)}`,
@@ -223,7 +223,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       `*Total: ${formatPaiseToINR(netTotalPaise)}*`
     ].filter(Boolean);
     await navigator.clipboard?.writeText(lines.join("\n"));
-    onSuccess(`Bill text copied for Table ${tableNumber}.`);
+    onSuccess(`Bill text copied for ${formatTableLabel(tableNumber)}.`);
   };
 
   const handleAttachToRoom = async () => {
@@ -238,7 +238,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to attach to room");
-      onSuccess(`Table ${tableNumber} bill (${formatPaiseToINR(netTotalPaise)}) attached to Room ${selectedRoom}. Table is now free.`);
+      onSuccess(`${formatTableLabel(tableNumber)} bill (${formatPaiseToINR(netTotalPaise)}) attached to Room ${selectedRoom}. Table is now free.`);
       onClose();
     } catch (e: any) {
       setError(e.message || "Attach to room failed");
@@ -269,7 +269,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Settlement failed");
-      onSuccess(`Table ${tableNumber} settled (${paymentMode.toUpperCase()}) for ${formatPaiseToINR(json.totalPaise)}. Table is now free.`);
+      onSuccess(`${formatTableLabel(tableNumber)} settled (${paymentMode.toUpperCase()}) for ${formatPaiseToINR(json.totalPaise)}. Table is now free.`);
       onClose();
     } catch (e: any) {
       setError(e.message || "Settlement failed");
@@ -284,7 +284,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
         {/* Header */}
         <div className="bg-[#14307a] text-white px-4 py-3 flex items-center justify-between">
           <div>
-            <h2 className="text-base font-bold">Table {tableNumber} — KOT Bill</h2>
+            <h2 className="text-base font-bold">{formatTableLabel(tableNumber)} — KOT Bill</h2>
             <p className="text-[11px] text-white/80">
               {order ? `${order.orderNumber}${order.kotNumbers?.length ? ` · ${order.kotNumbers.join(", ")}` : ""} · ${order.waiterName}` : "Loading..."}
             </p>
@@ -301,7 +301,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
             <div className="py-8 text-center text-[#6b7468]">Loading KOT bill...</div>
           ) : !order ? (
             <div className="py-6 text-center space-y-2">
-              <div className="text-[#6b7468]">No active open order on Table {tableNumber}.</div>
+              <div className="text-[#6b7468]">No active open order on {formatTableLabel(tableNumber)}.</div>
               <Button
                 size="sm"
                 onClick={async () => {
@@ -310,7 +310,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ status: "bill_requested" })
                   });
-                  onSuccess(`Table ${tableNumber} marked bill_requested.`);
+                  onSuccess(`${formatTableLabel(tableNumber)} marked bill_requested.`);
                   onClose();
                 }}
               >
@@ -555,7 +555,7 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
           <div className="bg-white w-full max-w-2xl h-[86vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border border-[#e1d8c6]">
             <div className="bg-[#14307a] text-white px-4 py-3 flex items-center justify-between">
               <div className="font-bold text-sm">
-                Bill Preview · Table {tableNumber} ({format})
+                Bill Preview · {formatTableLabel(tableNumber)} ({format})
               </div>
               <div className="flex items-center gap-2">
                 {!(window as any).CoastalStaffNative && (

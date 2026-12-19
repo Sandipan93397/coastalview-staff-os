@@ -2062,6 +2062,24 @@ export * from "./group-bookings.js";
 export * from "./group-bookings-v2.js";
 export * from "./tax/gst-rules.js";
 
+/**
+ * Formats a restaurant table identifier for display.
+ * Numeric identifiers ("1", "1A") get "Table " and "MC-*" becomes "Mocktail Counter *",
+ * while custom names ("Poolside 1", "VIP Lounge", "Table A") display cleanly as-is.
+ */
+export function formatTableLabel(tableNumber?: string | null): string {
+  const raw = String(tableNumber ?? "").trim();
+  if (!raw) return "";
+  if (/^mc-/i.test(raw)) {
+    return `Mocktail Counter ${raw.slice(3)}`;
+  }
+  if (/^\d+[a-z]?$/i.test(raw)) {
+    return `Table ${raw}`;
+  }
+  return raw;
+}
+
+
 
 
 

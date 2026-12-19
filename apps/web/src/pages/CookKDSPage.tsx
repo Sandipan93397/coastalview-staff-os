@@ -6,7 +6,7 @@ import { StaffStatusBar } from "../components/routing/StaffStatusBar";
 import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { AppUpdateButton } from "../components/ui/AppUpdateButton";
 import { startVisibilityPoll } from "../utils/visibilityPoll";
-import { CookBoardResponseDTO, KotDTO } from "@coastal-view/shared";
+import { CookBoardResponseDTO, KotDTO, formatTableLabel } from "@coastal-view/shared";
 import {
   Flame,
   CheckCircle,
@@ -361,7 +361,7 @@ export const CookKDSPage: React.FC = () => {
   };
 
   const getTargetLabel = (t: KotDTO) =>
-    t.tableNumber ? `TABLE ${t.tableNumber}` : t.roomNumber ? `ROOM ${t.roomNumber}` : "TAKEAWAY";
+    t.tableNumber ? formatTableLabel(t.tableNumber).toUpperCase() : t.roomNumber ? `ROOM ${t.roomNumber}` : "TAKEAWAY";
 
   const matchesSearch = (t: KotDTO) => {
     const q = searchQuery.trim().toLowerCase();

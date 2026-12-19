@@ -6,6 +6,7 @@ import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
 import { shouldRingAlarmForUser } from "../alarms/alarm-rules.service.js";
 import { sendAlarmPushToUsers } from "../devices/devices.service.js";
+import { formatTableLabel } from "@coastal-view/shared";
 
 export const tablesRouter = Router();
 
@@ -343,6 +344,48 @@ tablesRouter.post("/", requireAuth, requireRole(["manager", "owner"]), (req: Req
   res.status(201).json({ success: true, table: created });
 });
 
+// PATCH /api/v1/tables/:id — Edit a table's name/number, capacity, or section (Manager/Owner only)
+tablesRouter.patch("/:id", requireAuth, requireRole(["manager", "owner"]), (req: Request, res: Response) => {
+  const tableId = String(req.params.id || "").trim();
+  const { tableNumber, capacity, section } = req.body || {};
+
+  if (tableNumber === undefined && capacity === undefined && section === undefined) {
+    return res.status(400).json({ error: "Provide at least one field to update (tableNumber, capacity, or section)." });
+  }
+
+  const existingBefore = db.getRestaurantTables().find(t => t.id === tableId || t.table_number === tableId);
+  const beforeSnapshot = existingBefore
+    ? { tableNumber: existingBefore.table_number, capacity: existingBefore.capacity, section: existingBefore.section }
+    : undefined;
+
+  const result = db.updateRestaurantTable(tableId, { tableNumber, capacity, section });
+  if ("error" in result) {
+    if (result.error === "not_found") {
+      return res.status(404).json({ error: "Table not found." });
+    }
+    if (result.error === "empty_name") {
+      return res.status(400).json({ error: "Table name/number cannot be empty." });
+    }
+    return res.status(409).json({ error: "Another table with that name already exists." });
+  }
+
+  logAudit({
+    userId: req.user?.id,
+    action: "table:updated",
+    entityType: "table",
+    entityId: result.table.id,
+    beforeState: beforeSnapshot,
+    afterState: {
+      tableNumber: result.table.table_number,
+      capacity: result.table.capacity,
+      section: result.table.section
+    },
+    ipAddress: req.ip
+  });
+
+  res.json({ success: true, table: result.table, previousTableNumber: result.oldTableNumber });
+});
+
 // POST /api/v1/tables/:tableNumber/request-bill — Notifies cashier/manager & returns table total
 tablesRouter.post("/:tableNumber/request-bill", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
   const tableNumber = String(req.params.tableNumber);
@@ -352,9 +395,10 @@ tablesRouter.post("/:tableNumber/request-bill", requireAuth, requireRole(["waite
   db.updateTableStatus(tableNumber, "bill_requested", table.current_order_id);
   const order = table.current_order_id ? db.findOrderById(table.current_order_id) : undefined;
 
+  const tblLabel = formatTableLabel(tableNumber);
   const alarm = db.createAlarm({
-    title: `Bill Requested · Table ${tableNumber}`,
-    description: `${req.user!.fullName} requested the bill for Table ${tableNumber}${order ? ` (₹${(order.total_paise / 100).toFixed(2)})` : ""}.`,
+    title: `Bill Requested · ${tblLabel}`,
+    description: `${req.user!.fullName} requested the bill for ${tblLabel}${order ? ` (₹${(order.total_paise / 100).toFixed(2)})` : ""}.`,
     category: "billing_request" as any,
     urgency: "medium",
     targetRoles: ["reception", "manager"]

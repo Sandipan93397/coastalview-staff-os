@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { formatPaiseToINR, MenuItemDTO } from "@coastal-view/shared";
+import { formatPaiseToINR, formatTableLabel, MenuItemDTO } from "@coastal-view/shared";
+import { useAuth } from "../context/AuthContext";
 import { POSModal } from "../components/ui/POSModal";
 import { TableBillModal } from "../components/ui/TableBillModal";
 import {
@@ -19,7 +20,8 @@ import {
   X,
   Receipt,
   Printer,
-  Download
+  Download,
+  Pencil
 } from "lucide-react";
 
 interface TableData {
@@ -86,6 +88,8 @@ interface DailySalesData {
 
 export const RestaurantPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canManageTables = user?.role === "owner" || user?.role === "manager";
   const [activeTab, setActiveTab] = useState<"tables" | "menu" | "settlements" | "sales">("tables");
 
   // State for Tables
@@ -123,6 +127,12 @@ export const RestaurantPage: React.FC = () => {
   const [newTableNum, setNewTableNum] = useState("");
   const [newTableCap, setNewTableCap] = useState("4");
   const [newTableSection, setNewTableSection] = useState("Restaurant");
+  const [editingTable, setEditingTable] = useState<TableData | null>(null);
+  const [editTableName, setEditTableName] = useState("");
+  const [editTableCap, setEditTableCap] = useState("4");
+  const [editTableSection, setEditTableSection] = useState("Restaurant");
+  const [editTableError, setEditTableError] = useState<string | null>(null);
+  const [savingTableEdit, setSavingTableEdit] = useState(false);
   const [billModalTable, setBillModalTable] = useState<string | null>(null);
   const [addItemModalOpen, setAddItemModalOpen] = useState(false);
   const [newItem, setNewItem] = useState({
@@ -348,7 +358,7 @@ export const RestaurantPage: React.FC = () => {
                 Restaurant & POS Operations
               </h1>
               <p className="text-xs text-white/70">
-                10 Tables (8 Restaurant · 2 Mocktail Counter) · Live Menu Control · Settlement Bills History · Daily Revenue Analytics
+                {tables.length} Tables · Live Menu Control · Settlement Bills History · Daily Revenue Analytics
               </p>
             </div>
           </div>
@@ -460,13 +470,15 @@ export const RestaurantPage: React.FC = () => {
                 <span className="flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span> Bill Requested
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowAddTable(s => !s)}
-                  className="px-2.5 py-1 bg-[#14307a] hover:bg-[#0f245c] text-white rounded-md font-semibold cursor-pointer"
-                >
-                  {showAddTable ? "Cancel" : "+ Add Table"}
-                </button>
+                {canManageTables && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddTable(s => !s)}
+                    className="px-2.5 py-1 bg-[#14307a] hover:bg-[#0f245c] text-white rounded-md font-semibold cursor-pointer"
+                  >
+                    {showAddTable ? "Cancel" : "+ Add Table"}
+                  </button>
+                )}
                 <button
                   onClick={loadTables}
                   className="p-1.5 text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100 rounded-md"
@@ -570,20 +582,41 @@ export const RestaurantPage: React.FC = () => {
                     className={`rounded-xl border p-3 flex flex-col justify-between shadow-xs transition-all hover:shadow-md ${borderClr}`}
                   >
                     <div>
-                      <div className="flex items-start justify-between mb-1.5">
-                        <div>
-                          <span className="text-sm font-bold text-neutral-900">
-                            {table.tableNumber.startsWith("MC-") ? `Mocktail Counter ${table.tableNumber.replace("MC-", "")}` : `Table ${table.tableNumber}`}
+                      <div className="flex items-start justify-between gap-1 mb-1.5">
+                        <div className="min-w-0">
+                          <span className="text-sm font-bold text-neutral-900 break-words">
+                            {formatTableLabel(table.tableNumber)}
                           </span>
                           <div className="text-[10px] text-neutral-500">
                             {table.section || (table.tableNumber.startsWith("MC-") ? "Mocktail Counter" : "Restaurant")}
                           </div>
                         </div>
-                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full uppercase ${badgeClr}`}>
+                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full uppercase shrink-0 ${badgeClr}`}>
                           {table.status === "busy" ? "Occupied" : table.status.replace("_", " ")}
                         </span>
                       </div>
-                      <p className="text-[11px] text-neutral-500 mb-2">Cap: {table.capacity} Guests</p>
+                      <div className="flex items-center justify-between gap-1 mb-2">
+                        <p className="text-[11px] text-neutral-500">Cap: {table.capacity} Guests</p>
+                        {canManageTables && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTable(table);
+                              setEditTableName(table.tableNumber);
+                              setEditTableCap(String(table.capacity || 4));
+                              setEditTableSection(
+                                table.section || (table.tableNumber.startsWith("MC-") ? "Mocktail Counter" : "Restaurant")
+                              );
+                              setEditTableError(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold text-[#14307a] bg-white/90 hover:bg-white border border-neutral-300 rounded cursor-pointer shrink-0"
+                            title={`Edit ${formatTableLabel(table.tableNumber)}`}
+                            aria-label={`Edit ${formatTableLabel(table.tableNumber)}`}
+                          >
+                            <Pencil size={10} /> Edit
+                          </button>
+                        )}
+                      </div>
 
                       {isBusy || isBillReq ? (
                         <div className="bg-white/80 rounded-md p-2 border border-neutral-200 text-xs space-y-1 mb-2">
@@ -894,9 +927,7 @@ export const RestaurantPage: React.FC = () => {
                 settlementBills.map(bill => {
                   const dest =
                     bill.targetType === "table" && bill.tableNumber
-                      ? bill.tableNumber.startsWith("MC-")
-                        ? `Mocktail Counter ${bill.tableNumber.replace("MC-", "")}`
-                        : `Table ${bill.tableNumber}`
+                      ? formatTableLabel(bill.tableNumber)
                       : bill.targetType === "room" && bill.roomNumber
                       ? `Room ${bill.roomNumber}`
                       : "Takeaway";
@@ -1368,6 +1399,143 @@ export const RestaurantPage: React.FC = () => {
                 }`}
               />
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Table Modal */}
+      {editingTable && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md sm:rounded-2xl rounded-t-2xl shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="bg-[#14307a] text-white px-4 py-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold">Edit Table · {formatTableLabel(editingTable.tableNumber)}</h3>
+                <p className="text-[11px] text-white/75">
+                  Change table display name, seating capacity, or dining section.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTable(null)}
+                className="p-1 text-white/80 hover:text-white cursor-pointer"
+                aria-label="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form
+              onSubmit={async e => {
+                e.preventDefault();
+                const trimmed = editTableName.trim();
+                if (!trimmed) {
+                  setEditTableError("Table name cannot be empty.");
+                  return;
+                }
+                setSavingTableEdit(true);
+                setEditTableError(null);
+                try {
+                  const res = await fetch(`/api/v1/tables/${encodeURIComponent(editingTable.id)}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    credentials: "include",
+                    body: JSON.stringify({
+                      tableNumber: trimmed,
+                      capacity: Math.max(1, Number(editTableCap) || 1),
+                      section: editTableSection.trim() || "Restaurant"
+                    })
+                  });
+                  const data = await res.json();
+                  if (!res.ok) {
+                    setEditTableError(data.error || "Failed to update table.");
+                    return;
+                  }
+                  showBanner(`Updated ${formatTableLabel(data.table?.table_number || trimmed)}!`);
+                  setEditingTable(null);
+                  loadTables();
+                } catch {
+                  setEditTableError("Network error while saving table changes.");
+                } finally {
+                  setSavingTableEdit(false);
+                }
+              }}
+              className="p-4 space-y-3 text-xs"
+            >
+              {editTableError && (
+                <div className="bg-red-50 border border-red-300 text-red-800 px-3 py-2 rounded-lg font-semibold">
+                  {editTableError}
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-neutral-800 mb-1">Table Name / Number *</label>
+                <input
+                  type="text"
+                  value={editTableName}
+                  onChange={e => setEditTableName(e.target.value)}
+                  placeholder="e.g. 1, VIP 1, Poolside, Garden-2"
+                  className="w-full border border-neutral-300 rounded-lg px-3 py-2 bg-white text-sm"
+                  autoFocus
+                  required
+                />
+                <p className="text-[11px] text-neutral-500 mt-1">
+                  Shows as: <b className="text-neutral-800">{formatTableLabel(editTableName) || "—"}</b> (use numbers like{" "}
+                  <code>9</code> for &ldquo;Table 9&rdquo; or any custom name like &ldquo;Poolside 1&rdquo;)
+                </p>
+              </div>
+              <div>
+                <label className="block font-semibold text-neutral-800 mb-1">Guest Capacity</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="50"
+                  value={editTableCap}
+                  onChange={e => setEditTableCap(e.target.value)}
+                  className="w-full border border-neutral-300 rounded-lg px-3 py-2 bg-white text-sm"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-neutral-800 mb-1">Section</label>
+                <input
+                  type="text"
+                  value={editTableSection}
+                  onChange={e => setEditTableSection(e.target.value)}
+                  placeholder="e.g. Restaurant, Mocktail Counter, Outdoor"
+                  className="w-full border border-neutral-300 rounded-lg px-3 py-2 bg-white text-sm mb-1.5"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {["Restaurant", "Mocktail Counter", "Outdoor", "Poolside", "Garden"].map(sec => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setEditTableSection(sec)}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border cursor-pointer ${
+                        editTableSection === sec
+                          ? "bg-[#14307a] text-white border-[#14307a]"
+                          : "bg-neutral-50 text-neutral-600 border-neutral-200 hover:bg-neutral-100"
+                      }`}
+                    >
+                      {sec}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingTable(null)}
+                  className="px-3.5 py-2 rounded-lg border border-neutral-300 text-neutral-700 font-semibold hover:bg-neutral-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTableEdit}
+                  className="px-4 py-2 rounded-lg bg-[#14307a] hover:bg-[#0f245c] disabled:opacity-60 text-white font-bold cursor-pointer"
+                >
+                  {savingTableEdit ? "Saving..." : "Save Changes"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

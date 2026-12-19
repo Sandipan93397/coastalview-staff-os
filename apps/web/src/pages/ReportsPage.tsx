@@ -13,7 +13,8 @@ import {
   GstComplianceReportDTO,
   PosAnalyticsDTO,
   InvoiceDTO,
-  formatPaiseToINR
+  formatPaiseToINR,
+  formatTableLabel
 } from "@coastal-view/shared";
 
 type ReportTab =
@@ -1261,7 +1262,7 @@ export const ReportsPage: React.FC = () => {
                           <tr key={ord.id} className="hover:bg-amber-50/40">
                             <td className="p-2.5 font-mono font-bold text-[#14307a]">{ord.orderNumber}</td>
                             <td className="p-2.5 font-semibold">
-                              {ord.tableNumber ? `Table ${ord.tableNumber}` : ord.targetType}
+                              {ord.tableNumber ? formatTableLabel(ord.tableNumber) : ord.targetType}
                             </td>
                             <td className="p-2.5 text-neutral-600 whitespace-nowrap">
                               {new Date(ord.createdAt).toLocaleString("en-IN", {

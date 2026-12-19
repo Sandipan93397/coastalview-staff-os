@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
 import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
-import { PermissionCode, MenuItemDTO, OrderDTO, CreateOrderPayload, convertPaiseToWords } from "@coastal-view/shared";
+import { PermissionCode, MenuItemDTO, OrderDTO, CreateOrderPayload, convertPaiseToWords, formatTableLabel } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
 import { shouldRingAlarmForUser } from "../alarms/alarm-rules.service.js";
@@ -272,7 +272,7 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
     }
     const targetLabel = order.room_number
       ? `Room ${order.room_number}`
-      : (order.table_number ? `Table ${order.table_number}` : "Takeaway");
+      : (order.table_number ? formatTableLabel(order.table_number) : "Takeaway");
     const itemsSummary = items.map((i: any) => `${i.quantity}x ${i.item_name}`).join(", ");
 
     logAudit({
@@ -475,7 +475,7 @@ ordersRouter.post("/:id/request-bill", requireAuth, requirePermission(Permission
   }
 
   const alarm = db.createAlarm({
-    title: `Bill Requested: ${order.table_number ? `Table ${order.table_number}` : `Takeaway ${order.order_number}`}`,
+    title: `Bill Requested: ${order.table_number ? formatTableLabel(order.table_number) : `Takeaway ${order.order_number}`}`,
     description: `Total: ${order.total_paise} paise. Waiter requested bill settlement.`,
     category: "front_desk",
     urgency: "medium",
@@ -494,7 +494,7 @@ ordersRouter.post("/:id/request-bill", requireAuth, requirePermission(Permission
       type: "alarm_created",
       alarm: billDto,
       targetUserIds: billTargets,
-      message: `Bill requested for ${order.table_number ? `Table ${order.table_number}` : `Takeaway ${order.order_number}`}`
+      message: `Bill requested for ${order.table_number ? formatTableLabel(order.table_number) : `Takeaway ${order.order_number}`}`
     });
     sendAlarmPushToUsers(billTargets, {
       id: alarm.id,
@@ -1602,7 +1602,7 @@ ordersRouter.get("/:id/bill-pdf", requireAuth, requireRole(["waiter", "reception
     `₹${(Number(p || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const destLabel = order.table_number
-    ? `Table ${order.table_number}`
+    ? formatTableLabel(order.table_number)
     : order.room_number
     ? `Room ${order.room_number}`
     : "Takeaway";

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Dialog } from "./Dialog";
 import { Button } from "./Button";
-import { MenuItemDTO, RoomDTO, formatPaiseToINR } from "@coastal-view/shared";
+import { MenuItemDTO, RoomDTO, formatPaiseToINR, formatTableLabel } from "@coastal-view/shared";
 import { Printer, CheckCircle, Search, X } from "lucide-react";
 
 interface POSModalProps {
@@ -194,7 +194,7 @@ export const POSModal: React.FC<POSModalProps> = ({
         orderNumber: data.order.orderNumber,
         room:
           targetMode === "dine_in"
-            ? `Table ${selectedTableNumber} (Occupied)`
+            ? `${formatTableLabel(selectedTableNumber)} (Occupied)`
             : targetMode === "room"
             ? `Room ${selectedRoomNumber}`
             : "Takeaway",
@@ -472,7 +472,7 @@ export const POSModal: React.FC<POSModalProps> = ({
                   >
                     {tablesList.map(t => (
                       <option key={t.id} value={t.tableNumber}>
-                        {t.tableNumber.startsWith("MC-") ? `Mocktail Counter ${t.tableNumber.replace("MC-", "")}` : `Table ${t.tableNumber}`} ({t.status === "busy" ? "Occupied" : t.status})
+                        {formatTableLabel(t.tableNumber)} ({t.status === "busy" ? "Occupied" : t.status})
                       </option>
                     ))}
                   </select>

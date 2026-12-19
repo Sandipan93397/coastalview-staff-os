@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
-import { AlarmDTO, CreateAlarmPayload, AlarmEventPayload } from "@coastal-view/shared";
+import { AlarmDTO, CreateAlarmPayload, AlarmEventPayload, formatTableLabel } from "@coastal-view/shared";
 import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { useAuth } from "./AuthContext";
 
@@ -158,7 +158,7 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ? `${primary.burstCount} new orders — ${primary.title}`
           : primary.title || "Hotel Staff Alarm";
       const roomOrTable = primary.tableNumber
-        ? `Table ${primary.tableNumber}`
+        ? formatTableLabel(primary.tableNumber)
         : primary.roomNumber
         ? `Room ${primary.roomNumber}`
         : primary.title || "Hotel Staff Alarm";

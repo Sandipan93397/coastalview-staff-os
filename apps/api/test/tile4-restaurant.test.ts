@@ -3,6 +3,7 @@ import request from "supertest";
 import { app } from "../src/app.js";
 import { db } from "../src/db/client.js";
 import { seedDatabase } from "../src/db/seed.js";
+import { formatTableLabel } from "@coastal-view/shared";
 
 describe("Tile 4: Restaurant Module, Tables POS, KOT Stream & Sales Analytics Tests", () => {
   let managerCookie: string[];
@@ -116,6 +117,98 @@ describe("Tile 4: Restaurant Module, Tables POS, KOT Stream & Sales Analytics Te
         .set("Cookie", housekeeperCookie)
         .send({ status: "busy" });
       expect(resUnauth.status).toBe(403);
+    });
+
+    it("allows manager/owner to edit table name, capacity, and section and cascades active orders cleanly", async () => {
+      expect(formatTableLabel("1")).toBe("Table 1");
+      expect(formatTableLabel("MC-1")).toBe("Mocktail Counter 1");
+      expect(formatTableLabel("Poolside 2")).toBe("Poolside 2");
+      expect(formatTableLabel("Table VIP")).toBe("Table VIP");
+
+      // Rename Table 2 (id tbl_2) -> Poolside 2
+      const editRes = await request(app)
+        .patch("/api/v1/tables/tbl_2")
+        .set("Cookie", managerCookie)
+        .send({ tableNumber: "Poolside 2", capacity: 6, section: "Poolside" });
+
+      expect(editRes.status).toBe(200);
+      expect(editRes.body.success).toBe(true);
+      expect(editRes.body.table.table_number).toBe("Poolside 2");
+      expect(editRes.body.table.capacity).toBe(6);
+      expect(editRes.body.table.section).toBe("Poolside");
+
+      // Waiter cannot edit table details
+      const waiterDenied = await request(app)
+        .patch("/api/v1/tables/tbl_2")
+        .set("Cookie", waiterCookie)
+        .send({ tableNumber: "Blocked" });
+      expect(waiterDenied.status).toBe(403);
+
+      // Duplicate name rejected (case-insensitive)
+      const dupRes = await request(app)
+        .patch("/api/v1/tables/tbl_3")
+        .set("Cookie", managerCookie)
+        .send({ tableNumber: "poolside 2" });
+      expect(dupRes.status).toBe(409);
+
+      // Empty name rejected
+      const emptyRes = await request(app)
+        .patch("/api/v1/tables/tbl_3")
+        .set("Cookie", managerCookie)
+        .send({ tableNumber: "   " });
+      expect(emptyRes.status).toBe(400);
+
+      // Unknown table returns 404
+      const missingRes = await request(app)
+        .patch("/api/v1/tables/tbl_nonexistent_999")
+        .set("Cookie", managerCookie)
+        .send({ tableNumber: "Garden 99" });
+      expect(missingRes.status).toBe(404);
+
+      // Create an active order on "Poolside 2", then rename it to "Garden VIP" and ensure bill-preview still finds the order
+      const itemId = db.getMenuItems()[0].id;
+      const ordRes = await request(app)
+        .post("/api/v1/orders")
+        .set("Cookie", waiterCookie)
+        .send({
+          source: "waiter",
+          targetType: "table",
+          tableNumber: "Poolside 2",
+          items: [{ menuItemId: itemId, quantity: 2 }]
+        });
+      expect(ordRes.status).toBe(201);
+
+      const renameBusy = await request(app)
+        .patch("/api/v1/tables/tbl_2")
+        .set("Cookie", managerCookie)
+        .send({ tableNumber: "Garden VIP", section: "Garden" });
+      expect(renameBusy.status).toBe(200);
+
+      const prevRes = await request(app)
+        .get(`/api/v1/tables/${encodeURIComponent("Garden VIP")}/bill-preview`)
+        .set("Cookie", waiterCookie);
+      expect(prevRes.status).toBe(200);
+      expect(prevRes.body.order?.id).toBe(ordRes.body.order.id);
+      expect(prevRes.body.table?.tableNumber).toBe("Garden VIP");
+
+      // Clean up test order so table status is back to free for subsequent tests
+      const ordId = ordRes.body.order.id;
+      const cancelRes = await request(app)
+        .post(`/api/v1/orders/${ordId}/cancel`)
+        .set("Cookie", managerCookie)
+        .send({ reason: "Cleanup test order" });
+      expect([200, 400]).toContain(cancelRes.status);
+      if (cancelRes.status !== 200) {
+        await request(app)
+          .patch(`/api/v1/tables/${encodeURIComponent("Garden VIP")}/status`)
+          .set("Cookie", managerCookie)
+          .send({ status: "free" });
+      }
+      // Restore tbl_2 back to "2"
+      await request(app)
+        .patch("/api/v1/tables/tbl_2")
+        .set("Cookie", managerCookie)
+        .send({ tableNumber: "2", capacity: 2, section: "Restaurant" });
     });
   });
 

@@ -5,7 +5,7 @@ import { WebAlarmAudio } from "../services/WebAlarmAudio";
 import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { AppUpdateButton } from "../components/ui/AppUpdateButton";
 import { startVisibilityPoll } from "../utils/visibilityPoll";
-import { MenuItemDTO, formatPaiseToINR } from "@coastal-view/shared";
+import { MenuItemDTO, formatPaiseToINR, formatTableLabel } from "@coastal-view/shared";
 import { WAITER_COPY, WaiterLang } from "../components/waiter/waiterCopy";
 import {
   RoomDeliveryChecklistModal,
@@ -1062,7 +1062,9 @@ export const WaiterPage: React.FC = () => {
                           }`}
                         >
                           <div className="flex items-center justify-between w-full">
-                            <span className="text-xl font-black">T{t.tableNumber}</span>
+                            <span className="text-xl font-black">
+                              {/^\d+[a-z]?$/i.test(t.tableNumber) ? `T${t.tableNumber}` : formatTableLabel(t.tableNumber)}
+                            </span>
                             {t.isMyTable ? (
                               <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#122B4A] text-white">
                                 {copy.tables.myTable}
@@ -1146,7 +1148,7 @@ export const WaiterPage: React.FC = () => {
                 {targetType === "table" ? (
                   <>
                     <select value={selectedTable} onChange={e => setSelectedTable(e.target.value)} aria-label="Select Table" className="min-h-[44px] rounded-xl border px-3 text-sm font-bold text-slate-900">
-                      {tables.map(t => <option key={t.tableNumber} value={t.tableNumber}>Table {t.tableNumber}</option>)}
+                      {tables.map(t => <option key={t.tableNumber} value={t.tableNumber}>{formatTableLabel(t.tableNumber)}</option>)}
                     </select>
                     <label className="text-xs font-bold flex items-center gap-1">
                       {copy.order.guestsCount}:

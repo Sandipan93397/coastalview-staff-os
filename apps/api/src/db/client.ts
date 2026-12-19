@@ -89,7 +89,8 @@ import {
   HourlyStayReportDTO,
   GstRateMode,
   parseGstOverridePercent,
-  splitGstAmount
+  splitGstAmount,
+  formatTableLabel
 } from "@coastal-view/shared";
 import type {
   InventoryCategoryRecord,
@@ -1614,8 +1615,8 @@ export class MemoryDbClient {
       const linkedRes = gb.reservation_id
         ? reservations.find(r => r.id === gb.reservation_id)
         : gb.group_code
-        ? reservations.find(r => r.booking_reference === gb.group_code)
-        : undefined;
+          ? reservations.find(r => r.booking_reference === gb.group_code)
+          : undefined;
       if (!linkedRes || linkedRes.status === "cancelled") continue;
 
       const rrs = resRooms.filter(rr => rr.reservation_id === linkedRes.id);
@@ -1652,9 +1653,9 @@ export class MemoryDbClient {
       if (!resObj || resObj.status === "cancelled") continue;
       const targetStatus =
         ob.status === "checked_out" ? "checked_out" :
-        ob.status === "checked_in" ? "checked_in" :
-        ob.status === "cancelled" ? "cancelled" :
-        null;
+          ob.status === "checked_in" ? "checked_in" :
+            ob.status === "cancelled" ? "cancelled" :
+              null;
       if (!targetStatus) continue;
       for (const rr of resRooms) {
         if (rr.reservation_id === resObj.id && rr.status !== "cancelled") {
@@ -2813,8 +2814,8 @@ export class MemoryDbClient {
 
     const explicitRes = options?.reservationId
       ? (this.data.reservations || []).find(
-          r => r.id === options.reservationId || r.booking_reference === options.reservationId
-        )
+        r => r.id === options.reservationId || r.booking_reference === options.reservationId
+      )
       : undefined;
     const matchedResIdByRoom = new Map<string, string>();
 
@@ -4122,24 +4123,24 @@ export class MemoryDbClient {
       reservations: [],
       reservationRooms: [],
       groupBookings: [],
-    companies: [],
-    groupRooms: [],
-    groupGuests: [],
-    groupPaymentSchedule: [],
-    groupFolioRules: [],
-    groupStatusHistory: [],
-    groupDocuments: [],
-    setMenus: [],
-    setMenuItems: [],
-    serviceCatalogue: [],
-    groupMeals: [],
-    groupMealItems: [],
-    groupServices: [],
-    groupTasks: [],
-    groupMembers: [],
-    memberDocuments: [],
-    memberUploadLinks: [],
-    invoiceSections: [],
+      companies: [],
+      groupRooms: [],
+      groupGuests: [],
+      groupPaymentSchedule: [],
+      groupFolioRules: [],
+      groupStatusHistory: [],
+      groupDocuments: [],
+      setMenus: [],
+      setMenuItems: [],
+      serviceCatalogue: [],
+      groupMeals: [],
+      groupMealItems: [],
+      groupServices: [],
+      groupTasks: [],
+      groupMembers: [],
+      memberDocuments: [],
+      memberUploadLinks: [],
+      invoiceSections: [],
       stays: [],
       stayOccupants: [],
       complianceTasks: [],
@@ -4557,9 +4558,9 @@ export class MemoryDbClient {
     const payloadOverride = parseGstOverridePercent(payload.gstMode, payload.gstOverridePercent);
     const stayOverride =
       payload.gstMode !== "auto" &&
-      payloadOverride === null &&
-      (stay as any).gst_rate_mode &&
-      (stay as any).gst_rate_mode !== "auto"
+        payloadOverride === null &&
+        (stay as any).gst_rate_mode &&
+        (stay as any).gst_rate_mode !== "auto"
         ? parseGstOverridePercent((stay as any).gst_rate_mode, (stay as any).gst_override_percent)
         : null;
     const effectiveOverrideRate = payload.gstMode === "auto" ? null : (payloadOverride ?? stayOverride);
@@ -5304,10 +5305,10 @@ export class MemoryDbClient {
         sourceLabel: "POS / Restaurant Bill",
         reference: String((ord as any).settlement_bill_number || ord.order_number || ord.id),
         party: ord.table_number
-          ? `Table ${ord.table_number}`
+          ? formatTableLabel(ord.table_number)
           : ord.room_number
-          ? `Room ${ord.room_number}`
-          : String(ord.target_type || "Takeaway"),
+            ? `Room ${ord.room_number}`
+            : String(ord.target_type || "Takeaway"),
         paymentMode: String(inferredMode),
         amountPaise: amt,
         recordedAt: String((ord as any).settled_at || ord.updated_at || ord.created_at || "")
@@ -5355,16 +5356,16 @@ export class MemoryDbClient {
         ep.type === "group_advance"
           ? "advance"
           : ep.type === "group_payment" || ep.type === "group_settlement"
-          ? "group_payment"
-          : "external_payment";
+            ? "group_payment"
+            : "external_payment";
       const sourceLabel =
         ep.type === "group_advance"
           ? "Group Advance"
           : ep.type === "group_payment"
-          ? "Group Payment"
-          : ep.type === "group_settlement"
-          ? "Group Settlement"
-          : "Booking Advance / External";
+            ? "Group Payment"
+            : ep.type === "group_settlement"
+              ? "Group Settlement"
+              : "Booking Advance / External";
       collectionEntries.push({
         id: ep.id,
         source: sourceKind,
@@ -5645,7 +5646,7 @@ export class MemoryDbClient {
       .map(o => ({
         id: o.id,
         orderNumber: o.order_number,
-        target: o.room_number ? `Room ${o.room_number}` : o.table_number ? `Table ${o.table_number}` : "Takeaway",
+        target: o.room_number ? `Room ${o.room_number}` : o.table_number ? formatTableLabel(o.table_number) : "Takeaway",
         amountPaise: o.total_paise || 0,
         reason: (o as any).cancel_reason || "Order voided",
         authorizedBy: usersMap.get((o as any).cancelled_by || "") || "Staff",
@@ -8113,8 +8114,8 @@ export class MemoryDbClient {
           gr.status === "checked_in" || gb.status === "checked_in"
             ? "checked_in"
             : ["tentative", "quotation"].includes(gb.status)
-            ? "pending"
-            : "confirmed";
+              ? "pending"
+              : "confirmed";
 
         bars.push({
           id: "bar_grp_" + gr.id,
@@ -8963,11 +8964,15 @@ export class MemoryDbClient {
   // ==========================================
   addRestaurantTable(tableNumber: string, capacity = 4): RestaurantTableRecord {
     this.ensureTables();
-    const existing = (this.data.restaurantTables || []).find(t => t.table_number === String(tableNumber));
+    const cleanNum = String(tableNumber).trim();
+    const existing = (this.data.restaurantTables || []).find(
+      t => t.table_number.toLowerCase() === cleanNum.toLowerCase()
+    );
     if (existing) return existing;
+    const safeSlug = cleanNum.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "table";
     const newTbl: RestaurantTableRecord = {
-      id: "tbl_" + Date.now() + "_" + tableNumber,
-      table_number: String(tableNumber),
+      id: `tbl_${Date.now()}_${safeSlug}`,
+      table_number: cleanNum,
       capacity,
       status: "free",
       current_order_id: null,
@@ -8976,6 +8981,74 @@ export class MemoryDbClient {
     this.data.restaurantTables.push(newTbl);
     this.save();
     return newTbl;
+  }
+
+  updateRestaurantTable(
+    tableIdOrNumber: string,
+    updates: { tableNumber?: string; capacity?: number; section?: string }
+  ): { table: RestaurantTableRecord; oldTableNumber: string } | { error: "not_found" | "empty_name" | "duplicate" } {
+    this.ensureTables();
+    const table = (this.data.restaurantTables || []).find(
+      t => t.id === tableIdOrNumber || t.table_number === tableIdOrNumber
+    );
+    if (!table) return { error: "not_found" };
+
+    const oldTableNumber = table.table_number;
+    const now = new Date().toISOString();
+
+    if (updates.tableNumber !== undefined) {
+      const cleanNum = String(updates.tableNumber).trim();
+      if (!cleanNum) return { error: "empty_name" };
+      const duplicate = this.data.restaurantTables.find(
+        t => t.id !== table.id && String(t.table_number).toLowerCase() === cleanNum.toLowerCase()
+      );
+      if (duplicate) return { error: "duplicate" };
+
+      if (cleanNum !== oldTableNumber) {
+        table.table_number = cleanNum;
+        const openOrderIds = new Set<string>();
+        for (const o of this.data.orders || []) {
+          const isOpen = !["settled", "cancelled", "rejected"].includes(o.status) || o.id === table.current_order_id;
+          if (o.table_number === oldTableNumber && isOpen) {
+            o.table_number = cleanNum;
+            o.updated_at = now;
+            openOrderIds.add(o.id);
+          }
+        }
+        for (const k of this.data.kots || []) {
+          if (
+            k.table_number === oldTableNumber &&
+            (openOrderIds.has(k.order_id) || ["new", "preparing", "ready"].includes(k.status))
+          ) {
+            k.table_number = cleanNum;
+          }
+        }
+        for (const a of (this.data as any).tableAssignments || []) {
+          if (a.table_number === oldTableNumber) {
+            a.table_number = cleanNum;
+          }
+        }
+        for (const r of (this.data as any).tableReservations || []) {
+          if (r.table_number === oldTableNumber) {
+            r.table_number = cleanNum;
+          }
+        }
+      }
+    }
+
+    if (updates.capacity !== undefined && Number.isFinite(Number(updates.capacity))) {
+      table.capacity = Math.min(50, Math.max(1, Math.round(Number(updates.capacity))));
+    }
+    if (updates.section !== undefined) {
+      const cleanSection = String(updates.section).trim();
+      if (cleanSection) {
+        table.section = cleanSection;
+      }
+    }
+
+    table.updated_at = now;
+    this.save();
+    return { table, oldTableNumber };
   }
 
   getDailySalesSummary(targetDate?: string) {
@@ -9313,10 +9386,10 @@ export class MemoryDbClient {
     const groupRoomNumbers =
       inv.group_booking_id && !isSingleRoomBill
         ? (this.data.groupRooms || [])
-            .filter((gr: any) => gr.group_booking_id === inv.group_booking_id && gr.status !== "cancelled")
-            .map((gr: any) => gr.room_number)
-            .filter(Boolean)
-            .join(", ")
+          .filter((gr: any) => gr.group_booking_id === inv.group_booking_id && gr.status !== "cancelled")
+          .map((gr: any) => gr.room_number)
+          .filter(Boolean)
+          .join(", ")
         : "";
     const roomNumber =
       meta?.roomNumber ||
