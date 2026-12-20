@@ -339,7 +339,13 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
 
   it("8. Does not duplicate 2-room group booking in Individual Reservations while keeping rooms locked on calendar/availability", async () => {
     const manager = issueTestSessionCookie("manager");
-    const [roomA, roomB] = db.getRooms();
+    const availInit = await request(app)
+      .get("/api/v1/group-bookings/availability?checkInDate=2027-01-12&checkOutDate=2027-01-14")
+      .set("Cookie", manager.cookie);
+    const freeList = (availInit.body.rooms || []).filter((r: any) => r.available);
+    expect(freeList.length).toBeGreaterThanOrEqual(2);
+    const roomA = { id: freeList[0].roomId };
+    const roomB = { id: freeList[1].roomId };
 
     const createRes = await request(app)
       .post("/api/v1/group-bookings")
@@ -350,8 +356,8 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
         billToType: "lead_guest",
         purpose: "family",
         source: "phone",
-        checkInAt: "2026-12-20T12:00:00+05:30",
-        checkOutAt: "2026-12-22T09:30:00+05:30",
+        checkInAt: "2027-01-12T12:00:00+05:30",
+        checkOutAt: "2027-01-14T09:30:00+05:30",
         advancePaidPaise: 200000,
         paymentMode: "UPI",
         rooms: [{ roomId: roomA.id }, { roomId: roomB.id }]
@@ -379,22 +385,22 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
     const availRes = await request(app)
       .post("/api/v1/reservations/search-availability")
       .set("Cookie", manager.cookie)
-      .send({ checkInDate: "2026-12-20", checkOutDate: "2026-12-22" });
+      .send({ checkInDate: "2027-01-12", checkOutDate: "2027-01-14" });
     expect(availRes.status).toBe(200);
     const availIds = availRes.body.availableRooms.map((r: any) => r.id);
     expect(availIds).not.toContain(roomA.id);
     expect(availIds).not.toContain(roomB.id);
 
     const calRes = await request(app)
-      .get("/api/v1/reservations/calendar?startDate=2026-12-20&endDate=2026-12-22")
+      .get("/api/v1/reservations/calendar?startDate=2027-01-12&endDate=2027-01-14")
       .set("Cookie", manager.cookie);
     expect(calRes.status).toBe(200);
     const rowA = calRes.body.rooms.find((r: any) => r.id === roomA.id);
     const rowB = calRes.body.rooms.find((r: any) => r.id === roomB.id);
-    expect(rowA.dayStatuses["2026-12-20"].status).toBe("reserved");
-    expect(rowA.dayStatuses["2026-12-20"].groupCode).toBe(groupCode);
-    expect(rowB.dayStatuses["2026-12-20"].status).toBe("reserved");
-    expect(rowB.dayStatuses["2026-12-20"].groupCode).toBe(groupCode);
+    expect(rowA.dayStatuses["2027-01-12"].status).toBe("reserved");
+    expect(rowA.dayStatuses["2027-01-12"].groupCode).toBe(groupCode);
+    expect(rowB.dayStatuses["2027-01-12"].status).toBe("reserved");
+    expect(rowB.dayStatuses["2027-01-12"].groupCode).toBe(groupCode);
   });
 
   it("9. Deletes a group booking cleanly and excludes its advance payment from Daily Flash, Daily Closing, and Group Sales reports", async () => {
@@ -769,5 +775,117 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
       .send({ reason: "No longer needed" });
     expect(remRoomRes.status).toBe(200);
     expect(remRoomRes.body.guestSummary.roomsCount).toBe(2);
+  });
+
+  it("12. Individual room checkout (/api/v1/checkout/settle) marks group_rooms and parent group booking checked_out once all rooms depart", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const availRes = await request(app)
+      .get("/api/v1/group-bookings/availability?checkInDate=2027-01-05&checkOutDate=2027-01-06")
+      .set("Cookie", manager.cookie);
+    const freeRooms = (availRes.body.rooms || []).filter((r: any) => r.available);
+    expect(freeRooms.length).toBeGreaterThanOrEqual(2);
+
+    const created = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        leadGuest: { fullName: "Individual Checkout Group", mobile: "9830012345" },
+        billToType: "lead_guest",
+        purpose: "leisure",
+        source: "walk_in",
+        checkInAt: "2027-01-05T12:00:00+05:30",
+        checkOutAt: "2027-01-06T09:30:00+05:30",
+        rooms: [
+          { roomId: freeRooms[0].roomId, appliedRatePaise: 200000, adultsCount: 2 },
+          { roomId: freeRooms[1].roomId, appliedRatePaise: 200000, adultsCount: 2 }
+        ]
+      },
+      manager.userId
+    );
+
+    const checkedIn = checkInGroup(created.group.id, { skipIdReason: "Verified at desk" }, manager.userId);
+    expect(checkedIn.group.status).toBe("checked_in");
+    const stay1 = checkedIn.rooms[0].stay_id;
+    const stay2 = checkedIn.rooms[1].stay_id;
+    expect(stay1).toBeTruthy();
+    expect(stay2).toBeTruthy();
+
+    // Check out ONLY room 1 via /checkout/settle -> group must remain checked_in until room 2 leaves
+    const settle1 = await request(app)
+      .post("/api/v1/checkout/settle")
+      .set("Cookie", manager.cookie)
+      .send({ stayId: stay1, paymentMode: "Cash" });
+    expect(settle1.status).toBe(201);
+
+    const midDetail = await request(app)
+      .get(`/api/v1/group-bookings/${created.group.id}`)
+      .set("Cookie", manager.cookie);
+    expect(midDetail.body.group.status).toBe("checked_in");
+    expect(midDetail.body.rooms.find((r: any) => r.stay_id === stay1).status).toBe("checked_out");
+    expect(midDetail.body.rooms.find((r: any) => r.stay_id === stay2).status).toBe("checked_in");
+
+    // Check out room 2 via /checkout/settle -> whole group booking and reservation flip to checked_out
+    const settle2 = await request(app)
+      .post("/api/v1/checkout/settle")
+      .set("Cookie", manager.cookie)
+      .send({ stayId: stay2, paymentMode: "UPI" });
+    expect(settle2.status).toBe(201);
+
+    const finalDetail = await request(app)
+      .get(`/api/v1/group-bookings/${created.group.id}`)
+      .set("Cookie", manager.cookie);
+    expect(finalDetail.body.group.status).toBe("checked_out");
+    expect(finalDetail.body.rooms.every((r: any) => r.status === "checked_out")).toBe(true);
+
+    const listRes = await request(app)
+      .get("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie);
+    const listed = listRes.body.groups.find((g: any) => g.id === created.group.id);
+    expect(listed?.status).toBe("checked_out");
+  });
+
+  it("13. Auto-heals historical group bookings stuck in checked_in after stays already checked out", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const availRes = await request(app)
+      .get("/api/v1/group-bookings/availability?checkInDate=2027-01-08&checkOutDate=2027-01-09")
+      .set("Cookie", manager.cookie);
+    const freeRooms = (availRes.body.rooms || []).filter((r: any) => r.available);
+
+    const created = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        leadGuest: { fullName: "RK SATYUYA REGRESSION", mobile: "9711566931" },
+        billToType: "lead_guest",
+        purpose: "leisure",
+        source: "walk_in",
+        checkInAt: "2027-01-08T12:00:00+05:30",
+        checkOutAt: "2027-01-09T09:30:00+05:30",
+        rooms: [
+          { roomId: freeRooms[0].roomId, appliedRatePaise: 220000, adultsCount: 2 },
+          { roomId: freeRooms[1].roomId, appliedRatePaise: 220000, adultsCount: 2 }
+        ]
+      },
+      manager.userId
+    );
+    const checkedIn = checkInGroup(created.group.id, { skipIdReason: "Verified" }, manager.userId);
+
+    // Simulate legacy bug state: stays checked out directly while group_booking & group_rooms stayed checked_in
+    for (const r of checkedIn.rooms) {
+      const stay = db.data.stays.find(s => s.id === r.stay_id)!;
+      stay.status = "checked_out";
+      stay.actual_check_out_at = new Date().toISOString();
+      const rm = db.findRoomById(r.room_id)!;
+      rm.status = "available";
+    }
+
+    const listRes = await request(app)
+      .get("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie);
+    expect(listRes.status).toBe(200);
+    const healed = listRes.body.groups.find((g: any) => g.id === created.group.id);
+    expect(healed?.status).toBe("checked_out");
+
+    const gbRow = db.data.groupBookings.find(g => g.id === created.group.id) as any;
+    expect(gbRow.status).toBe("checked_out");
+    expect((db.data.groupRooms || []).filter((r: any) => r.group_booking_id === created.group.id).every((r: any) => r.status === "checked_out")).toBe(true);
   });
 });

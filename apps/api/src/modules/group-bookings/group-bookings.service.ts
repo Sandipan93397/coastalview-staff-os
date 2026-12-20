@@ -837,6 +837,9 @@ export function listGroupBookings(filters: {
   billToType?: string;
 }) {
   ensureGroupCollections();
+  if (db.reconcileGroupBookingStatuses()) {
+    db.save();
+  }
   const list = db.data.groupBookings
     .filter(g => Boolean((g as any).group_code))
     .map(g => {
@@ -902,6 +905,9 @@ export function listGroupBookings(filters: {
 
 export function getGroupBookingDetail(groupId: string) {
   ensureGroupCollections();
+  if (db.reconcileGroupBookingStatuses()) {
+    db.save();
+  }
   const gb = db.data.groupBookings.find(g => g.id === groupId || (g as any).group_code === groupId) as any;
   if (!gb) throw new Error("Group booking not found.");
   const leadGuest = db.findGuestById(gb.lead_guest_id);
@@ -2266,9 +2272,13 @@ export function checkOutGroup(
   if (remainingAfter.length > 0) {
     for (const r of targetRooms) {
       r.status = "checked_out";
-      if (r.stay_id) {
-        const stay = db.data.stays.find(s => s.id === r.stay_id);
-        if (stay) {
+      for (const stay of db.data.stays || []) {
+        const matchesRoomStay =
+          (r.stay_id && stay.id === r.stay_id) ||
+          ((stay.group_booking_id === groupId || (gb.reservation_id && stay.reservation_id === gb.reservation_id)) &&
+            stay.room_id === r.room_id &&
+            stay.status === "active");
+        if (matchesRoomStay) {
           stay.status = "checked_out";
           stay.actual_check_out_at = nowIso;
         }
@@ -2412,9 +2422,13 @@ export function checkOutGroup(
   // Release rooms, close stays, sync reservationRooms & groupMembers
   for (const r of targetRooms) {
     r.status = "checked_out";
-    if (r.stay_id) {
-      const stay = db.data.stays.find(s => s.id === r.stay_id);
-      if (stay) {
+    for (const stay of db.data.stays || []) {
+      const matchesRoomStay =
+        (r.stay_id && stay.id === r.stay_id) ||
+        ((stay.group_booking_id === groupId || (gb.reservation_id && stay.reservation_id === gb.reservation_id)) &&
+          stay.room_id === r.room_id &&
+          stay.status === "active");
+      if (matchesRoomStay) {
         stay.status = "checked_out";
         stay.actual_check_out_at = nowIso;
       }
@@ -2514,6 +2528,9 @@ export function checkOutGroup(
 
 export function getGroupCalendarBars(startDate: string, endDate: string) {
   ensureGroupCollections();
+  if (db.reconcileGroupBookingStatuses()) {
+    db.save();
+  }
   return db.data.groupBookings
     .filter(g => {
       const gb = g as any;

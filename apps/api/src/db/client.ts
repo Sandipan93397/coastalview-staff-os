@@ -1597,10 +1597,229 @@ export class MemoryDbClient {
   }
 
   /**
+   * Reconciles group_bookings and group_rooms against stays, reservations, and invoices.
+   * Returns true if any record was modified so read paths only save on actual repairs.
+   */
+  public reconcileGroupBookingStatuses(): boolean {
+    const now = new Date().toISOString();
+    const resRooms = this.data.reservationRooms || [];
+    const reservations = this.data.reservations || [];
+    const stays = this.data.stays || [];
+    const stayOccupants = this.data.stayOccupants || [];
+    const groupBookings = this.data.groupBookings || [];
+    const groupRooms = (this.data as any).groupRooms || [];
+    const groupMembers = (this.data as any).groupMembers || [];
+    const invoices = this.data.invoices || [];
+    let changed = false;
+
+    for (const gb of groupBookings as any[]) {
+      if (!gb.group_code || ["cancelled", "quotation", "checked_out"].includes(gb.status)) continue;
+
+      const gbRooms = groupRooms.filter((gr: any) => gr.group_booking_id === gb.id && gr.status !== "cancelled");
+      if (gbRooms.length === 0) continue;
+
+      const linkedRes = gb.reservation_id
+        ? reservations.find(r => r.id === gb.reservation_id)
+        : reservations.find(r => r.booking_reference === gb.group_code);
+      const hasGroupInvoice = invoices.some(
+        (inv: any) => inv.group_booking_id === gb.id && inv.checkout_type === "group"
+      );
+
+      const gbStayIds = new Set(gbRooms.map((gr: any) => gr.stay_id).filter(Boolean));
+      const matchingGroupStays = (stays as any[]).filter(s => {
+        if (gbStayIds.has(s.id) || s.group_booking_id === gb.id) return true;
+        if (gb.reservation_id && s.reservation_id === gb.reservation_id) return true;
+        if (linkedRes && s.reservation_id === linkedRes.id) return true;
+        if (!gb.lead_guest_id) return false;
+        const occ = stayOccupants.find(o => o.stay_id === s.id && (o.role === "Lead" || o.role === "lead"))
+          || stayOccupants.find(o => o.stay_id === s.id);
+        return Boolean(
+          occ?.guest_id === gb.lead_guest_id &&
+          gbRooms.some((gr: any) => gr.room_id === s.room_id && String(gr.check_in_at || "").slice(0, 10) === s.check_in_date)
+        );
+      });
+
+      const hasGroupCheckoutEvidence =
+        hasGroupInvoice ||
+        (linkedRes && linkedRes.status === "checked_out");
+
+      for (const gr of gbRooms as any[]) {
+        if (gr.status === "checked_out") continue;
+
+        const roomStays = matchingGroupStays.filter(
+          (s: any) => (gr.stay_id && s.id === gr.stay_id) || s.room_id === gr.room_id
+        );
+        const hasActiveRoomStay = roomStays.some((s: any) => s.status === "active");
+        if (hasActiveRoomStay && !hasGroupInvoice) continue;
+
+        const roomStayCheckedOut = roomStays.some((s: any) => s.status === "checked_out");
+        const rrCheckedOut = Boolean(
+          linkedRes &&
+          resRooms.some(rr => rr.reservation_id === linkedRes.id && rr.room_id === gr.room_id && rr.status === "checked_out")
+        );
+        const roomInvoiceIssued = invoices.some(
+          (inv: any) => inv.group_booking_id === gb.id && inv.room_number && String(inv.room_number) === String(gr.room_number)
+        );
+        // Also catch historical room stays checked out without stay.group_booking_id/reservation_id link
+        const unlinkedCheckedOutStay = (stays as any[]).some(
+          s =>
+            s.room_id === gr.room_id &&
+            s.status === "checked_out" &&
+            s.check_in_date === String(gr.check_in_at || gb.check_in_at || "").slice(0, 10) &&
+            !(stays as any[]).some(act => act.room_id === gr.room_id && act.status === "active" && act.check_in_date === s.check_in_date)
+        );
+
+        if (
+          hasGroupCheckoutEvidence ||
+          roomStayCheckedOut ||
+          rrCheckedOut ||
+          roomInvoiceIssued ||
+          ((gb.status === "checked_in" || gb.status === "partly_checked_in") && unlinkedCheckedOutStay)
+        ) {
+          gr.status = "checked_out";
+          changed = true;
+          for (const m of groupMembers as any[]) {
+            if (
+              m.group_booking_id === gb.id &&
+              (m.room_id === gr.room_id || String(m.room_number) === String(gr.room_number)) &&
+              m.arrival_status !== "checked_out"
+            ) {
+              m.arrival_status = "checked_out";
+              if (!m.checked_out_at) m.checked_out_at = now;
+            }
+          }
+        }
+      }
+
+      if (hasGroupInvoice) {
+        for (const s of matchingGroupStays) {
+          if (s.status === "active") {
+            s.status = "checked_out";
+            s.actual_check_out_at = s.actual_check_out_at || now;
+            changed = true;
+          }
+        }
+      }
+
+      if (hasGroupInvoice || gbRooms.every((gr: any) => gr.status === "checked_out")) {
+        const prevStatus = gb.status;
+        gb.status = "checked_out";
+        gb.updated_at = now;
+        if (linkedRes && linkedRes.status !== "cancelled") {
+          linkedRes.status = "checked_out";
+          linkedRes.updated_at = now;
+        }
+        if (!this.data.groupStatusHistory) this.data.groupStatusHistory = [];
+        this.data.groupStatusHistory.push({
+          id: "gsh_" + crypto.randomUUID(),
+          group_booking_id: gb.id,
+          from_status: prevStatus,
+          to_status: "checked_out",
+          changed_by: "system:reconcile",
+          reason: "Synchronized group status to checked_out after all rooms completed check-out",
+          created_at: now
+        });
+        changed = true;
+      }
+    }
+
+    return changed;
+  }
+
+  /**
+   * Syncs group_rooms, group_members, and parent group_bookings when an individual stay checks out.
+   */
+  public syncGroupCheckoutForStay(
+    stay: StayRecord,
+    nowIso: string,
+    staffUserId?: string,
+    linkedReservationIds?: Set<string>
+  ): void {
+    const groupBookings = this.data.groupBookings || [];
+    const groupRooms = (this.data as any).groupRooms || [];
+    const groupMembers = (this.data as any).groupMembers || [];
+    const affectedGroupIds = new Set<string>();
+
+    for (const gr of groupRooms as any[]) {
+      if (gr.status === "cancelled") continue;
+      const parentGb = groupBookings.find((g: any) => g.id === gr.group_booking_id) as any;
+      const matchesStay =
+        gr.stay_id === stay.id ||
+        ((stay as any).group_booking_id && gr.group_booking_id === (stay as any).group_booking_id && gr.room_id === stay.room_id) ||
+        (parentGb?.reservation_id &&
+          ((stay as any).reservation_id === parentGb.reservation_id ||
+            linkedReservationIds?.has(parentGb.reservation_id)) &&
+          gr.room_id === stay.room_id);
+
+      if (!matchesStay) continue;
+
+      if (!gr.stay_id) gr.stay_id = stay.id;
+      if (gr.status !== "checked_out") {
+        gr.status = "checked_out";
+      }
+      for (const m of groupMembers as any[]) {
+        if (
+          m.group_booking_id === gr.group_booking_id &&
+          (m.room_id === stay.room_id || String(m.room_number) === String(stay.room_number))
+        ) {
+          m.arrival_status = "checked_out";
+          m.checked_out_at = m.checked_out_at || nowIso;
+        }
+      }
+      affectedGroupIds.add(gr.group_booking_id);
+    }
+
+    for (const gbId of affectedGroupIds) {
+      const gb = groupBookings.find((g: any) => g.id === gbId) as any;
+      if (!gb || !gb.group_code || ["cancelled", "checked_out"].includes(gb.status)) continue;
+
+      const gbRooms = groupRooms.filter((gr: any) => gr.group_booking_id === gbId && gr.status !== "cancelled");
+      if (gbRooms.length === 0) continue;
+
+      const allCheckedOut = gbRooms.every((gr: any) => gr.status === "checked_out");
+      if (!allCheckedOut) continue;
+
+      const hasOtherActiveStay = (this.data.stays || []).some(
+        (s: any) =>
+          s.status === "active" &&
+          s.id !== stay.id &&
+          (gbRooms.some((gr: any) => gr.stay_id === s.id) ||
+            s.group_booking_id === gbId ||
+            (gb.reservation_id && s.reservation_id === gb.reservation_id))
+      );
+      if (hasOtherActiveStay) continue;
+
+      const prevStatus = gb.status;
+      gb.status = "checked_out";
+      gb.updated_at = nowIso;
+
+      if (gb.reservation_id) {
+        const linkedRes = (this.data.reservations || []).find(r => r.id === gb.reservation_id);
+        if (linkedRes && linkedRes.status !== "cancelled") {
+          linkedRes.status = "checked_out";
+          linkedRes.updated_at = nowIso;
+        }
+      }
+
+      if (!this.data.groupStatusHistory) this.data.groupStatusHistory = [];
+      this.data.groupStatusHistory.push({
+        id: "gsh_" + crypto.randomUUID(),
+        group_booking_id: gbId,
+        from_status: prevStatus,
+        to_status: "checked_out",
+        changed_by: staffUserId || "system",
+        reason: `All ${gbRooms.length} room(s) checked out (final room ${stay.room_number})`,
+        created_at: nowIso
+      });
+    }
+  }
+
+  /**
    * Reconciles stale reservation / reservation_room statuses against active or
    * checked-out stays, group bookings, and online booking requests.
    */
   public reconcileReservationStatuses(): void {
+    this.reconcileGroupBookingStatuses();
     const now = new Date().toISOString();
     const resRooms = this.data.reservationRooms || [];
     const reservations = this.data.reservations || [];
@@ -4758,6 +4977,7 @@ export class MemoryDbClient {
         ob.updated_at = today.toISOString();
       }
     }
+    this.syncGroupCheckoutForStay(stay, today.toISOString(), staffUserId, linkedReservationIds);
     if (reminderCancelHook) {
       try {
         reminderCancelHook(stay.id, "guest_checked_out");
@@ -5300,8 +5520,8 @@ export class MemoryDbClient {
         party: ord.table_number
           ? formatTableLabel(ord.table_number)
           : ord.room_number
-          ? `Room ${ord.room_number}`
-          : String(ord.target_type || "Takeaway"),
+            ? `Room ${ord.room_number}`
+            : String(ord.target_type || "Takeaway"),
         paymentMode: String(inferredMode),
         amountPaise: amt,
         recordedAt: String((ord as any).settled_at || ord.updated_at || ord.created_at || "")
