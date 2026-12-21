@@ -17,7 +17,7 @@ async function shutdown(signal: string, code = 0) {
   await routingDispatcher.stop().catch(() => {});
   await Promise.race([
     closePostgresRuntimeStore(db).catch(() => {}),
-    new Promise<void>(resolve => setTimeout(resolve, 3000))
+    new Promise<void>(resolve => setTimeout(resolve, 8500))
   ]);
   process.exit(code);
 }

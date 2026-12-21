@@ -342,80 +342,94 @@ async function hydrateFromPostgres(targetDb: MemoryDbClient, client: pg.PoolClie
     targetDb.data.auditLogs = mergeById(targetDb.data.auditLogs, pgAudits);
   }
 
-  if (invRes.rows.length > 0 && !loadedKeys.has("invoices")) {
-    const pgInvoices = invRes.rows.map((inv: any) => {
-      const parsedItems = typeof inv.items === "string"
-        ? (() => { try { return JSON.parse(inv.items); } catch { return []; } })()
-        : (inv.items || []);
-      return {
-        ...inv,
-        sequence_number: Number(inv.sequence_number ?? 0),
-        nights: Number(inv.nights ?? 0),
-        items: parsedItems,
-        subtotal_paise: Number(inv.subtotal_paise ?? 0),
-        cgst_paise: Number(inv.cgst_paise ?? 0),
-        sgst_paise: Number(inv.sgst_paise ?? 0),
-        igst_paise: Number(inv.igst_paise ?? 0),
-        advance_paise: Number(inv.advance_paise ?? 0),
-        guest_charges_paise: Number(inv.guest_charges_paise ?? 0),
-        cancellation_charges_paise: Number(inv.cancellation_charges_paise ?? 0),
-        total_receipt_paise: Number(inv.total_receipt_paise ?? inv.total_paise ?? 0),
-        total_paise: Number(inv.total_paise ?? inv.total_receipt_paise ?? 0),
-        amount_in_words: inv.amount_in_words ?? inv.total_in_words,
-        created_at: toIsoRequired(inv.created_at)
-      };
-    });
-    for (const inv of pgInvoices) syncedInvoiceIds.add(inv.id);
-    targetDb.data.invoices = mergeById(targetDb.data.invoices, pgInvoices);
+  if (invRes.rows.length > 0) {
+    for (const inv of invRes.rows as any[]) {
+      if (inv?.id) syncedInvoiceIds.add(String(inv.id));
+    }
+    if (!loadedKeys.has("invoices")) {
+      const pgInvoices = invRes.rows.map((inv: any) => {
+        const parsedItems = typeof inv.items === "string"
+          ? (() => { try { return JSON.parse(inv.items); } catch { return []; } })()
+          : (inv.items || []);
+        return {
+          ...inv,
+          sequence_number: Number(inv.sequence_number ?? 0),
+          nights: Number(inv.nights ?? 0),
+          items: parsedItems,
+          subtotal_paise: Number(inv.subtotal_paise ?? 0),
+          cgst_paise: Number(inv.cgst_paise ?? 0),
+          sgst_paise: Number(inv.sgst_paise ?? 0),
+          igst_paise: Number(inv.igst_paise ?? 0),
+          advance_paise: Number(inv.advance_paise ?? 0),
+          guest_charges_paise: Number(inv.guest_charges_paise ?? 0),
+          cancellation_charges_paise: Number(inv.cancellation_charges_paise ?? 0),
+          total_receipt_paise: Number(inv.total_receipt_paise ?? inv.total_paise ?? 0),
+          total_paise: Number(inv.total_paise ?? inv.total_receipt_paise ?? 0),
+          amount_in_words: inv.amount_in_words ?? inv.total_in_words,
+          created_at: toIsoRequired(inv.created_at)
+        };
+      });
+      targetDb.data.invoices = mergeById(targetDb.data.invoices, pgInvoices);
+    }
   }
 
-  if (payRes.rows.length > 0 && !loadedKeys.has("externalPayments")) {
-    const pgPayments = payRes.rows.map((p: any) => ({
-      ...p,
-      amount_paise: Number(p.amount_paise ?? 0),
-      verified: Boolean(p.verified),
-      created_at: toIsoRequired(p.created_at)
-    }));
-    for (const p of pgPayments) syncedPaymentIds.add(p.id);
-    targetDb.data.externalPayments = mergeById(targetDb.data.externalPayments, pgPayments);
+  if (payRes.rows.length > 0) {
+    for (const p of payRes.rows as any[]) {
+      if (p?.id) syncedPaymentIds.add(String(p.id));
+    }
+    if (!loadedKeys.has("externalPayments")) {
+      const pgPayments = payRes.rows.map((p: any) => ({
+        ...p,
+        amount_paise: Number(p.amount_paise ?? 0),
+        verified: Boolean(p.verified),
+        created_at: toIsoRequired(p.created_at)
+      }));
+      targetDb.data.externalPayments = mergeById(targetDb.data.externalPayments, pgPayments);
+    }
   }
 
-  // 3. Fallback hydration from core PMS/POS relational tables when snapshot has not been written yet
-  if (!loadedKeys.has("rooms")) {
+  // 3. Fallback hydration from core PMS/POS relational tables when any collection snapshot is absent
+  const missingRoomTypes = !loadedKeys.has("roomTypes");
+  const missingRooms = !loadedKeys.has("rooms");
+  const missingGuests = !loadedKeys.has("guests");
+  const missingReservations = !loadedKeys.has("reservations");
+  const missingReservationRooms = !loadedKeys.has("reservationRooms");
+  const missingStays = !loadedKeys.has("stays");
+  if (missingRoomTypes || missingRooms || missingGuests || missingReservations || missingReservationRooms || missingStays) {
     const [rtRes, rmRes, gstRes, resvRes, rrRes, stayRes] = await Promise.all([
-      client.query(`SELECT * FROM room_types`),
-      client.query(`SELECT * FROM rooms`),
-      client.query(`SELECT * FROM guests`),
-      client.query(`SELECT * FROM reservations`),
-      client.query(`SELECT * FROM reservation_rooms`),
-      client.query(`SELECT * FROM stays`)
+      missingRoomTypes ? client.query(`SELECT * FROM room_types`) : Promise.resolve({ rows: [] }),
+      missingRooms ? client.query(`SELECT * FROM rooms`) : Promise.resolve({ rows: [] }),
+      missingGuests ? client.query(`SELECT * FROM guests`) : Promise.resolve({ rows: [] }),
+      missingReservations ? client.query(`SELECT * FROM reservations`) : Promise.resolve({ rows: [] }),
+      missingReservationRooms ? client.query(`SELECT * FROM reservation_rooms`) : Promise.resolve({ rows: [] }),
+      missingStays ? client.query(`SELECT * FROM stays`) : Promise.resolve({ rows: [] })
     ]);
-    if (rtRes.rows.length > 0) targetDb.data.roomTypes = rtRes.rows;
-    if (rmRes.rows.length > 0) {
+    if (missingRoomTypes && rtRes.rows.length > 0) targetDb.data.roomTypes = rtRes.rows;
+    if (missingRooms && rmRes.rows.length > 0) {
       targetDb.data.rooms = rmRes.rows.map((r: any) => ({
         ...r,
         created_at: toIsoRequired(r.updated_at),
         updated_at: toIsoRequired(r.updated_at)
       }));
     }
-    if (gstRes.rows.length > 0) {
+    if (missingGuests && gstRes.rows.length > 0) {
       targetDb.data.guests = gstRes.rows.map((g: any) => ({ ...g, created_at: toIsoRequired(g.created_at) }));
     }
-    if (resvRes.rows.length > 0) {
+    if (missingReservations && resvRes.rows.length > 0) {
       targetDb.data.reservations = resvRes.rows.map((r: any) => ({
         ...r,
         created_at: toIsoRequired(r.created_at),
         updated_at: toIsoRequired(r.updated_at)
       }));
     }
-    if (rrRes.rows.length > 0) {
+    if (missingReservationRooms && rrRes.rows.length > 0) {
       targetDb.data.reservationRooms = rrRes.rows.map((rr: any) => ({
         ...rr,
         gst_rate_percent: Number(rr.gst_rate_percent ?? 5),
         created_at: toIsoRequired(rr.created_at)
       }));
     }
-    if (stayRes.rows.length > 0) {
+    if (missingStays && stayRes.rows.length > 0) {
       targetDb.data.stays = stayRes.rows.map((s: any) => ({
         ...s,
         rent_per_night_paise: Number(s.rate_per_night_paise ?? 0),
@@ -444,15 +458,50 @@ async function syncChangedRow(
   rowKey: string,
   sql: string,
   params: any[],
-  pendingCommits: Array<() => void>
+  pendingCommits: Array<() => void>,
+  isolateWithSavepoint = false
 ): Promise<void> {
   const rowMap = getSyncedRowMap(table);
   const sig = JSON.stringify(params);
   if (rowMap.get(rowKey) === sig) return;
-  await client.query(sql, params);
-  pendingCommits.push(() => {
-    rowMap.set(rowKey, sig);
-  });
+  if (!isolateWithSavepoint) {
+    await client.query(sql, params);
+    pendingCommits.push(() => {
+      rowMap.set(rowKey, sig);
+    });
+    return;
+  }
+  const sp = `sp_${table}_${rowKey}`.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 60);
+  await client.query(`SAVEPOINT ${sp}`);
+  try {
+    await client.query(sql, params);
+    await client.query(`RELEASE SAVEPOINT ${sp}`);
+    pendingCommits.push(() => {
+      rowMap.set(rowKey, sig);
+    });
+  } catch (err) {
+    await client.query(`ROLLBACK TO SAVEPOINT ${sp}`).catch(() => {});
+    console.warn(`[PG-Store] Relational row sync skipped (${table}:${rowKey}): ${(err as Error)?.message || String(err)}`);
+  }
+}
+
+async function withMirrorSavepoint(
+  client: pg.PoolClient,
+  label: string,
+  fn: (localCommits: Array<() => void>) => Promise<void>,
+  pendingCommits: Array<() => void>
+): Promise<void> {
+  const sp = `sp_${label.replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 56)}`;
+  const localCommits: Array<() => void> = [];
+  await client.query(`SAVEPOINT ${sp}`);
+  try {
+    await fn(localCommits);
+    await client.query(`RELEASE SAVEPOINT ${sp}`);
+    pendingCommits.push(...localCommits);
+  } catch (err) {
+    await client.query(`ROLLBACK TO SAVEPOINT ${sp}`).catch(() => {});
+    console.warn(`[PG-Store] Relational mirror section '${label}' skipped: ${(err as Error)?.message || String(err)}`);
+  }
 }
 
 async function syncRelationalTables(
@@ -469,482 +518,628 @@ async function syncRelationalTables(
   const validReservationIds = new Set(targetDb.data.reservations.map(r => r.id));
 
   if (dirtyKeys.has("roles")) {
-    for (const r of targetDb.data.roles) {
-      await syncChangedRow(
-        client,
-        "roles",
-        String(r.id),
-        `INSERT INTO roles (id, name, description, created_at)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (name) DO NOTHING`,
-        [r.id, r.name, r.description ?? null, toIsoRequired(r.created_at)],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "roles_sync",
+      async (localCommits) => {
+        for (const r of targetDb.data.roles) {
+          await syncChangedRow(
+            client,
+            "roles",
+            String(r.id),
+            `INSERT INTO roles (id, name, description, created_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (name) DO NOTHING`,
+            [r.id, r.name, r.description ?? null, toIsoRequired(r.created_at)],
+            localCommits
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("permissions")) {
-    for (const p of targetDb.data.permissions) {
-      await syncChangedRow(
-        client,
-        "permissions",
-        String(p.id),
-        `INSERT INTO permissions (id, code, description)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (code) DO NOTHING`,
-        [p.id, p.code, p.description ?? null],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "permissions_sync",
+      async (localCommits) => {
+        for (const p of targetDb.data.permissions) {
+          await syncChangedRow(
+            client,
+            "permissions",
+            String(p.id),
+            `INSERT INTO permissions (id, code, description)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (code) DO NOTHING`,
+            [p.id, p.code, p.description ?? null],
+            localCommits
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("users")) {
-    for (const u of targetDb.data.users) {
-      if (!validRoleIds.has(u.role_id)) continue;
-      await syncChangedRow(
-        client,
-        "users",
-        String(u.id),
-        `INSERT INTO users (
-           id, username, email, mobile, full_name, role_id, lead_cook, password_hash, password_history,
-           pin_hash, must_change_password, temp_password_expires_at, require_2fa_setup, totp_enabled,
-           totp_secret, pending_totp_secret, totp_recovery_codes, is_demo, is_active,
-           failed_login_count, locked_until, failed_pin_count, pin_locked_until, last_login_at,
-           created_at, updated_at
-         ) VALUES (
-           $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,
-           $10,$11,$12,$13,$14,
-           $15,$16,$17::jsonb,$18,$19,
-           $20,$21,$22,$23,$24,
-           $25,$26
-         )
-         ON CONFLICT (id) DO UPDATE SET
-           username = EXCLUDED.username,
-           email = EXCLUDED.email,
-           mobile = EXCLUDED.mobile,
-           full_name = EXCLUDED.full_name,
-           role_id = EXCLUDED.role_id,
-           lead_cook = EXCLUDED.lead_cook,
-           password_hash = EXCLUDED.password_hash,
-           password_history = EXCLUDED.password_history,
-           pin_hash = EXCLUDED.pin_hash,
-           must_change_password = EXCLUDED.must_change_password,
-           temp_password_expires_at = EXCLUDED.temp_password_expires_at,
-           require_2fa_setup = EXCLUDED.require_2fa_setup,
-           totp_enabled = EXCLUDED.totp_enabled,
-           totp_secret = EXCLUDED.totp_secret,
-           pending_totp_secret = EXCLUDED.pending_totp_secret,
-           totp_recovery_codes = EXCLUDED.totp_recovery_codes,
-           is_demo = EXCLUDED.is_demo,
-           is_active = EXCLUDED.is_active,
-           failed_login_count = EXCLUDED.failed_login_count,
-           locked_until = EXCLUDED.locked_until,
-           failed_pin_count = EXCLUDED.failed_pin_count,
-           pin_locked_until = EXCLUDED.pin_locked_until,
-           last_login_at = EXCLUDED.last_login_at,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          u.id,
-          u.username,
-          u.email,
-          u.mobile ?? null,
-          u.full_name,
-          u.role_id,
-          Boolean(u.lead_cook),
-          u.password_hash,
-          JSON.stringify(u.password_history ?? []),
-          u.pin_hash ?? null,
-          Boolean(u.must_change_password),
-          toIsoOrNull(u.temp_password_expires_at),
-          Boolean(u.require_2fa_setup),
-          Boolean(u.totp_enabled),
-          u.totp_secret ?? null,
-          u.pending_totp_secret ?? null,
-          JSON.stringify(u.totp_recovery_codes ?? []),
-          Boolean(u.is_demo),
-          u.is_active !== false,
-          Number(u.failed_login_count ?? 0),
-          toIsoOrNull(u.locked_until),
-          Number(u.failed_pin_count ?? 0),
-          toIsoOrNull(u.pin_locked_until),
-          toIsoOrNull(u.last_login_at),
-          toIsoRequired(u.created_at),
-          toIsoRequired(u.updated_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "users_sync",
+      async (localCommits) => {
+        for (const u of targetDb.data.users) {
+          if (!validRoleIds.has(u.role_id)) continue;
+          await syncChangedRow(
+            client,
+            "users",
+            String(u.id),
+            `INSERT INTO users (
+               id, username, email, mobile, full_name, role_id, lead_cook, password_hash, password_history,
+               pin_hash, must_change_password, temp_password_expires_at, require_2fa_setup, totp_enabled,
+               totp_secret, pending_totp_secret, totp_recovery_codes, is_demo, is_active,
+               failed_login_count, locked_until, failed_pin_count, pin_locked_until, last_login_at,
+               created_at, updated_at
+             ) VALUES (
+               $1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,
+               $10,$11,$12,$13,$14,
+               $15,$16,$17::jsonb,$18,$19,
+               $20,$21,$22,$23,$24,
+               $25,$26
+             )
+             ON CONFLICT (id) DO UPDATE SET
+               username = EXCLUDED.username,
+               email = EXCLUDED.email,
+               mobile = EXCLUDED.mobile,
+               full_name = EXCLUDED.full_name,
+               role_id = EXCLUDED.role_id,
+               lead_cook = EXCLUDED.lead_cook,
+               password_hash = EXCLUDED.password_hash,
+               password_history = EXCLUDED.password_history,
+               pin_hash = EXCLUDED.pin_hash,
+               must_change_password = EXCLUDED.must_change_password,
+               temp_password_expires_at = EXCLUDED.temp_password_expires_at,
+               require_2fa_setup = EXCLUDED.require_2fa_setup,
+               totp_enabled = EXCLUDED.totp_enabled,
+               totp_secret = EXCLUDED.totp_secret,
+               pending_totp_secret = EXCLUDED.pending_totp_secret,
+               totp_recovery_codes = EXCLUDED.totp_recovery_codes,
+               is_demo = EXCLUDED.is_demo,
+               is_active = EXCLUDED.is_active,
+               failed_login_count = EXCLUDED.failed_login_count,
+               locked_until = EXCLUDED.locked_until,
+               failed_pin_count = EXCLUDED.failed_pin_count,
+               pin_locked_until = EXCLUDED.pin_locked_until,
+               last_login_at = EXCLUDED.last_login_at,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              u.id,
+              u.username,
+              u.email,
+              u.mobile ?? null,
+              u.full_name,
+              u.role_id,
+              Boolean(u.lead_cook),
+              u.password_hash,
+              JSON.stringify(u.password_history ?? []),
+              u.pin_hash ?? null,
+              Boolean(u.must_change_password),
+              toIsoOrNull(u.temp_password_expires_at),
+              Boolean(u.require_2fa_setup),
+              Boolean(u.totp_enabled),
+              u.totp_secret ?? null,
+              u.pending_totp_secret ?? null,
+              JSON.stringify(u.totp_recovery_codes ?? []),
+              Boolean(u.is_demo),
+              u.is_active !== false,
+              Number(u.failed_login_count ?? 0),
+              toIsoOrNull(u.locked_until),
+              Number(u.failed_pin_count ?? 0),
+              toIsoOrNull(u.pin_locked_until),
+              toIsoOrNull(u.last_login_at),
+              toIsoRequired(u.created_at),
+              toIsoRequired(u.updated_at)
+            ],
+            localCommits,
+            true
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("userSessions")) {
-    for (const s of targetDb.data.userSessions) {
-      if (!validUserIds.has(s.user_id)) continue;
-      await syncChangedRow(
-        client,
-        "user_sessions",
-        String(s.id),
-        `INSERT INTO user_sessions (
-           id, user_id, token_hash, device_id, device_key, login_type, user_agent, ip_address,
-           is_revoked, expires_at, idle_expires_at, absolute_expires_at, created_at, last_active_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-         ON CONFLICT (id) DO UPDATE SET
-           is_revoked = EXCLUDED.is_revoked,
-           idle_expires_at = EXCLUDED.idle_expires_at,
-           last_active_at = EXCLUDED.last_active_at`,
-        [
-          s.id,
-          s.user_id,
-          s.token_hash,
-          s.device_id ?? null,
-          s.device_key ?? null,
-          s.login_type || "password",
-          s.user_agent ?? null,
-          s.ip_address ?? null,
-          Boolean(s.is_revoked),
-          toIsoRequired(s.expires_at),
-          toIsoOrNull(s.idle_expires_at),
-          toIsoOrNull(s.absolute_expires_at),
-          toIsoRequired(s.created_at),
-          toIsoRequired(s.last_active_at || s.last_activity_at || s.created_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "user_sessions_sync",
+      async (localCommits) => {
+        for (const s of targetDb.data.userSessions) {
+          if (!validUserIds.has(s.user_id)) continue;
+          await syncChangedRow(
+            client,
+            "user_sessions",
+            String(s.id),
+            `INSERT INTO user_sessions (
+               id, user_id, token_hash, device_id, device_key, login_type, user_agent, ip_address,
+               is_revoked, expires_at, idle_expires_at, absolute_expires_at, created_at, last_active_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+             ON CONFLICT (id) DO UPDATE SET
+               is_revoked = EXCLUDED.is_revoked,
+               idle_expires_at = EXCLUDED.idle_expires_at,
+               last_active_at = EXCLUDED.last_active_at`,
+            [
+              s.id,
+              s.user_id,
+              s.token_hash,
+              s.device_id ?? null,
+              s.device_key ?? null,
+              s.login_type || "password",
+              s.user_agent ?? null,
+              s.ip_address ?? null,
+              Boolean(s.is_revoked),
+              toIsoRequired(s.expires_at),
+              toIsoOrNull(s.idle_expires_at),
+              toIsoOrNull(s.absolute_expires_at),
+              toIsoRequired(s.created_at),
+              toIsoRequired(s.last_active_at || s.last_activity_at || s.created_at)
+            ],
+            localCommits,
+            true
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("staffShifts")) {
-    for (const sh of targetDb.data.staffShifts as any[]) {
-      const sid = sh.staff_id || sh.user_id;
-      if (!sid || !validUserIds.has(sid)) continue;
-      const u = targetDb.data.users.find(x => x.id === sid);
-      const roleName = sh.role || targetDb.data.roles.find(r => r.id === u?.role_id)?.name || "staff";
-      await syncChangedRow(
-        client,
-        "staff_shifts",
-        String(sid),
-        `INSERT INTO staff_shifts (id, user_id, staff_id, staff_name, role, on_duty, shift_start, shift_end, updated_at)
-         VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8)
-         ON CONFLICT (staff_id) DO UPDATE SET
-           on_duty = EXCLUDED.on_duty,
-           shift_start = EXCLUDED.shift_start,
-           shift_end = EXCLUDED.shift_end,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          sh.id || `shf_${sid}`,
-          sid,
-          sh.staff_name || u?.full_name || "Staff",
-          roleName,
-          Boolean(sh.on_duty),
-          toIsoOrNull(sh.shift_start || sh.started_at),
-          toIsoOrNull(sh.shift_end || sh.ended_at),
-          toIsoRequired(sh.updated_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "staff_shifts_sync",
+      async (localCommits) => {
+        for (const sh of targetDb.data.staffShifts as any[]) {
+          const sid = sh.staff_id || sh.user_id;
+          if (!sid || !validUserIds.has(sid)) continue;
+          const u = targetDb.data.users.find(x => x.id === sid);
+          const roleName = sh.role || targetDb.data.roles.find(r => r.id === u?.role_id)?.name || "staff";
+          await syncChangedRow(
+            client,
+            "staff_shifts",
+            String(sid),
+            `INSERT INTO staff_shifts (id, user_id, staff_id, staff_name, role, on_duty, shift_start, shift_end, updated_at)
+             VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT (staff_id) DO UPDATE SET
+               on_duty = EXCLUDED.on_duty,
+               shift_start = EXCLUDED.shift_start,
+               shift_end = EXCLUDED.shift_end,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              sh.id || `shf_${sid}`,
+              sid,
+              sh.staff_name || u?.full_name || "Staff",
+              roleName,
+              Boolean(sh.on_duty),
+              toIsoOrNull(sh.shift_start || sh.started_at),
+              toIsoOrNull(sh.shift_end || sh.ended_at),
+              toIsoRequired(sh.updated_at)
+            ],
+            localCommits,
+            true
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("staffStatuses")) {
-    for (const st of targetDb.data.staffStatuses as any[]) {
-      if (!st.user_id || !validUserIds.has(st.user_id)) continue;
-      await syncChangedRow(
-        client,
-        "staff_statuses",
-        String(st.user_id),
-        `INSERT INTO staff_statuses (user_id, on_duty, status, manual_override, auto_off_duty, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (user_id) DO UPDATE SET
-           on_duty = EXCLUDED.on_duty,
-           status = EXCLUDED.status,
-           manual_override = EXCLUDED.manual_override,
-           auto_off_duty = EXCLUDED.auto_off_duty,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          st.user_id,
-          Boolean(st.on_duty),
-          st.status || "OFF_DUTY",
-          Boolean(st.manual_override),
-          Boolean(st.auto_off_duty),
-          toIsoRequired(st.updated_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "staff_statuses_sync",
+      async (localCommits) => {
+        for (const st of targetDb.data.staffStatuses as any[]) {
+          if (!st.user_id || !validUserIds.has(st.user_id)) continue;
+          await syncChangedRow(
+            client,
+            "staff_statuses",
+            String(st.user_id),
+            `INSERT INTO staff_statuses (user_id, on_duty, status, manual_override, auto_off_duty, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT (user_id) DO UPDATE SET
+               on_duty = EXCLUDED.on_duty,
+               status = EXCLUDED.status,
+               manual_override = EXCLUDED.manual_override,
+               auto_off_duty = EXCLUDED.auto_off_duty,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              st.user_id,
+              Boolean(st.on_duty),
+              st.status || "OFF_DUTY",
+              Boolean(st.manual_override),
+              Boolean(st.auto_off_duty),
+              toIsoRequired(st.updated_at)
+            ],
+            localCommits,
+            true
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("systemSettings")) {
-    for (const s of targetDb.data.systemSettings as any[]) {
-      await syncChangedRow(
-        client,
-        "system_settings",
-        String(s.key),
-        `INSERT INTO system_settings (key, value, category, description, updated_by, updated_by_name, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT (key) DO UPDATE SET
-           value = EXCLUDED.value,
-           category = COALESCE(EXCLUDED.category, system_settings.category),
-           updated_by = EXCLUDED.updated_by,
-           updated_by_name = EXCLUDED.updated_by_name,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          s.key,
-          String(s.value ?? ""),
-          s.category ?? null,
-          s.description ?? null,
-          s.updated_by ?? null,
-          s.updated_by_name ?? null,
-          toIsoRequired(s.updated_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "system_settings_sync",
+      async (localCommits) => {
+        for (const s of targetDb.data.systemSettings as any[]) {
+          await syncChangedRow(
+            client,
+            "system_settings",
+            String(s.key),
+            `INSERT INTO system_settings (key, value, category, description, updated_by, updated_by_name, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (key) DO UPDATE SET
+               value = EXCLUDED.value,
+               category = COALESCE(EXCLUDED.category, system_settings.category),
+               updated_by = EXCLUDED.updated_by,
+               updated_by_name = EXCLUDED.updated_by_name,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              s.key,
+              String(s.value ?? ""),
+              s.category ?? null,
+              s.description ?? null,
+              s.updated_by ?? null,
+              s.updated_by_name ?? null,
+              toIsoRequired(s.updated_at)
+            ],
+            localCommits
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("roomTypes")) {
-    for (const rt of targetDb.data.roomTypes as any[]) {
-      await syncChangedRow(
-        client,
-        "room_types",
-        String(rt.id),
-        `INSERT INTO room_types (id, name, base_rate_paise, base_occupancy, max_occupancy, extra_bed_rate_paise)
-         VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (id) DO UPDATE SET
-           name = EXCLUDED.name,
-           base_rate_paise = EXCLUDED.base_rate_paise,
-           base_occupancy = EXCLUDED.base_occupancy,
-           max_occupancy = EXCLUDED.max_occupancy,
-           extra_bed_rate_paise = EXCLUDED.extra_bed_rate_paise`,
-        [
-          rt.id,
-          rt.name,
-          Math.round(Number(rt.base_rate_paise ?? 0)),
-          Number(rt.base_occupancy ?? 2),
-          Number(rt.max_occupancy ?? 3),
-          Math.round(Number(rt.extra_bed_rate_paise ?? 50000))
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "room_types_sync",
+      async (localCommits) => {
+        for (const rt of targetDb.data.roomTypes as any[]) {
+          await syncChangedRow(
+            client,
+            "room_types",
+            String(rt.id),
+            `INSERT INTO room_types (id, name, base_rate_paise, base_occupancy, max_occupancy, extra_bed_rate_paise)
+             VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT (id) DO UPDATE SET
+               name = EXCLUDED.name,
+               base_rate_paise = EXCLUDED.base_rate_paise,
+               base_occupancy = EXCLUDED.base_occupancy,
+               max_occupancy = EXCLUDED.max_occupancy,
+               extra_bed_rate_paise = EXCLUDED.extra_bed_rate_paise`,
+            [
+              rt.id,
+              rt.name,
+              Math.round(Number(rt.base_rate_paise ?? 0)),
+              Number(rt.base_occupancy ?? 2),
+              Number(rt.max_occupancy ?? 3),
+              Math.round(Number(rt.extra_bed_rate_paise ?? 50000))
+            ],
+            localCommits
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("rooms")) {
-    for (const rm of targetDb.data.rooms as any[]) {
-      if (!validRoomTypeIds.has(rm.room_type_id)) continue;
-      await syncChangedRow(
-        client,
-        "rooms",
-        String(rm.id),
-        `INSERT INTO rooms (id, room_number, floor, room_type_id, status, base_rate_paise, notes, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-         ON CONFLICT (id) DO UPDATE SET
-           status = EXCLUDED.status,
-           base_rate_paise = EXCLUDED.base_rate_paise,
-           notes = EXCLUDED.notes,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          rm.id,
-          String(rm.room_number),
-          Number(rm.floor ?? 1),
-          rm.room_type_id,
-          rm.status || "available",
-          rm.base_rate_paise != null ? Math.round(Number(rm.base_rate_paise)) : null,
-          rm.notes ?? null,
-          toIsoRequired(rm.updated_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "rooms_sync",
+      async (localCommits) => {
+        for (const rm of targetDb.data.rooms as any[]) {
+          if (!validRoomTypeIds.has(rm.room_type_id)) continue;
+          await syncChangedRow(
+            client,
+            "rooms",
+            String(rm.id),
+            `INSERT INTO rooms (id, room_number, floor, room_type_id, status, base_rate_paise, notes, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT (id) DO UPDATE SET
+               status = EXCLUDED.status,
+               base_rate_paise = EXCLUDED.base_rate_paise,
+               notes = EXCLUDED.notes,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              rm.id,
+              String(rm.room_number),
+              Number(rm.floor ?? 1),
+              rm.room_type_id,
+              rm.status || "available",
+              rm.base_rate_paise != null ? Math.round(Number(rm.base_rate_paise)) : null,
+              rm.notes ?? null,
+              toIsoRequired(rm.updated_at)
+            ],
+            localCommits
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("guests")) {
-    for (const g of targetDb.data.guests as any[]) {
-      await syncChangedRow(
-        client,
-        "guests",
-        String(g.id),
-        `INSERT INTO guests (id, full_name, mobile, email, nationality, id_type, id_number, address, visits_count, do_not_message, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-         ON CONFLICT (id) DO UPDATE SET
-           full_name = EXCLUDED.full_name,
-           mobile = EXCLUDED.mobile,
-           email = EXCLUDED.email,
-           id_type = EXCLUDED.id_type,
-           id_number = EXCLUDED.id_number,
-           address = EXCLUDED.address,
-           visits_count = EXCLUDED.visits_count,
-           do_not_message = EXCLUDED.do_not_message`,
-        [
-          g.id,
-          g.full_name || "Guest",
-          g.mobile || "",
-          g.email ?? null,
-          g.nationality || "India",
-          g.id_type ?? null,
-          g.id_number ?? null,
-          g.address ?? null,
-          Number(g.visits_count ?? 1),
-          Boolean(g.do_not_message),
-          toIsoRequired(g.created_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "guests_sync",
+      async (localCommits) => {
+        for (const g of targetDb.data.guests as any[]) {
+          await syncChangedRow(
+            client,
+            "guests",
+            String(g.id),
+            `INSERT INTO guests (id, full_name, mobile, email, nationality, id_type, id_number, address, visits_count, do_not_message, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+             ON CONFLICT (id) DO UPDATE SET
+               full_name = EXCLUDED.full_name,
+               mobile = EXCLUDED.mobile,
+               email = EXCLUDED.email,
+               id_type = EXCLUDED.id_type,
+               id_number = EXCLUDED.id_number,
+               address = EXCLUDED.address,
+               visits_count = EXCLUDED.visits_count,
+               do_not_message = EXCLUDED.do_not_message`,
+            [
+              g.id,
+              g.full_name || "Guest",
+              g.mobile || "",
+              g.email ?? null,
+              g.nationality || "India",
+              g.id_type ?? null,
+              g.id_number ?? null,
+              g.address ?? null,
+              Number(g.visits_count ?? 1),
+              Boolean(g.do_not_message),
+              toIsoRequired(g.created_at)
+            ],
+            localCommits,
+            true
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("reservations")) {
-    for (const resv of targetDb.data.reservations as any[]) {
-      if (!validGuestIds.has(resv.guest_id)) continue;
-      await syncChangedRow(
-        client,
-        "reservations",
-        String(resv.id),
-        `INSERT INTO reservations (
-           id, guest_id, status, booked_by, source, external_reference, booking_reference,
-           special_requests, idempotency_key, cancel_reason, cancellation_fee_paise, is_test, room_change_log,
-           created_at, updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)
-         ON CONFLICT (id) DO UPDATE SET
-           status = EXCLUDED.status,
-           special_requests = EXCLUDED.special_requests,
-           cancel_reason = EXCLUDED.cancel_reason,
-           cancellation_fee_paise = EXCLUDED.cancellation_fee_paise,
-           room_change_log = EXCLUDED.room_change_log,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          resv.id,
-          resv.guest_id,
-          resv.status || "confirmed",
-          resv.booked_by ?? null,
-          resv.source ?? null,
-          resv.external_reference ?? null,
-          resv.booking_reference ?? null,
-          resv.special_requests ?? null,
-          resv.idempotency_key ?? null,
-          resv.cancel_reason ?? null,
-          Math.round(Number(resv.cancellation_fee_paise ?? 0)),
-          Boolean(resv.is_test),
-          JSON.stringify(resv.room_change_log ?? []),
-          toIsoRequired(resv.created_at),
-          toIsoRequired(resv.updated_at || resv.created_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "reservations_sync",
+      async (localCommits) => {
+        const activeResIds = (targetDb.data.reservations as any[])
+          .map(r => String(r?.id || ""))
+          .filter(Boolean);
+        await client.query(
+          `UPDATE stays SET reservation_id = NULL WHERE reservation_id IS NOT NULL AND NOT (reservation_id = ANY($1::text[]))`,
+          [activeResIds]
+        );
+        await client.query(
+          `DELETE FROM reservations WHERE NOT (id = ANY($1::text[]))`,
+          [activeResIds]
+        );
+        const activeSet = new Set(activeResIds);
+        const resRowMap = getSyncedRowMap("reservations");
+        localCommits.push(() => {
+          for (const k of Array.from(resRowMap.keys())) {
+            if (!activeSet.has(k)) resRowMap.delete(k);
+          }
+        });
+        for (const resv of targetDb.data.reservations as any[]) {
+          if (!validGuestIds.has(resv.guest_id)) continue;
+          await syncChangedRow(
+            client,
+            "reservations",
+            String(resv.id),
+            `INSERT INTO reservations (
+               id, guest_id, status, booked_by, source, external_reference, booking_reference,
+               special_requests, idempotency_key, cancel_reason, cancellation_fee_paise, is_test, room_change_log,
+               created_at, updated_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)
+             ON CONFLICT (id) DO UPDATE SET
+               status = EXCLUDED.status,
+               booking_reference = EXCLUDED.booking_reference,
+               special_requests = EXCLUDED.special_requests,
+               cancel_reason = EXCLUDED.cancel_reason,
+               cancellation_fee_paise = EXCLUDED.cancellation_fee_paise,
+               room_change_log = EXCLUDED.room_change_log,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              resv.id,
+              resv.guest_id,
+              resv.status || "confirmed",
+              resv.booked_by ?? null,
+              resv.source ?? null,
+              resv.external_reference ?? null,
+              resv.booking_reference ?? null,
+              resv.special_requests ?? null,
+              resv.idempotency_key ?? null,
+              resv.cancel_reason ?? null,
+              Math.round(Number(resv.cancellation_fee_paise ?? 0)),
+              Boolean(resv.is_test),
+              JSON.stringify(resv.room_change_log ?? []),
+              toIsoRequired(resv.created_at),
+              toIsoRequired(resv.updated_at || resv.created_at)
+            ],
+            localCommits,
+            true
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
-  if (dirtyKeys.has("reservationRooms")) {
-    for (const rr of targetDb.data.reservationRooms as any[]) {
-      if (!validReservationIds.has(rr.reservation_id) || !validRoomIds.has(rr.room_id)) continue;
-      await syncChangedRow(
-        client,
-        "reservation_rooms",
-        String(rr.id),
-        `INSERT INTO reservation_rooms (
-           id, reservation_id, room_id, check_in_date, check_out_date, rate_per_night_paise, gst_rate_percent, status, created_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-         ON CONFLICT (id) DO UPDATE SET
-           room_id = EXCLUDED.room_id,
-           check_in_date = EXCLUDED.check_in_date,
-           check_out_date = EXCLUDED.check_out_date,
-           rate_per_night_paise = EXCLUDED.rate_per_night_paise,
-           status = EXCLUDED.status`,
-        [
-          rr.id,
-          rr.reservation_id,
-          rr.room_id,
-          String(rr.check_in_date).slice(0, 10),
-          String(rr.check_out_date).slice(0, 10),
-          Math.round(Number(rr.rate_per_night_paise ?? 0)),
-          Number(rr.gst_rate_percent ?? 5),
-          rr.status || "confirmed",
-          toIsoRequired(rr.created_at)
-        ],
-        pendingCommits
-      );
-    }
+  if (dirtyKeys.has("reservationRooms") || dirtyKeys.has("reservations")) {
+    await withMirrorSavepoint(
+      client,
+      "reservation_rooms_sync",
+      async (localCommits) => {
+        const activeRrIds = (targetDb.data.reservationRooms as any[])
+          .map(rr => String(rr?.id || ""))
+          .filter(Boolean);
+        await client.query(
+          `DELETE FROM reservation_rooms WHERE NOT (id = ANY($1::text[]))`,
+          [activeRrIds]
+        );
+        const rrActiveSet = new Set(activeRrIds);
+        const rrRowMap = getSyncedRowMap("reservation_rooms");
+        localCommits.push(() => {
+          for (const k of Array.from(rrRowMap.keys())) {
+            if (!rrActiveSet.has(k)) rrRowMap.delete(k);
+          }
+        });
+        for (const rr of targetDb.data.reservationRooms as any[]) {
+          if (!validReservationIds.has(rr.reservation_id) || !validRoomIds.has(rr.room_id)) continue;
+          await syncChangedRow(
+            client,
+            "reservation_rooms",
+            String(rr.id),
+            `INSERT INTO reservation_rooms (
+               id, reservation_id, room_id, check_in_date, check_out_date, rate_per_night_paise, gst_rate_percent, status, created_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+             ON CONFLICT (id) DO UPDATE SET
+               room_id = EXCLUDED.room_id,
+               check_in_date = EXCLUDED.check_in_date,
+               check_out_date = EXCLUDED.check_out_date,
+               rate_per_night_paise = EXCLUDED.rate_per_night_paise,
+               status = EXCLUDED.status`,
+            [
+              rr.id,
+              rr.reservation_id,
+              rr.room_id,
+              String(rr.check_in_date).slice(0, 10),
+              String(rr.check_out_date).slice(0, 10),
+              Math.round(Number(rr.rate_per_night_paise ?? 0)),
+              Number(rr.gst_rate_percent ?? 5),
+              rr.status || "confirmed",
+              toIsoRequired(rr.created_at)
+            ],
+            localCommits,
+            true
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
   if (dirtyKeys.has("stays")) {
-    for (const s of targetDb.data.stays as any[]) {
-      if (!validRoomIds.has(s.room_id)) continue;
-      const inDate = String(s.check_in_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
-      const outDate = String(s.check_out_date || new Date(Date.now() + 86400000).toISOString().slice(0, 10)).slice(0, 10);
-      const expIn = toIsoOrNull(s.expected_check_in_at) || `${inDate}T12:00:00+05:30`;
-      let expOut = toIsoOrNull(s.expected_check_out_at) || `${outDate}T09:30:00+05:30`;
-      if (new Date(expOut).getTime() <= new Date(expIn).getTime()) {
-        expOut = new Date(new Date(expIn).getTime() + 3600_000).toISOString();
-      }
-      const resvId = s.reservation_id && validReservationIds.has(s.reservation_id) ? s.reservation_id : null;
-      const leadGuestId = s.lead_guest_id && validGuestIds.has(s.lead_guest_id) ? s.lead_guest_id : null;
-      await syncChangedRow(
-        client,
-        "stays",
-        String(s.id),
-        `INSERT INTO stays (
-           id, reservation_id, room_id, room_number, lead_guest_id, check_in_date, check_out_date,
-           rate_per_night_paise, status, stay_type, billing_unit, hours_booked,
-           expected_check_in_at, expected_check_out_at, actual_check_out_at,
-           price_mode, price_set_by, price_reason, do_not_message, created_at, updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
-         ON CONFLICT (id) DO UPDATE SET
-           status = EXCLUDED.status,
-           check_out_date = EXCLUDED.check_out_date,
-           expected_check_out_at = EXCLUDED.expected_check_out_at,
-           actual_check_out_at = EXCLUDED.actual_check_out_at,
-           rate_per_night_paise = EXCLUDED.rate_per_night_paise,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          s.id,
-          resvId,
-          s.room_id,
-          String(s.room_number),
-          leadGuestId,
-          inDate,
-          outDate,
-          Math.round(Number(s.rate_per_night_paise ?? s.rent_per_night_paise ?? 0)),
-          s.status || "active",
-          s.stay_type === "hourly" ? "hourly" : "overnight",
-          s.billing_unit === "hour" ? "hour" : "night",
-          s.hours_booked != null ? Number(s.hours_booked) : null,
-          expIn,
-          expOut,
-          toIsoOrNull(s.actual_check_out_at),
-          s.price_mode === "manual" ? "manual" : "rate_plan",
-          s.price_set_by ?? null,
-          s.price_reason ?? null,
-          Boolean(s.do_not_message),
-          toIsoRequired(s.created_at),
-          toIsoRequired(s.updated_at || s.created_at)
-        ],
-        pendingCommits
-      );
-    }
+    await withMirrorSavepoint(
+      client,
+      "stays_sync",
+      async (localCommits) => {
+        const activeStayIds = (targetDb.data.stays as any[])
+          .map(s => String(s?.id || ""))
+          .filter(Boolean);
+        await client.query(
+          `UPDATE stays SET status = 'cancelled', updated_at = NOW() WHERE status = 'active' AND NOT (id = ANY($1::text[]))`,
+          [activeStayIds]
+        );
+        for (const s of targetDb.data.stays as any[]) {
+          if (!validRoomIds.has(s.room_id)) continue;
+          const inDate = String(s.check_in_date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+          const outDate = String(s.check_out_date || new Date(Date.now() + 86400000).toISOString().slice(0, 10)).slice(0, 10);
+          const expIn = toIsoOrNull(s.expected_check_in_at) || `${inDate}T12:00:00+05:30`;
+          let expOut = toIsoOrNull(s.expected_check_out_at) || `${outDate}T09:30:00+05:30`;
+          if (new Date(expOut).getTime() <= new Date(expIn).getTime()) {
+            expOut = new Date(new Date(expIn).getTime() + 3600_000).toISOString();
+          }
+          const resvId = s.reservation_id && validReservationIds.has(s.reservation_id) ? s.reservation_id : null;
+          const leadGuestId = s.lead_guest_id && validGuestIds.has(s.lead_guest_id) ? s.lead_guest_id : null;
+          await syncChangedRow(
+            client,
+            "stays",
+            String(s.id),
+            `INSERT INTO stays (
+               id, reservation_id, room_id, room_number, lead_guest_id, check_in_date, check_out_date,
+               rate_per_night_paise, status, stay_type, billing_unit, hours_booked,
+               expected_check_in_at, expected_check_out_at, actual_check_out_at,
+               price_mode, price_set_by, price_reason, do_not_message, created_at, updated_at
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+             ON CONFLICT (id) DO UPDATE SET
+               status = EXCLUDED.status,
+               check_out_date = EXCLUDED.check_out_date,
+               expected_check_out_at = EXCLUDED.expected_check_out_at,
+               actual_check_out_at = EXCLUDED.actual_check_out_at,
+               rate_per_night_paise = EXCLUDED.rate_per_night_paise,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              s.id,
+              resvId,
+              s.room_id,
+              String(s.room_number),
+              leadGuestId,
+              inDate,
+              outDate,
+              Math.round(Number(s.rate_per_night_paise ?? s.rent_per_night_paise ?? 0)),
+              s.status || "active",
+              s.stay_type === "hourly" ? "hourly" : "overnight",
+              s.billing_unit === "hour" ? "hour" : "night",
+              s.hours_booked != null ? Number(s.hours_booked) : null,
+              expIn,
+              expOut,
+              toIsoOrNull(s.actual_check_out_at),
+              s.price_mode === "manual" ? "manual" : "rate_plan",
+              s.price_set_by ?? null,
+              s.price_reason ?? null,
+              Boolean(s.do_not_message),
+              toIsoRequired(s.created_at),
+              toIsoRequired(s.updated_at || s.created_at)
+            ],
+            localCommits,
+            true
+          );
+        }
+      },
+      pendingCommits
+    );
   }
 
-  // Append-only tables: strictly INSERT ... ON CONFLICT DO NOTHING for new rows ONLY
+  // Append-only tables: strictly INSERT ... ON CONFLICT (id) DO NOTHING for new rows ONLY
   if (dirtyKeys.has("auditLogs")) {
     for (const a of targetDb.data.auditLogs as any[]) {
       if (!a?.id || syncedAuditIds.has(a.id)) continue;
-      await client.query(
-        `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, before_state, after_state, reason, ip_address, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          a.id,
-          a.user_id ?? null,
-          a.action || "audit:event",
-          a.entity_type || "system",
-          a.entity_id ?? null,
-          a.before_state != null ? String(a.before_state) : null,
-          a.after_state != null ? String(a.after_state) : null,
-          a.reason ?? null,
-          a.ip_address ?? null,
-          toIsoRequired(a.created_at)
-        ]
+      await withMirrorSavepoint(
+        client,
+        `audit_${a.id}`,
+        async (localCommits) => {
+          await client.query(
+            `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, before_state, after_state, reason, ip_address, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+             ON CONFLICT (id) DO NOTHING`,
+            [
+              a.id,
+              a.user_id ?? null,
+              a.action || "audit:event",
+              a.entity_type || "system",
+              a.entity_id ?? null,
+              a.before_state != null ? String(a.before_state) : null,
+              a.after_state != null ? String(a.after_state) : null,
+              a.reason ?? null,
+              a.ip_address ?? null,
+              toIsoRequired(a.created_at)
+            ]
+          );
+          localCommits.push(() => {
+            syncedAuditIds.add(a.id);
+          });
+        },
+        pendingCommits
       );
-      pendingCommits.push(() => {
-        syncedAuditIds.add(a.id);
-      });
     }
   }
 
@@ -952,77 +1147,91 @@ async function syncRelationalTables(
     for (const inv of targetDb.data.invoices as any[]) {
       const invId = inv?.id || inv?.invoice_number;
       if (!invId || syncedInvoiceIds.has(invId)) continue;
-      await client.query(
-        `INSERT INTO invoices (
-           id, invoice_number, financial_year, sequence_number, stay_id, group_booking_id,
-           customer_name, customer_mobile, customer_gstin, no_of_pax, total_rooms,
-           invoice_date, check_in_date, check_out_date, nights, items,
-           subtotal_paise, cgst_paise, sgst_paise, igst_paise,
-           advance_paise, guest_charges_paise, cancellation_charges_paise,
-           total_receipt_paise, total_in_words, payment_mode, payment_reference, settled_by, created_at
-         ) VALUES (
-           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,
-           $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29
-         )
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          invId,
-          inv.invoice_number,
-          inv.financial_year || "26-27",
-          Number(inv.sequence_number ?? 1),
-          inv.stay_id || "",
-          inv.group_booking_id ?? null,
-          inv.customer_name || "Guest",
-          inv.customer_mobile || "",
-          inv.customer_gstin ?? null,
-          String(inv.no_of_pax ?? "1"),
-          String(inv.total_rooms ?? "1"),
-          String(inv.invoice_date || ""),
-          String(inv.check_in_date || ""),
-          String(inv.check_out_date || ""),
-          Number(inv.nights ?? 1),
-          JSON.stringify(inv.items ?? []),
-          Math.round(Number(inv.subtotal_paise ?? 0)),
-          Math.round(Number(inv.cgst_paise ?? 0)),
-          Math.round(Number(inv.sgst_paise ?? 0)),
-          Math.round(Number(inv.igst_paise ?? 0)),
-          Math.round(Number(inv.advance_paise ?? 0)),
-          Math.round(Number(inv.guest_charges_paise ?? 0)),
-          Math.round(Number(inv.cancellation_charges_paise ?? 0)),
-          Math.round(Number(inv.total_receipt_paise ?? inv.total_paise ?? 0)),
-          String(inv.total_in_words ?? inv.amount_in_words ?? ""),
-          String(inv.payment_mode ?? "Cash"),
-          inv.payment_reference ?? null,
-          inv.settled_by ?? inv.created_by ?? null,
-          toIsoRequired(inv.created_at)
-        ]
+      await withMirrorSavepoint(
+        client,
+        `inv_${invId}`,
+        async (localCommits) => {
+          await client.query(
+            `INSERT INTO invoices (
+               id, invoice_number, financial_year, sequence_number, stay_id, group_booking_id,
+               customer_name, customer_mobile, customer_gstin, no_of_pax, total_rooms,
+               invoice_date, check_in_date, check_out_date, nights, items,
+               subtotal_paise, cgst_paise, sgst_paise, igst_paise,
+               advance_paise, guest_charges_paise, cancellation_charges_paise,
+               total_receipt_paise, total_in_words, payment_mode, payment_reference, settled_by, created_at
+             ) VALUES (
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,
+               $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29
+             )
+             ON CONFLICT (id) DO NOTHING`,
+            [
+              invId,
+              inv.invoice_number,
+              inv.financial_year || "26-27",
+              Number(inv.sequence_number ?? 1),
+              inv.stay_id || "",
+              inv.group_booking_id ?? null,
+              inv.customer_name || "Guest",
+              inv.customer_mobile || "",
+              inv.customer_gstin ?? null,
+              String(inv.no_of_pax ?? "1"),
+              String(inv.total_rooms ?? "1"),
+              String(inv.invoice_date || ""),
+              String(inv.check_in_date || ""),
+              String(inv.check_out_date || ""),
+              Number(inv.nights ?? 1),
+              JSON.stringify(inv.items ?? []),
+              Math.round(Number(inv.subtotal_paise ?? 0)),
+              Math.round(Number(inv.cgst_paise ?? 0)),
+              Math.round(Number(inv.sgst_paise ?? 0)),
+              Math.round(Number(inv.igst_paise ?? 0)),
+              Math.round(Number(inv.advance_paise ?? 0)),
+              Math.round(Number(inv.guest_charges_paise ?? 0)),
+              Math.round(Number(inv.cancellation_charges_paise ?? 0)),
+              Math.round(Number(inv.total_receipt_paise ?? inv.total_paise ?? 0)),
+              String(inv.total_in_words ?? inv.amount_in_words ?? ""),
+              String(inv.payment_mode ?? "Cash"),
+              inv.payment_reference ?? null,
+              inv.settled_by ?? inv.created_by ?? null,
+              toIsoRequired(inv.created_at)
+            ]
+          );
+          localCommits.push(() => {
+            syncedInvoiceIds.add(invId);
+          });
+        },
+        pendingCommits
       );
-      pendingCommits.push(() => {
-        syncedInvoiceIds.add(invId);
-      });
     }
   }
 
   if (dirtyKeys.has("externalPayments")) {
     for (const p of targetDb.data.externalPayments as any[]) {
       if (!p?.id || syncedPaymentIds.has(p.id)) continue;
-      await client.query(
-        `INSERT INTO external_payments (id, reservation_id, gateway_reference, amount_paise, payment_mode, verified, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT (id) DO NOTHING`,
-        [
-          p.id,
-          p.reservation_id ?? null,
-          String(p.gateway_reference ?? p.id),
-          Math.round(Number(p.amount_paise ?? 0)),
-          String(p.payment_mode ?? "UPI"),
-          Boolean(p.verified),
-          toIsoRequired(p.created_at)
-        ]
+      await withMirrorSavepoint(
+        client,
+        `pay_${p.id}`,
+        async (localCommits) => {
+          await client.query(
+            `INSERT INTO external_payments (id, reservation_id, gateway_reference, amount_paise, payment_mode, verified, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (id) DO NOTHING`,
+            [
+              p.id,
+              p.reservation_id ?? null,
+              String(p.gateway_reference ?? p.id),
+              Math.round(Number(p.amount_paise ?? 0)),
+              String(p.payment_mode ?? "UPI"),
+              Boolean(p.verified),
+              toIsoRequired(p.created_at)
+            ]
+          );
+          localCommits.push(() => {
+            syncedPaymentIds.add(p.id);
+          });
+        },
+        pendingCommits
       );
-      pendingCommits.push(() => {
-        syncedPaymentIds.add(p.id);
-      });
     }
   }
 }
@@ -1043,13 +1252,16 @@ function getDirtyCollections(targetDb: MemoryDbClient): {
   return { dirtyEntries, dirtyKeys };
 }
 
-async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
+async function persistDirtyToPostgres(
+  targetDb: MemoryDbClient,
+  options?: { force?: boolean }
+): Promise<void> {
   if (!isPostgresStoreEnabled()) return;
 
   const { dirtyEntries, dirtyKeys } = getDirtyCollections(targetDb);
   if (dirtyEntries.length === 0) return;
 
-  if (Date.now() < pgBackoffUntilMs) {
+  if (!options?.force && Date.now() < pgBackoffUntilMs) {
     // Keep dirty keys unsaved so pending in-memory mutations flush once backoff expires
     return;
   }
@@ -1057,6 +1269,9 @@ async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
   let client: pg.PoolClient | null = null;
   try {
     client = await getPool().connect();
+
+    // 1. Commit authoritative JSONB collections FIRST in an isolated transaction so
+    //    secondary relational mirror constraints NEVER roll back saved bookings or app state.
     await client.query("BEGIN");
     for (const [key, serialized] of dirtyEntries) {
       await client.query(
@@ -1068,15 +1283,10 @@ async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
         [key, serialized]
       );
     }
-    const pendingCommits: Array<() => void> = [];
-    await syncRelationalTables(targetDb, client, dirtyKeys, pendingCommits);
     await client.query("COMMIT");
 
     for (const [key, serialized] of dirtyEntries) {
       lastSavedJsonByKey.set(key, serialized);
-    }
-    for (const applyCommit of pendingCommits) {
-      applyCommit();
     }
     clearPgBackoff();
   } catch (err) {
@@ -1084,6 +1294,32 @@ async function persistDirtyToPostgres(targetDb: MemoryDbClient): Promise<void> {
       await client.query("ROLLBACK").catch(() => {});
     }
     recordPgFailure(err, "Persistence");
+    if (client) {
+      try {
+        client.release();
+      } catch {
+        // ignore release error
+      }
+    }
+    return;
+  }
+
+  // 2. Sync normalized relational mirror tables in a separate savepoint-isolated transaction
+  try {
+    await client.query("BEGIN");
+    const pendingCommits: Array<() => void> = [];
+    await syncRelationalTables(targetDb, client, dirtyKeys, pendingCommits);
+    await client.query("COMMIT");
+    for (const applyCommit of pendingCommits) {
+      applyCommit();
+    }
+  } catch (err) {
+    if (client) {
+      await client.query("ROLLBACK").catch(() => {});
+    }
+    console.warn(
+      `[PG-Store] Relational mirror sync warning (primary JSONB snapshot already committed): ${(err as Error)?.message || String(err)}`
+    );
   } finally {
     if (client) {
       try {
@@ -1105,27 +1341,34 @@ function scheduleCoalescedPersist(targetDb: MemoryDbClient): void {
   if (saveDebounceTimer.unref) saveDebounceTimer.unref();
 }
 
-export function enqueuePostgresPersist(targetDb: MemoryDbClient): Promise<void> {
+export function enqueuePostgresPersist(
+  targetDb: MemoryDbClient,
+  options?: { force?: boolean }
+): Promise<void> {
   if (!isPostgresStoreEnabled() || !initialized) return Promise.resolve();
   if (saveDebounceTimer) {
     clearTimeout(saveDebounceTimer);
     saveDebounceTimer = null;
   }
   persistChain = persistChain
-    .then(() => persistDirtyToPostgres(targetDb))
+    .then(() => persistDirtyToPostgres(targetDb, options))
     .catch(err => {
       recordPgFailure(err, "Background flush");
     });
   return persistChain;
 }
 
-export async function flushPostgresWrites(targetDb: MemoryDbClient): Promise<void> {
+export async function flushPostgresWrites(
+  targetDb: MemoryDbClient,
+  options?: { force?: boolean; timeoutMs?: number }
+): Promise<void> {
   if (!isPostgresStoreEnabled() || !initialized) return;
-  if (Date.now() < pgBackoffUntilMs) return;
+  if (!options?.force && Date.now() < pgBackoffUntilMs) return;
+  const timeoutMs = Math.max(250, Number(options?.timeoutMs ?? 6_000));
   try {
     await Promise.race([
-      enqueuePostgresPersist(targetDb),
-      new Promise<void>(resolve => setTimeout(resolve, 6_000))
+      enqueuePostgresPersist(targetDb, { force: options?.force }),
+      new Promise<void>(resolve => setTimeout(resolve, timeoutMs))
     ]);
   } catch (err) {
     recordPgFailure(err, "flushPostgresWrites");
@@ -1294,7 +1537,10 @@ export async function closePostgresRuntimeStore(targetDb: MemoryDbClient): Promi
     clearInterval(periodicTimer);
     periodicTimer = null;
   }
-  await flushPostgresWrites(targetDb);
+  await flushPostgresWrites(targetDb, {
+    force: !lastFailureWasQuota,
+    timeoutMs: 8_000
+  });
   if (pool) {
     await pool.end();
     pool = null;

@@ -27,7 +27,7 @@ async function gracefulExit(reason: string, code: number): Promise<void> {
     await routingDispatcher.stop().catch(() => {});
     await Promise.race([
       closePostgresRuntimeStore(db).catch(() => {}),
-      new Promise<void>(resolve => setTimeout(resolve, 3000))
+      new Promise<void>(resolve => setTimeout(resolve, 8500))
     ]);
   } finally {
     process.exit(code);

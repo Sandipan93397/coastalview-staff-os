@@ -1,6 +1,8 @@
 import { Router, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
+import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { PrintFormat } from "@coastal-view/shared";
 import { calculateGroupPricing } from "./group-bookings.pricing.js";
 import {
@@ -200,9 +202,10 @@ groupBookingsRouter.get("/", (req: Request, res: Response) => {
   res.json({ success: true, groups: list });
 });
 
-groupBookingsRouter.post("/", (req: Request, res: Response) => {
+groupBookingsRouter.post("/", async (req: Request, res: Response) => {
   try {
     const detail = createGroupBooking(req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.status(201).json({ success: true, ...detail });
   } catch (err: any) {
     const status = String(err.message || "").includes("not available") ? 409 : 400;
@@ -219,9 +222,10 @@ groupBookingsRouter.get("/:id", (req: Request, res: Response) => {
   }
 });
 
-groupBookingsRouter.patch("/:id", (req: Request, res: Response) => {
+groupBookingsRouter.patch("/:id", async (req: Request, res: Response) => {
   try {
     const detail = updateGroupBooking(String(req.params.id), req.body || {}, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...detail });
   } catch (err: any) {
     const msg = String(err.message || "Failed to update group booking");
@@ -230,9 +234,10 @@ groupBookingsRouter.patch("/:id", (req: Request, res: Response) => {
   }
 });
 
-groupBookingsRouter.post("/:id/confirm", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/confirm", async (req: Request, res: Response) => {
   try {
     const detail = confirmGroupBooking(String(req.params.id), (req as any).user?.id, req.body?.reason);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...detail });
   } catch (err: any) {
     const status = String(err.message || "").includes("no longer available") ? 409 : 400;
@@ -240,18 +245,20 @@ groupBookingsRouter.post("/:id/confirm", (req: Request, res: Response) => {
   }
 });
 
-groupBookingsRouter.post("/:id/cancel", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/cancel", async (req: Request, res: Response) => {
   try {
     const detail = cancelGroupBooking(String(req.params.id), req.body?.reason, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to cancel group booking" });
   }
 });
 
-groupBookingsRouter.delete("/:id", (req: Request, res: Response) => {
+groupBookingsRouter.delete("/:id", async (req: Request, res: Response) => {
   try {
     const result = deleteGroupBooking(String(req.params.id), (req as any).user?.id, req.body?.reason);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json(result);
   } catch (err: any) {
     const msg = err?.message || "Failed to delete group booking";
@@ -260,9 +267,10 @@ groupBookingsRouter.delete("/:id", (req: Request, res: Response) => {
   }
 });
 
-groupBookingsRouter.post("/:id/rooms", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/rooms", async (req: Request, res: Response) => {
   try {
     const detail = addGroupRoom(String(req.params.id), req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.status(201).json({ success: true, ...detail });
   } catch (err: any) {
     const msg = String(err.message || "");
@@ -271,7 +279,7 @@ groupBookingsRouter.post("/:id/rooms", (req: Request, res: Response) => {
   }
 });
 
-groupBookingsRouter.delete("/:id/rooms/:roomLineId", (req: Request, res: Response) => {
+groupBookingsRouter.delete("/:id/rooms/:roomLineId", async (req: Request, res: Response) => {
   try {
     const detail = removeGroupRoom(
       String(req.params.id),
@@ -279,6 +287,7 @@ groupBookingsRouter.delete("/:id/rooms/:roomLineId", (req: Request, res: Respons
       req.body?.reason || "Removed from group",
       (req as any).user?.id
     );
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to remove room" });
@@ -312,18 +321,20 @@ groupBookingsRouter.post("/:id/rooming-link", (req: Request, res: Response) => {
   }
 });
 
-groupBookingsRouter.post("/:id/check-in", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/check-in", async (req: Request, res: Response) => {
   try {
     const detail = checkInGroup(String(req.params.id), req.body || {}, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Group check-in failed" });
   }
 });
 
-groupBookingsRouter.post("/:id/payments", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/payments", async (req: Request, res: Response) => {
   try {
     const result = recordGroupPayment(String(req.params.id), req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.status(201).json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Payment recording failed" });
@@ -339,7 +350,7 @@ groupBookingsRouter.post("/:id/folio-rules", (req: Request, res: Response) => {
   }
 });
 
-groupBookingsRouter.post("/:id/check-out", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/check-out", async (req: Request, res: Response) => {
   try {
     const userRole = (req as any).user?.role;
     const result = checkOutGroup(
@@ -347,6 +358,7 @@ groupBookingsRouter.post("/:id/check-out", (req: Request, res: Response) => {
       { ...req.body, userRole },
       (req as any).user?.id
     );
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.status(201).json({ success: true, ...result });
   } catch (err: any) {
     const status = String(err.message || "").includes("restricted to Owner and Manager") ? 403 : 400;

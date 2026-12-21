@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db, GuestRecord } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requirePermission } from "../../middleware/auth.js";
 import { PermissionCode, QuoteResponse } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
@@ -222,7 +223,7 @@ reservationsRouter.post("/search-availability", requireAuth, (req: Request, res:
 });
 
 // 5. Create a reservation with double-booking exclusion constraint check
-reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
+reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), async (req: Request, res: Response) => {
   const {
     guestName,
     mobile,
@@ -317,6 +318,8 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
       reason: `Created reservation for ${guestName} in room ${room.room_number} (${checkInDate} to ${checkOutDate})`
     });
 
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
+
     res.status(201).json({
       success: true,
       reservationId: reservation.id,
@@ -335,7 +338,7 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
 });
 
 // 6. Edit ALL reservation details (guest, room, dates, rate, pax, advance, source, requests, notes)
-reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
+reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), async (req: Request, res: Response) => {
   const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
   const {
     guestName,
@@ -480,6 +483,8 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
     reason: `Updated all reservation details for ${reservationId}`
   });
 
+  await flushPostgresWrites(db, { timeoutMs: 2_500 });
+
   const updated = db.findReservationById(reservationId);
   const guest = updated?.guest_id ? db.findGuestById(updated.guest_id) : undefined;
 
@@ -496,7 +501,7 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
 });
 
 // 7. Cancel reservation with reason & cancellation fee
-reservationsRouter.post("/:id/cancel", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
+reservationsRouter.post("/:id/cancel", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), async (req: Request, res: Response) => {
   const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
   const { reason = "Guest cancelled" } = req.body;
 
@@ -510,6 +515,8 @@ reservationsRouter.post("/:id/cancel", requireAuth, requirePermission(Permission
       entityId: reservationId,
       reason: `Cancelled: ${reason}. Cancellation fee: ₹${(result.cancellationFeePaise / 100).toFixed(2)}`
     });
+
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
 
     const resObj = db.findReservationById(reservationId);
 
@@ -528,7 +535,7 @@ reservationsRouter.post("/:id/cancel", requireAuth, requirePermission(Permission
 });
 
 // 7b. Delete individual reservation (removes booking, room locks, and linked advances)
-reservationsRouter.delete("/:id", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
+reservationsRouter.delete("/:id", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), async (req: Request, res: Response) => {
   const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
   const existing = db.findReservationById(reservationId);
   if (!existing) {
@@ -544,6 +551,7 @@ reservationsRouter.delete("/:id", requireAuth, requirePermission(PermissionCode.
       entityId: reservationId,
       reason: req.body?.reason || `Deleted reservation ${result.bookingReference || reservationId} (Advance removed: ₹${(result.removedAdvancePaise / 100).toFixed(2)})`
     });
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({
       ...result,
       message: "Reservation deleted successfully."
@@ -554,7 +562,7 @@ reservationsRouter.delete("/:id", requireAuth, requirePermission(PermissionCode.
 });
 
 // 8. Extend reservation stay dates
-reservationsRouter.post("/:id/extend", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
+reservationsRouter.post("/:id/extend", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), async (req: Request, res: Response) => {
   const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
   const { newCheckOutDate } = req.body;
 
@@ -573,6 +581,8 @@ reservationsRouter.post("/:id/extend", requireAuth, requirePermission(Permission
       reason: `Extended stay to ${newCheckOutDate} (+${result.additionalNights} nights, +₹${(result.additionalPaise / 100).toFixed(2)})`
     });
 
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
+
     const rr = db.findReservationRoomByReservationId(reservationId);
 
     res.json({
@@ -586,7 +596,7 @@ reservationsRouter.post("/:id/extend", requireAuth, requirePermission(Permission
 });
 
 // 9. Change assigned room for reservation
-reservationsRouter.post("/:id/change-room", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
+reservationsRouter.post("/:id/change-room", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), async (req: Request, res: Response) => {
   const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
   const { newRoomId, reason } = req.body;
 
@@ -604,6 +614,8 @@ reservationsRouter.post("/:id/change-room", requireAuth, requirePermission(Permi
       entityId: reservationId,
       reason: `Reassigned to room ${result.newRoomNumber}. Reason: ${reason || "N/A"}`
     });
+
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
 
     const rr = db.findReservationRoomByReservationId(reservationId);
 

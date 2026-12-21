@@ -415,4 +415,114 @@ describe("PostgreSQL Runtime Persistence Store", () => {
       vi.useRealTimers();
     }
   });
+
+  it("preserves individual and group reservations in app_state_collections across restarts even if relational mirror fails", async () => {
+    const fakePool = createFakePgPool({
+      room_types: [{ id: "rt_deluxe", name: "Deluxe Room", base_rate_paise: 250000, base_occupancy: 2, max_occupancy: 3, extra_bed_rate_paise: 50000 }],
+      rooms: [{ id: "rm_101", room_number: "101", floor: 1, room_type_id: "rt_deluxe", status: "available", updated_at: "2026-12-20T00:00:00.000Z" }]
+    });
+
+    const baseConnect = fakePool.connect.bind(fakePool);
+    fakePool.connect = async () => {
+      const client = await baseConnect();
+      return {
+        query: async (sql: string, params?: any[]) => {
+          if (sql.trim().startsWith("INSERT INTO reservation_rooms")) {
+            const err: any = new Error('conflicting key value violates exclusion constraint "reservation_rooms_no_overlap"');
+            err.code = "23P01";
+            throw err;
+          }
+          return client.query(sql, params);
+        },
+        release: () => client.release()
+      };
+    };
+
+    setPostgresStorePoolForTest(fakePool);
+    const db1 = new MemoryDbClient(":memory:");
+    await initPostgresRuntimeStore(db1);
+    db1.data.roomTypes.push({ id: "rt_deluxe", name: "Deluxe Room", base_rate_paise: 250000, base_occupancy: 2, max_occupancy: 3, extra_bed_rate_paise: 50000 });
+    db1.data.rooms.push({ id: "rm_101", room_number: "101", floor: 1, room_type_id: "rt_deluxe", status: "available", created_at: "2026-12-20T00:00:00.000Z", updated_at: "2026-12-20T00:00:00.000Z" });
+    db1.data.guests.push({ id: "gst_1", full_name: "Amit Roy", mobile: "9830099999", nationality: "India", visits_count: 1, created_at: "2026-12-20T08:00:00.000Z" });
+    db1.createReservation("gst_1", "rm_101", "2026-12-25", "2026-12-26", 250000);
+    db1.data.groupBookings.push({
+      id: "grp_1",
+      group_code: "GRP-20261220-0001",
+      lead_guest_id: "gst_1",
+      group_name: "Amit Roy Group",
+      status: "confirmed",
+      check_in_at: "2026-12-27T12:00:00+05:30",
+      check_out_at: "2026-12-28T09:30:00+05:30",
+      advance_paid_paise: 100000,
+      payment_mode: "Cash",
+      created_at: "2026-12-20T09:00:00.000Z"
+    } as any);
+
+    await flushPostgresWrites(db1);
+
+    // Backoff must NOT be active after a relational mirror constraint warning
+    expect(getPostgresStoreHealth().backoffActive).toBe(false);
+
+    // Simulate server restart / redeploy hydrating from PostgreSQL into a clean instance
+    await closePostgresRuntimeStore(db1);
+    setPostgresStorePoolForTest(fakePool);
+    const db2 = new MemoryDbClient(":memory:");
+    await initPostgresRuntimeStore(db2);
+
+    expect(db2.data.reservations).toHaveLength(1);
+    expect(db2.data.reservationRooms).toHaveLength(1);
+    expect(db2.data.groupBookings).toHaveLength(1);
+    expect((db2.data.groupBookings[0] as any).group_code).toBe("GRP-20261220-0001");
+
+    await closePostgresRuntimeStore(db2);
+  });
+
+  it("cleans up deleted reservations/reservation_rooms in SQL before upsert and forces non-quota shutdown flush", async () => {
+    const fakePool = createFakePgPool();
+    let transientFail = false;
+    const baseConnect = fakePool.connect.bind(fakePool);
+    fakePool.connect = async () => {
+      const client = await baseConnect();
+      return {
+        query: async (sql: string, params?: any[]) => {
+          if (transientFail && sql.trim().startsWith("INSERT INTO app_state_collections")) {
+            throw new Error("Connection terminated unexpectedly");
+          }
+          return client.query(sql, params);
+        },
+        release: () => client.release()
+      };
+    };
+
+    setPostgresStorePoolForTest(fakePool);
+    const db1 = new MemoryDbClient(":memory:");
+    await initPostgresRuntimeStore(db1);
+
+    db1.data.roomTypes.push({ id: "rt_deluxe", name: "Deluxe Room", base_rate_paise: 250000, base_occupancy: 2, max_occupancy: 3, extra_bed_rate_paise: 50000 });
+    db1.data.rooms.push({ id: "rm_101", room_number: "101", floor: 1, room_type_id: "rt_deluxe", status: "available", created_at: "2026-12-20T00:00:00.000Z", updated_at: "2026-12-20T00:00:00.000Z" });
+    db1.data.guests.push({ id: "gst_del_1", full_name: "Test Guest", mobile: "9000012345", nationality: "India", visits_count: 1, created_at: "2026-12-20T10:00:00.000Z" });
+    const created = db1.createReservation("gst_del_1", "rm_101", "2026-12-22", "2026-12-23", 250000);
+    await flushPostgresWrites(db1);
+
+    // Trigger transient error during delete + replacement reservation -> enters 30s backoff
+    transientFail = true;
+    db1.deleteReservation(created.reservation.id);
+    const replacement = db1.createReservation("gst_del_1", "rm_101", "2026-12-22", "2026-12-23", 250000);
+    await flushPostgresWrites(db1);
+    expect(getPostgresStoreHealth().backoffActive).toBe(true);
+    expect(getPostgresStoreHealth().quotaExceeded).toBe(false);
+
+    // Recover before shutdown: closePostgresRuntimeStore must force final flush despite active transient backoff
+    transientFail = false;
+    fakePool.executedSql.length = 0;
+    await closePostgresRuntimeStore(db1);
+
+    const sqlStatements = fakePool.executedSql.map((q: any) => q.sql);
+    expect(sqlStatements.some((s: string) => s.startsWith("DELETE FROM reservations WHERE NOT (id = ANY"))).toBe(true);
+    expect(sqlStatements.some((s: string) => s.startsWith("DELETE FROM reservation_rooms WHERE NOT (id = ANY"))).toBe(true);
+
+    const resSnap = fakePool.tables.app_state_collections.find((r: any) => r.collection_key === "reservations");
+    expect(resSnap?.payload).toHaveLength(1);
+    expect(resSnap?.payload[0].id).toBe(replacement.reservation.id);
+  });
 });
