@@ -888,4 +888,60 @@ describe("Group Bookings — Full Domain, Pricing, Concurrency, RBAC & PDFs", ()
     expect(gbRow.status).toBe("checked_out");
     expect((db.data.groupRooms || []).filter((r: any) => r.group_booking_id === created.group.id).every((r: any) => r.status === "checked_out")).toBe(true);
   });
+
+  it("14. Preserves distinct group lead names on shared mobile numbers and blocks individual-route cancellation of group shadows", async () => {
+    const manager = issueTestSessionCookie("manager");
+    const availRes = await request(app)
+      .get("/api/v1/group-bookings/availability?checkInDate=2027-02-10&checkOutDate=2027-02-12")
+      .set("Cookie", manager.cookie);
+    const freeRooms = (availRes.body.rooms || []).filter((r: any) => r.available);
+
+    const g1Res = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie)
+      .send({
+        saveMode: "confirmed",
+        leadGuest: { fullName: "KAUSHIK HALDER", mobile: "RECEPTION" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "phone",
+        checkInAt: "2027-02-10T12:00:00+05:30",
+        checkOutAt: "2027-02-12T09:30:00+05:30",
+        rooms: [{ roomId: freeRooms[0].roomId }]
+      });
+    expect(g1Res.status).toBe(201);
+
+    const g2Res = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", manager.cookie)
+      .send({
+        saveMode: "confirmed",
+        leadGuest: { fullName: "SAIKAT MUKHERJEE", mobile: "RECEPTION" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "walk_in",
+        checkInAt: "2027-02-10T12:00:00+05:30",
+        checkOutAt: "2027-02-12T09:30:00+05:30",
+        rooms: [{ roomId: freeRooms[1].roomId }]
+      });
+    expect(g2Res.status).toBe(201);
+
+    const g1Detail = await request(app)
+      .get(`/api/v1/group-bookings/${g1Res.body.group.id}`)
+      .set("Cookie", manager.cookie);
+    expect(g1Detail.body.leadGuest?.fullName).toBe("KAUSHIK HALDER");
+
+    const g2Detail = await request(app)
+      .get(`/api/v1/group-bookings/${g2Res.body.group.id}`)
+      .set("Cookie", manager.cookie);
+    expect(g2Detail.body.leadGuest?.fullName).toBe("SAIKAT MUKHERJEE");
+
+    // Attempting to cancel a group's shadow reservation from the individual reservation route must fail safely
+    const shadowCancelRes = await request(app)
+      .post(`/api/v1/reservations/${g1Res.body.group.reservation_id}/cancel`)
+      .set("Cookie", manager.cookie)
+      .send({ reason: "WRONG" });
+    expect(shadowCancelRes.status).toBe(400);
+    expect(String(shadowCancelRes.body.error || "")).toContain("Group Reservations");
+  });
 });

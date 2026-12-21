@@ -265,23 +265,11 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
     ? Number(customRatePaise)
     : (roomType?.base_rate_paise || 250000);
 
-  let guest = db.getGuests().find(g => g.mobile === actualMobile);
-  if (!guest) {
-    const newGuest: GuestRecord = {
-      id: "gst_" + crypto.randomUUID(),
-      full_name: guestName,
-      mobile: actualMobile,
-      email: actualEmail || null,
-      visits_count: 1,
-      created_at: new Date().toISOString()
-    };
-    db.insertGuest(newGuest);
-    guest = newGuest;
-  }
-
-  if (!guest) {
-    return res.status(500).json({ error: "Failed to initialize guest record." });
-  }
+  const guest = db.resolveOrCreateGuest({
+    fullName: String(guestName).trim(),
+    mobile: String(actualMobile).trim(),
+    email: actualEmail || null
+  });
 
   try {
     const { reservation, reservationRoom } = db.createReservation(
@@ -371,14 +359,17 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
     return res.status(404).json({ error: "Reservation not found." });
   }
 
-  if (resObj.guest_id) {
-    const guest = db.findGuestById(resObj.guest_id);
-    if (guest) {
-      if (guestName && String(guestName).trim()) guest.full_name = String(guestName).trim();
-      if (actualEmail !== undefined) guest.email = actualEmail || null;
-      if (actualMobile && String(actualMobile).trim()) guest.mobile = String(actualMobile).trim();
-      if (address !== undefined) (guest as any).address = address || null;
-    }
+  if (resObj.guest_id && (guestName || actualMobile || actualEmail !== undefined || address !== undefined)) {
+    const currentGuest = db.findGuestById(resObj.guest_id);
+    const resolvedGuest = db.resolveOrCreateGuest({
+      id: resObj.guest_id,
+      fullName: guestName && String(guestName).trim() ? String(guestName).trim() : (currentGuest?.full_name || "Guest"),
+      mobile: actualMobile && String(actualMobile).trim() ? String(actualMobile).trim() : (currentGuest?.mobile || ""),
+      email: actualEmail !== undefined ? (actualEmail || null) : currentGuest?.email,
+      address: address !== undefined ? (address || null) : (currentGuest as any)?.address,
+      excludeReservationId: reservationId
+    });
+    resObj.guest_id = resolvedGuest.id;
   }
 
   const assignedRooms = db.getReservationRooms().filter(rr => rr.reservation_id === reservationId);

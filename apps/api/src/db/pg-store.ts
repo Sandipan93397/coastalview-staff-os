@@ -956,6 +956,9 @@ async function syncRelationalTables(
                created_at, updated_at
              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)
              ON CONFLICT (id) DO UPDATE SET
+               guest_id = EXCLUDED.guest_id,
+               source = EXCLUDED.source,
+               external_reference = EXCLUDED.external_reference,
                status = EXCLUDED.status,
                booking_reference = EXCLUDED.booking_reference,
                special_requests = EXCLUDED.special_requests,
@@ -1022,6 +1025,7 @@ async function syncRelationalTables(
                check_in_date = EXCLUDED.check_in_date,
                check_out_date = EXCLUDED.check_out_date,
                rate_per_night_paise = EXCLUDED.rate_per_night_paise,
+               gst_rate_percent = EXCLUDED.gst_rate_percent,
                status = EXCLUDED.status`,
             [
               rr.id,

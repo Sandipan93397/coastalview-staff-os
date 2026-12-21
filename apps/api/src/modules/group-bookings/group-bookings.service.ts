@@ -407,40 +407,19 @@ function resolveOrCreateLeadGuest(lead: CreateGroupBookingPayload["leadGuest"]):
   if (lead.age !== undefined && lead.age !== null && Number(lead.age) < 18) {
     throw new Error("A minor (< 18) can never be the Lead Guest.");
   }
-  let guest = lead.id ? db.findGuestById(lead.id) : db.getGuests().find(g => g.mobile === lead.mobile.trim());
   const trimmedId = lead.idNumber?.trim() || "";
-  if (!guest) {
-    guest = {
-      id: "gst_" + crypto.randomUUID(),
-      full_name: lead.fullName.trim(),
-      mobile: lead.mobile.trim(),
-      email: lead.email || null,
-      address: lead.address || null,
-      age: lead.age ?? null,
-      dob: lead.dob || null,
-      id_type: trimmedId ? (lead.idType || "ID Document") : null,
-      id_number_masked: maskIdNumber(trimmedId),
-      id_number_encrypted: encryptSensitiveField(trimmedId),
-      visits_count: 1,
-      created_at: new Date().toISOString()
-    } as any;
-    db.insertGuest(guest!);
-  } else {
-    guest.full_name = lead.fullName.trim();
-    if (lead.email !== undefined) guest.email = lead.email || null;
-    if (lead.address !== undefined) (guest as any).address = lead.address || null;
-    if (lead.age !== undefined && lead.age !== null) guest.age = lead.age;
-    if (lead.dob) guest.dob = lead.dob;
-    if (trimmedId) {
-      guest.id_type = lead.idType || guest.id_type || "ID Document";
-      guest.id_number_masked = maskIdNumber(trimmedId);
-      guest.id_number_encrypted = encryptSensitiveField(trimmedId);
-    } else if (lead.idType && !guest.id_type && guest.id_number_masked) {
-      guest.id_type = lead.idType;
-    }
-    db.save();
-  }
-  return guest!;
+  return db.resolveOrCreateGuest({
+    id: lead.id,
+    fullName: lead.fullName.trim(),
+    mobile: lead.mobile.trim(),
+    email: lead.email,
+    address: lead.address,
+    age: lead.age ?? null,
+    dob: lead.dob || undefined,
+    idType: trimmedId ? (lead.idType || "ID Document") : lead.idType,
+    idNumberMasked: trimmedId ? maskIdNumber(trimmedId) : undefined,
+    idNumberEncrypted: trimmedId ? encryptSensitiveField(trimmedId) : undefined
+  });
 }
 
 export function createGroupBooking(payload: CreateGroupBookingPayload, staffUserId?: string) {
@@ -1221,12 +1200,28 @@ export function updateGroupBooking(
   }
 
   if (payload.leadGuest && gb.lead_guest_id) {
-    const lg = db.findGuestById(gb.lead_guest_id);
-    if (lg) {
-      if (payload.leadGuest.fullName) lg.full_name = payload.leadGuest.fullName;
-      if (payload.leadGuest.mobile) lg.mobile = payload.leadGuest.mobile;
-      if (payload.leadGuest.email !== undefined) lg.email = payload.leadGuest.email || null;
-      if (payload.leadGuest.address !== undefined) (lg as any).address = payload.leadGuest.address || null;
+    const prevLeadId = gb.lead_guest_id;
+    const lg = db.findGuestById(prevLeadId);
+    const resolvedLead = db.resolveOrCreateGuest({
+      id: prevLeadId,
+      fullName: payload.leadGuest.fullName?.trim() || lg?.full_name || "Guest",
+      mobile: payload.leadGuest.mobile?.trim() || lg?.mobile || "",
+      email: payload.leadGuest.email !== undefined ? (payload.leadGuest.email || null) : lg?.email,
+      address: payload.leadGuest.address !== undefined ? (payload.leadGuest.address || null) : (lg as any)?.address,
+      excludeGroupBookingId: groupId,
+      excludeReservationId: gb.reservation_id || undefined
+    });
+    if (resolvedLead.id !== prevLeadId) {
+      gb.lead_guest_id = resolvedLead.id;
+      if (gb.reservation_id) {
+        const linkedRes = db.findReservationById(gb.reservation_id);
+        if (linkedRes) linkedRes.guest_id = resolvedLead.id;
+      }
+      for (const gg of (db.data.groupGuests || []).filter((g: any) => g.group_booking_id === groupId && g.is_lead)) {
+        gg.guest_id = resolvedLead.id;
+        gg.full_name = resolvedLead.full_name;
+        gg.mobile = resolvedLead.mobile;
+      }
     }
   }
 

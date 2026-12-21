@@ -2906,6 +2906,120 @@ export class MemoryDbClient {
     const cleanName = name.trim().toLowerCase();
     return this.data.guests.find(g => g.mobile === cleanMobile && g.full_name.trim().toLowerCase() === cleanName);
   }
+  isGuestReferencedElsewhere(
+    guestId: string,
+    exclude?: { reservationId?: string; groupBookingId?: string }
+  ): boolean {
+    const inOtherReservation = (this.data.reservations || []).some(
+      r =>
+        r.guest_id === guestId &&
+        (!exclude?.reservationId || r.id !== exclude.reservationId) &&
+        (!exclude?.groupBookingId || r.group_booking_id !== exclude.groupBookingId)
+    );
+    if (inOtherReservation) return true;
+    const inOtherGroup = (this.data.groupBookings || []).some(
+      (g: any) =>
+        g.lead_guest_id === guestId &&
+        (!exclude?.groupBookingId || g.id !== exclude.groupBookingId) &&
+        (!exclude?.reservationId || g.reservation_id !== exclude.reservationId)
+    );
+    if (inOtherGroup) return true;
+    return (this.data.stays || []).some((s: any) => {
+      if (s.status === "cancelled") return false;
+      if (exclude?.reservationId && s.reservation_id === exclude.reservationId) return false;
+      if (exclude?.groupBookingId && s.group_booking_id === exclude.groupBookingId) return false;
+      return s.lead_guest_id === guestId || (this.data.stayOccupants || []).some(o => o.stay_id === s.id && o.guest_id === guestId);
+    });
+  }
+  /**
+   * Resolves a guest by explicit id (when not shared elsewhere) or by (mobile, full_name)
+   * so shared/reception phone numbers never overwrite another guest's name.
+   */
+  resolveOrCreateGuest(input: {
+    id?: string;
+    fullName: string;
+    mobile: string;
+    email?: string | null;
+    address?: string | null;
+    age?: number | null;
+    dob?: string | null;
+    nationality?: string;
+    idType?: string | null;
+    idNumberMasked?: string | null;
+    idNumberEncrypted?: string | null;
+    countVisit?: boolean;
+    updateExisting?: boolean;
+    excludeReservationId?: string;
+    excludeGroupBookingId?: string;
+  }): GuestRecord {
+    const cleanMobile = String(input.mobile || "").trim();
+    const cleanName = String(input.fullName || "").trim();
+    const lowerName = cleanName.toLowerCase();
+
+    let guest: GuestRecord | undefined;
+    if (input.id) {
+      const byId = this.findGuestById(input.id);
+      if (byId) {
+        const sameIdentity =
+          byId.mobile.trim() === cleanMobile &&
+          byId.full_name.trim().toLowerCase() === lowerName;
+        const shared = this.isGuestReferencedElsewhere(byId.id, {
+          reservationId: input.excludeReservationId,
+          groupBookingId: input.excludeGroupBookingId
+        });
+        if (sameIdentity || !shared) {
+          guest = byId;
+        }
+      }
+    }
+
+    if (!guest && cleanMobile && cleanName) {
+      guest = this.findGuestByMobileAndName(cleanMobile, cleanName);
+    }
+
+    const now = new Date().toISOString();
+    if (!guest) {
+      guest = {
+        id: "gst_" + crypto.randomUUID(),
+        full_name: cleanName || "Guest",
+        mobile: cleanMobile,
+        email: input.email ?? null,
+        address: input.address ?? null,
+        age: input.age ?? null,
+        dob: input.dob ?? null,
+        nationality: input.nationality || "India",
+        id_type: input.idType ?? null,
+        id_number_masked: input.idNumberMasked ?? null,
+        id_number_encrypted: input.idNumberEncrypted ?? null,
+        visits_count: 1,
+        created_at: now
+      } as any;
+      this.data.guests.push(guest!);
+      this.save();
+      return guest!;
+    }
+
+    if (input.updateExisting !== false) {
+      if (cleanName) guest.full_name = cleanName;
+      if (cleanMobile) guest.mobile = cleanMobile;
+      if (input.email !== undefined) guest.email = input.email || null;
+      if (input.address !== undefined) (guest as any).address = input.address || null;
+      if (input.age !== undefined && input.age !== null) guest.age = input.age;
+      if (input.dob) guest.dob = input.dob;
+      if (input.idNumberEncrypted) {
+        guest.id_type = input.idType || guest.id_type || "ID Document";
+        guest.id_number_masked = input.idNumberMasked ?? guest.id_number_masked;
+        guest.id_number_encrypted = input.idNumberEncrypted;
+      } else if (input.idType && !guest.id_type && guest.id_number_masked) {
+        guest.id_type = input.idType;
+      }
+    }
+    if (input.countVisit) {
+      guest.visits_count = Number(guest.visits_count || 0) + 1;
+    }
+    this.save();
+    return guest;
+  }
   insertGuest(guest: GuestRecord) {
     if (!this.data.guests.some(g => g.id === guest.id)) {
       if (guest) this.data.guests.push(guest);
@@ -5252,22 +5366,13 @@ export class MemoryDbClient {
     const now = new Date().toISOString();
     const todayStr = now.split("T")[0].replace(/-/g, "");
 
-    // Find or create Guest
-    let guest = this.findGuestByMobile(payload.guestPhone);
-    if (!guest) {
-      guest = {
-        id: "gst_" + crypto.randomUUID(),
-        full_name: payload.guestName,
-        mobile: payload.guestPhone,
-        email: payload.guestEmail || null,
-        visits_count: 1,
-        created_at: now
-      };
-      this.data.guests.push(guest);
-    } else {
-      guest.visits_count += 1;
-      if (payload.guestEmail) guest.email = payload.guestEmail;
-    }
+    // Find or create Guest (matched by mobile + name to prevent same-mobile overwrites)
+    const guest = this.resolveOrCreateGuest({
+      fullName: payload.guestName,
+      mobile: payload.guestPhone,
+      email: payload.guestEmail || null,
+      countVisit: true
+    });
 
     // Sequential booking reference: BK-YYYYMMDD-XXXX
     const bookingSequence = this.data.reservations.length + 1;
@@ -6605,21 +6710,12 @@ export class MemoryDbClient {
 
     const now = new Date().toISOString();
 
-    let guest = this.findGuestByMobile(req.guest_mobile);
-    if (!guest) {
-      guest = {
-        id: "gst_" + crypto.randomUUID(),
-        full_name: req.guest_name,
-        mobile: req.guest_mobile,
-        email: req.guest_email || null,
-        visits_count: 1,
-        created_at: now
-      };
-      this.data.guests.push(guest);
-    } else {
-      guest.visits_count += 1;
-      if (req.guest_email) guest.email = req.guest_email;
-    }
+    const guest = this.resolveOrCreateGuest({
+      fullName: req.guest_name,
+      mobile: req.guest_mobile,
+      email: req.guest_email || null,
+      countVisit: true
+    });
 
     const resId = "res_" + crypto.randomUUID();
     const reservation: ReservationRecord = {
@@ -7386,6 +7482,12 @@ export class MemoryDbClient {
   cancelReservation(resId: string, reason: string): { success: boolean; cancellationFeePaise: number } {
     const res = this.data.reservations.find(r => r.id === resId);
     if (!res) throw new Error("Reservation not found");
+    const isLinkedGroup = (this.data.groupBookings || []).some(
+      (g: any) => g.reservation_id === resId || (res.booking_reference && g.group_code === res.booking_reference)
+    );
+    if (isLinkedGroup) {
+      throw new Error("Group booking reservations must be cancelled from Group Reservations.");
+    }
     if (res.status === "cancelled") throw new Error("Reservation is already cancelled");
     if (res.status === "checked_in") throw new Error("Checked-in reservation cannot be cancelled directly; please check out instead");
 
@@ -8759,23 +8861,13 @@ export class MemoryDbClient {
     const staffName = staffUser ? staffUser.full_name : "Staff";
     const now = new Date().toISOString();
 
-    // Find or create guest
-    let guest: any = this.data.guests.find(g => g.mobile === obr.guest_mobile);
-    if (!guest) {
-      guest = {
-        id: "gst_" + crypto.randomUUID(),
-        name: obr.guest_name,
-        full_name: obr.guest_name,
-        mobile: obr.guest_mobile,
-        email: obr.guest_email || null,
-        visits_count: 1,
-        created_at: now,
-        updated_at: now
-      } as any;
-
-      this.data.guests.push(guest);
-    }
-    const guestId = guest!.id;
+    // Find or create guest by mobile + name to prevent shared-phone collisions
+    const guest = this.resolveOrCreateGuest({
+      fullName: obr.guest_name,
+      mobile: obr.guest_mobile,
+      email: obr.guest_email || null
+    });
+    const guestId = guest.id;
 
     // Create reservation in atomic manner
     const resId = "res_" + crypto.randomUUID();

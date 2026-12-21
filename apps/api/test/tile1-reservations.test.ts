@@ -516,5 +516,69 @@ describe("Tile 1: Reservations Module & Availability Matrix Tests", () => {
       // Clean unused variable warning check
       expect(grpId).toBeTruthy();
     });
+
+    it("preserves distinct guest names when multiple individual bookings share a placeholder mobile and isolates rename edits", async () => {
+      const rooms = db.getRooms();
+      const rmA = rooms.find(r => r.room_number === "101") || rooms[0];
+      const rmB = rooms.find(r => r.room_number === "102") || rooms[1];
+      const rmC = rooms.find(r => r.room_number === "103") || rooms[2];
+
+      const r1 = await request(app)
+        .post("/api/v1/reservations")
+        .set("Cookie", receptionCookie)
+        .send({
+          guestName: "KAUSHIK HALDER",
+          guestMobile: "RECEPTION",
+          roomId: rmA.id,
+          checkInDate: "2027-02-01",
+          checkOutDate: "2027-02-02"
+        });
+      expect(r1.status).toBe(201);
+
+      const r2 = await request(app)
+        .post("/api/v1/reservations")
+        .set("Cookie", receptionCookie)
+        .send({
+          guestName: "SAIKAT MUKHERJEE",
+          guestMobile: "RECEPTION",
+          roomId: rmB.id,
+          checkInDate: "2027-02-01",
+          checkOutDate: "2027-02-02"
+        });
+      expect(r2.status).toBe(201);
+      expect(r2.body.reservation.guest_id).not.toBe(r1.body.reservation.guest_id);
+
+      // Repeat booking with exact same (mobile, name) reuses guest, then renaming one copy isolates it
+      const r3 = await request(app)
+        .post("/api/v1/reservations")
+        .set("Cookie", receptionCookie)
+        .send({
+          guestName: "KAUSHIK HALDER",
+          guestMobile: "RECEPTION",
+          roomId: rmC.id,
+          checkInDate: "2027-02-03",
+          checkOutDate: "2027-02-04"
+        });
+      expect(r3.status).toBe(201);
+      expect(r3.body.reservation.guest_id).toBe(r1.body.reservation.guest_id);
+
+      const patchR3 = await request(app)
+        .patch(`/api/v1/reservations/${r3.body.reservationId}`)
+        .set("Cookie", receptionCookie)
+        .send({ guestName: "BISWAJIT DAS" });
+      expect(patchR3.status).toBe(200);
+      expect(patchR3.body.reservation.guestName).toBe("BISWAJIT DAS");
+
+      const listRes = await request(app)
+        .get("/api/v1/reservations?status=all")
+        .set("Cookie", receptionCookie);
+      const firstAfter = listRes.body.reservations.find((x: any) => x.id === r1.body.reservationId);
+      const secondAfter = listRes.body.reservations.find((x: any) => x.id === r2.body.reservationId);
+      const thirdAfter = listRes.body.reservations.find((x: any) => x.id === r3.body.reservationId);
+
+      expect(firstAfter?.guestName).toBe("KAUSHIK HALDER");
+      expect(secondAfter?.guestName).toBe("SAIKAT MUKHERJEE");
+      expect(thirdAfter?.guestName).toBe("BISWAJIT DAS");
+    });
   });
 });

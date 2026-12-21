@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { formatIstDateIso } from "../../utils/ist.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
@@ -94,7 +95,7 @@ calendarRouter.get("/available-rooms", (req: Request, res: Response) => {
 });
 
 // 3. POST /api/v1/calendar/blocks — Create Manager Room Block
-calendarRouter.post("/blocks", requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+calendarRouter.post("/blocks", requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
   const { roomId, checkInDate, checkOutDate, reason, note } = req.body;
   if (!roomId || !checkInDate || !checkOutDate || !reason) {
     return res.status(400).json({ error: "roomId, checkInDate, checkOutDate, and reason are required" });
@@ -111,6 +112,7 @@ calendarRouter.post("/blocks", requireRole(["owner", "manager"]), (req: Request,
       reason: `Blocked Room ${block.roomNumber} (${checkInDate} to ${checkOutDate}): ${reason}`,
       ipAddress: req.ip
     });
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     const alerts = db.getCalendarAlerts("open");
     res.status(201).json({
       success: true,
@@ -125,7 +127,7 @@ calendarRouter.post("/blocks", requireRole(["owner", "manager"]), (req: Request,
 });
 
 // 4. DELETE /api/v1/calendar/blocks/:id — Remove Manager Room Block
-calendarRouter.delete("/blocks/:id", requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+calendarRouter.delete("/blocks/:id", requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const ok = db.deleteRoomBlock(id, req.user!.id);
   if (!ok) {
@@ -139,6 +141,7 @@ calendarRouter.delete("/blocks/:id", requireRole(["owner", "manager"]), (req: Re
     reason: "Manager removed room block",
     ipAddress: req.ip
   });
+  await flushPostgresWrites(db, { timeoutMs: 2_500 });
   res.json({ success: true });
 });
 
@@ -149,33 +152,36 @@ calendarRouter.get("/alerts", (req: Request, res: Response) => {
   res.json({ success: true, alerts });
 });
 
-calendarRouter.post("/alerts/:id/acknowledge", (req: Request, res: Response) => {
+calendarRouter.post("/alerts/:id/acknowledge", async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const ok = db.acknowledgeCalendarAlert(id, req.user!.id);
   if (!ok) return res.status(404).json({ error: "Alert not found" });
   logAudit({ userId: req.user!.id, action: "calendar:alert_acknowledged", entityType: "calendar_alert", entityId: id, ipAddress: req.ip });
+  await flushPostgresWrites(db, { timeoutMs: 2_500 });
   res.json({ success: true });
 });
 
-calendarRouter.post("/alerts/:id/snooze", (req: Request, res: Response) => {
+calendarRouter.post("/alerts/:id/snooze", async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const durationMinutes = Number(req.body?.durationMinutes) || 60;
   const ok = db.snoozeCalendarAlert(id, durationMinutes);
   if (!ok) return res.status(404).json({ error: "Alert not found" });
   logAudit({ userId: req.user!.id, action: "calendar:alert_snoozed", entityType: "calendar_alert", entityId: id, reason: `Snoozed ${durationMinutes}m`, ipAddress: req.ip });
+  await flushPostgresWrites(db, { timeoutMs: 2_500 });
   res.json({ success: true });
 });
 
-calendarRouter.post("/alerts/:id/resolve", (req: Request, res: Response) => {
+calendarRouter.post("/alerts/:id/resolve", async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const ok = db.resolveCalendarAlert(id, req.user!.id);
   if (!ok) return res.status(404).json({ error: "Alert not found" });
   logAudit({ userId: req.user!.id, action: "calendar:alert_resolved", entityType: "calendar_alert", entityId: id, ipAddress: req.ip });
+  await flushPostgresWrites(db, { timeoutMs: 2_500 });
   res.json({ success: true });
 });
 
 // 6. POST /api/v1/calendar/confirm — Confirm Pending Website Booking with Room Picker
-calendarRouter.post("/confirm", (req: Request, res: Response) => {
+calendarRouter.post("/confirm", async (req: Request, res: Response) => {
   const { bookingId, roomId, roomChangeReason, finalPricePaise, note } = req.body;
   if (!bookingId || !roomId) {
     return res.status(400).json({ error: "bookingId and roomId are required" });
@@ -183,6 +189,7 @@ calendarRouter.post("/confirm", (req: Request, res: Response) => {
 
   try {
     const result = db.confirmWebsiteBooking(bookingId, { roomId, roomChangeReason, finalPricePaise, note }, req.user!.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     const alerts = db.getCalendarAlerts("open");
     res.json({ ...result, alerts });
   } catch (err: any) {
@@ -193,7 +200,7 @@ calendarRouter.post("/confirm", (req: Request, res: Response) => {
 });
 
 // 7. POST /api/v1/calendar/cancel — Cancel Website Booking or Reservation
-calendarRouter.post("/cancel", (req: Request, res: Response) => {
+calendarRouter.post("/cancel", async (req: Request, res: Response) => {
   const { bookingId, reason, note } = req.body;
   if (!bookingId || !reason) {
     return res.status(400).json({ error: "bookingId and reason are required" });
@@ -201,6 +208,7 @@ calendarRouter.post("/cancel", (req: Request, res: Response) => {
 
   try {
     const result = db.cancelWebsiteBooking(bookingId, { reason, note }, req.user!.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     const alerts = db.getCalendarAlerts("open");
     res.json({ ...result, alerts });
   } catch (err: any) {
@@ -211,7 +219,7 @@ calendarRouter.post("/cancel", (req: Request, res: Response) => {
 });
 
 // 8. POST /api/v1/calendar/move — Move Booking to New Room or Dates
-calendarRouter.post("/move", (req: Request, res: Response) => {
+calendarRouter.post("/move", async (req: Request, res: Response) => {
   const { reservationId, newRoomId, targetRoomId, targetCheckInDate, targetCheckOutDate, reason, newPricePaise } = req.body;
   if (!reservationId) {
     return res.status(400).json({ error: "reservationId is required" });
@@ -219,6 +227,7 @@ calendarRouter.post("/move", (req: Request, res: Response) => {
 
   try {
     const result = db.moveBooking(reservationId, { newRoomId: newRoomId || targetRoomId || "", targetRoomId: targetRoomId || newRoomId, targetCheckInDate, targetCheckOutDate, reason, newPricePaise } as any, req.user!.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     const alerts = db.getCalendarAlerts("open");
     res.json({ ...result, alerts });
   } catch (err: any) {
@@ -228,13 +237,14 @@ calendarRouter.post("/move", (req: Request, res: Response) => {
 });
 
 // 9. POST /api/v1/calendar/extend & /shorten
-calendarRouter.post("/extend", (req: Request, res: Response) => {
+calendarRouter.post("/extend", async (req: Request, res: Response) => {
   const { reservationId, newCheckOutDate } = req.body;
   if (!reservationId || !newCheckOutDate) {
     return res.status(400).json({ error: "reservationId and newCheckOutDate are required" });
   }
   try {
     const result = db.extendBooking(reservationId, newCheckOutDate, req.user!.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     const alerts = db.getCalendarAlerts("open");
     res.json({ ...result, alerts });
   } catch (err: any) {
@@ -243,13 +253,14 @@ calendarRouter.post("/extend", (req: Request, res: Response) => {
   }
 });
 
-calendarRouter.post("/shorten", (req: Request, res: Response) => {
+calendarRouter.post("/shorten", async (req: Request, res: Response) => {
   const { reservationId, newCheckOutDate } = req.body;
   if (!reservationId || !newCheckOutDate) {
     return res.status(400).json({ error: "reservationId and newCheckOutDate are required" });
   }
   try {
     const result = db.shortenBooking(reservationId, newCheckOutDate, req.user!.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     const alerts = db.getCalendarAlerts("open");
     res.json({ ...result, alerts });
   } catch (err: any) {

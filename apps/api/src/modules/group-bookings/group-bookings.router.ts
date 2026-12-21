@@ -294,27 +294,30 @@ groupBookingsRouter.delete("/:id/rooms/:roomLineId", async (req: Request, res: R
   }
 });
 
-groupBookingsRouter.post("/:id/guests", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/guests", async (req: Request, res: Response) => {
   try {
     const detail = upsertGroupGuest(String(req.params.id), req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to save guest" });
   }
 });
 
-groupBookingsRouter.delete("/:id/guests/:guestId", (req: Request, res: Response) => {
+groupBookingsRouter.delete("/:id/guests/:guestId", async (req: Request, res: Response) => {
   try {
     const detail = removeGroupGuest(String(req.params.id), String(req.params.guestId), (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to remove guest" });
   }
 });
 
-groupBookingsRouter.post("/:id/rooming-link", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/rooming-link", async (req: Request, res: Response) => {
   try {
     const link = createRoomingListToken(String(req.params.id), (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...link });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to generate rooming link" });
@@ -341,9 +344,10 @@ groupBookingsRouter.post("/:id/payments", async (req: Request, res: Response) =>
   }
 });
 
-groupBookingsRouter.post("/:id/folio-rules", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/folio-rules", async (req: Request, res: Response) => {
   try {
     const detail = updateFolioRules(String(req.params.id), req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...detail });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to update folio rules" });
@@ -450,9 +454,10 @@ publicRoomingListRouter.get("/:token", roomingLimiter, (req: Request, res: Respo
   }
 });
 
-publicRoomingListRouter.post("/:token", roomingLimiter, (req: Request, res: Response) => {
+publicRoomingListRouter.post("/:token", roomingLimiter, async (req: Request, res: Response) => {
   try {
     const data = submitPublicRoomingListByToken(String(req.params.token), req.body?.guests || []);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...data });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to submit rooming list" });
@@ -464,54 +469,60 @@ groupBookingsRouter.get("/:id/meals", (req: Request, res: Response) => {
   res.json({ success: true, meals: listGroupMeals(String(req.params.id)) });
 });
 
-groupBookingsRouter.post("/:id/meals", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/meals", async (req: Request, res: Response) => {
   try {
     const meal = createGroupMeal(String(req.params.id), req.body, (req as any).user?.id, (req as any).user?.role);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.status(201).json({ success: true, meal });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.patch("/:id/meals/:mealId", (req: Request, res: Response) => {
+groupBookingsRouter.patch("/:id/meals/:mealId", async (req: Request, res: Response) => {
   try {
     const meal = updateGroupMealAfterTicket(String(req.params.id), String(req.params.mealId), req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, meal });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.post("/:id/meals/:mealId/serve", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/meals/:mealId/serve", async (req: Request, res: Response) => {
   try {
     const meal = markGroupMealServed(String(req.params.id), String(req.params.mealId), (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, meal });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.post("/:id/meals/:mealId/cancel", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/meals/:mealId/cancel", async (req: Request, res: Response) => {
   try {
     const meal = cancelGroupMeal(String(req.params.id), String(req.params.mealId), req.body?.reason, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, meal });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.delete("/:id/meals/:mealId", (req: Request, res: Response) => {
+groupBookingsRouter.delete("/:id/meals/:mealId", async (req: Request, res: Response) => {
   try {
     const result = deleteGroupMeal(String(req.params.id), String(req.params.mealId), (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.post("/:id/walkup-orders", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/walkup-orders", async (req: Request, res: Response) => {
   try {
     const order = tagWalkUpOrderToGroup(String(req.params.id), req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, order });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -522,18 +533,20 @@ groupBookingsRouter.get("/:id/services", (req: Request, res: Response) => {
   res.json({ success: true, services: listGroupServices(String(req.params.id)) });
 });
 
-groupBookingsRouter.post("/:id/services", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/services", async (req: Request, res: Response) => {
   try {
     const service = addGroupService(String(req.params.id), req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.status(201).json({ success: true, service });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.patch("/:id/services/:serviceId/status", (req: Request, res: Response) => {
+groupBookingsRouter.patch("/:id/services/:serviceId/status", async (req: Request, res: Response) => {
   try {
     const service = updateGroupServiceStatus(String(req.params.id), String(req.params.serviceId), req.body?.status, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, service });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -556,25 +569,27 @@ groupBookingsRouter.get("/:id/members", (req: Request, res: Response) => {
   }
 });
 
-groupBookingsRouter.post("/:id/members", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/members", async (req: Request, res: Response) => {
   try {
     const member = upsertGroupMember(String(req.params.id), req.body, (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.status(201).json({ success: true, member });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.post("/:id/members/:memberId/documents", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/members/:memberId/documents", async (req: Request, res: Response) => {
   try {
     const doc = uploadMemberDocument(String(req.params.id), String(req.params.memberId), req.body, (req as any).user?.id, false);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.status(201).json({ success: true, document: doc });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.post("/:id/members/:memberId/verify", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/members/:memberId/verify", async (req: Request, res: Response) => {
   try {
     const member = verifyMemberDocument(
       String(req.params.id),
@@ -583,24 +598,27 @@ groupBookingsRouter.post("/:id/members/:memberId/verify", (req: Request, res: Re
       (req as any).user?.id,
       req.body?.reason
     );
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, member });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.post("/:id/members/check-in", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/members/check-in", async (req: Request, res: Response) => {
   try {
     const result = checkInGroupMembers(String(req.params.id), req.body || {}, (req as any).user?.id, (req as any).user?.role);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
 });
 
-groupBookingsRouter.post("/:id/members/:memberId/upload-link", (req: Request, res: Response) => {
+groupBookingsRouter.post("/:id/members/:memberId/upload-link", async (req: Request, res: Response) => {
   try {
     const link = createMemberUploadLink(String(req.params.id), String(req.params.memberId), (req as any).user?.id);
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
     res.json({ success: true, ...link });
   } catch (err: any) {
     res.status(400).json({ error: err.message });

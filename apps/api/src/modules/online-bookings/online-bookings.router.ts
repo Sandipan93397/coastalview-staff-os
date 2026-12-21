@@ -88,7 +88,7 @@ onlineBookingsRouter.get("/public/pre-arrival/:token", (req: Request, res: Respo
 });
 
 // 1.2 Submit Guest ID documents & DPDP Consent
-onlineBookingsRouter.post("/public/pre-arrival/:token", (req: Request, res: Response) => {
+onlineBookingsRouter.post("/public/pre-arrival/:token", async (req: Request, res: Response) => {
   if (!checkRateLimit(req, res)) return;
 
   const token = (Array.isArray(req.params.token) ? req.params.token[0] : req.params.token) as string;
@@ -144,6 +144,8 @@ onlineBookingsRouter.post("/public/pre-arrival/:token", (req: Request, res: Resp
       reason: "Guest uploaded ID documents via secure pre-arrival link",
       ipAddress: req.ip
     });
+
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
 
     res.json({
       success: true,
@@ -240,7 +242,7 @@ onlineBookingsRouter.get("/", requireAuth, requirePermission(PermissionCode.ONLI
 });
 
 // 2.3 Manual Intake Endpoint (Front-Desk Phone or Walk-in Request)
-onlineBookingsRouter.post("/", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+onlineBookingsRouter.post("/", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), async (req: Request, res: Response) => {
   const {
     roomTypeId,
     checkInDate,
@@ -283,6 +285,8 @@ onlineBookingsRouter.post("/", requireAuth, requirePermission(PermissionCode.ONL
       ipAddress: req.ip
     });
 
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
+
     res.status(201).json({ success: true, booking });
   } catch (err: any) {
     res.status(400).json({ error: err.message || "Failed to create booking request." });
@@ -290,7 +294,7 @@ onlineBookingsRouter.post("/", requireAuth, requirePermission(PermissionCode.ONL
 });
 
 // 2.3b Website Integration Intake Endpoint (Server-to-Server Webhook or Public API with Idempotency)
-onlineBookingsRouter.post("/intake", (req: Request, res: Response) => {
+onlineBookingsRouter.post("/intake", async (req: Request, res: Response) => {
   const payload = req.body;
   const idempotencyKey = req.headers["x-idempotency-key"] as string | undefined;
 
@@ -331,6 +335,8 @@ onlineBookingsRouter.post("/intake", (req: Request, res: Response) => {
       ipAddress: req.ip
     });
 
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
+
     const statusCode = (booking as any).isIdempotentReplay ? 200 : 201;
 
     res.status(statusCode).json({
@@ -354,7 +360,7 @@ onlineBookingsRouter.post("/ota/parse", requireAuth, requirePermission(Permissio
 });
 
 // 2.3d Import Goibibo / MakeMyTrip / OTA booking into Online Bookings Inbox
-onlineBookingsRouter.post("/ota/import", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+onlineBookingsRouter.post("/ota/import", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), async (req: Request, res: Response) => {
   const {
     source = "goibibo",
     externalReference,
@@ -420,6 +426,8 @@ onlineBookingsRouter.post("/ota/import", requireAuth, requirePermission(Permissi
       ipAddress: req.ip
     });
 
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
+
     res.status((booking as any).isIdempotentReplay ? 200 : 201).json({
       success: true,
       booking,
@@ -431,7 +439,7 @@ onlineBookingsRouter.post("/ota/import", requireAuth, requirePermission(Permissi
 });
 
 // 2.3e Automatic OTA Email/Webhook Intake (e.g., Google Apps Script forwarding Goibibo/MMT emails)
-onlineBookingsRouter.post("/ota/webhook", (req: Request, res: Response) => {
+onlineBookingsRouter.post("/ota/webhook", async (req: Request, res: Response) => {
   const expectedSecret = process.env.OTA_WEBHOOK_SECRET;
   if (expectedSecret) {
     const provided = req.headers["x-ota-secret"] || req.query.secret || req.body?.secret;
@@ -488,6 +496,8 @@ onlineBookingsRouter.post("/ota/webhook", (req: Request, res: Response) => {
       reason: `Auto-imported ${cleanSource.toUpperCase()} email booking (${parsed.externalReference})`,
       ipAddress: req.ip
     });
+
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
 
     return res.status((booking as any).isIdempotentReplay ? 200 : 201).json({
       success: true,
@@ -551,7 +561,7 @@ onlineBookingsRouter.get("/:id", requireAuth, requirePermission(PermissionCode.O
 });
 
 // 2.5 Lock / Mark as Under Review
-onlineBookingsRouter.post("/:id/under-review", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+onlineBookingsRouter.post("/:id/under-review", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), async (req: Request, res: Response) => {
   const targetId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const booking = db.data.onlineBookingRequests.find(r => r.id === targetId || r.reference === targetId);
   if (!booking) return res.status(404).json({ error: "Booking request not found." });
@@ -571,6 +581,7 @@ onlineBookingsRouter.post("/:id/under-review", requireAuth, requirePermission(Pe
       created_at: new Date().toISOString()
     });
     db.save();
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
   }
 
   res.json({ success: true, booking: db.findOnlineBookingRequestById(booking.id) });
@@ -696,7 +707,7 @@ onlineBookingsRouter.post("/:id/reject", requireAuth, requirePermission(Permissi
 });
 
 // 2.8 Staff ID Document Verification
-onlineBookingsRouter.post("/guests/:guestId/verify", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+onlineBookingsRouter.post("/guests/:guestId/verify", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), async (req: Request, res: Response) => {
   const guestId = (Array.isArray(req.params.guestId) ? req.params.guestId[0] : req.params.guestId) as string;
   try {
     const result = db.verifyBookingGuestId(guestId, req.user?.id || "usr_staff");
@@ -710,6 +721,8 @@ onlineBookingsRouter.post("/guests/:guestId/verify", requireAuth, requirePermiss
       ipAddress: req.ip
     });
 
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
+
     res.json({
       success: true,
       guest: result.guest,
@@ -721,7 +734,7 @@ onlineBookingsRouter.post("/guests/:guestId/verify", requireAuth, requirePermiss
 });
 
 // 2.9 Staff Request ID Re-Upload
-onlineBookingsRouter.post("/guests/:guestId/reupload", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+onlineBookingsRouter.post("/guests/:guestId/reupload", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), async (req: Request, res: Response) => {
   const guestId = (Array.isArray(req.params.guestId) ? req.params.guestId[0] : req.params.guestId) as string;
   const { reason } = req.body;
   if (!reason || !reason.trim()) {
@@ -739,6 +752,8 @@ onlineBookingsRouter.post("/guests/:guestId/reupload", requireAuth, requirePermi
       reason: `Staff requested ID re-upload for ${result.guest?.name}: ${reason.trim()}`,
       ipAddress: req.ip
     });
+
+    await flushPostgresWrites(db, { timeoutMs: 2_500 });
 
     res.json({
       success: true,
