@@ -2360,7 +2360,8 @@ export class MemoryDbClient {
         s.user_id === userId &&
         !s.is_revoked &&
         (!s.expires_at || s.expires_at >= nowIso) &&
-        (!s.absolute_expires_at || s.absolute_expires_at >= nowIso)
+        (!s.absolute_expires_at || s.absolute_expires_at >= nowIso) &&
+        (s.user_agent?.includes("CoastalViewStaffApp") || !s.idle_expires_at || s.idle_expires_at >= nowIso)
     );
   }
 
@@ -3824,8 +3825,7 @@ export class MemoryDbClient {
 
     const now = new Date().toISOString();
     const todayStr = formatIstDateCompact(now);
-    this.orderSequence += 1;
-    const orderNumber = `KOT-${todayStr}-${String(this.orderSequence).padStart(3, "0")}`;
+    const orderNumber = this.nextOrderNumber(todayStr);
     const orderId = "ord_" + crypto.randomUUID();
     const actorUser = staffUserId ? this.findUserById(staffUserId) : undefined;
 
@@ -4457,10 +4457,27 @@ export class MemoryDbClient {
     return `${day}.${month}.${year}`;
   }
 
-  // Calculate Indian Financial Year (e.g. "2026-27")
+  private nextOrderNumber(todayStr: string): string {
+    const prefix = `KOT-${todayStr}-`;
+    let maxSeq = this.orderSequence;
+    for (const o of this.data.orders || []) {
+      const num = String(o.order_number || "");
+      if (num.startsWith(prefix)) {
+        const seq = parseInt(num.slice(prefix.length), 10);
+        if (Number.isFinite(seq) && seq > maxSeq) {
+          maxSeq = seq;
+        }
+      }
+    }
+    this.orderSequence = maxSeq + 1;
+    return `${prefix}${String(this.orderSequence).padStart(3, "0")}`;
+  }
+
+  // Calculate Indian Financial Year in IST (e.g. "2026-27")
   getFinancialYear(date: Date = new Date()): string {
-    const year = date.getFullYear();
-    const month = date.getMonth(); // 0 is January, 3 is April
+    const istIso = formatIstDateIso(date);
+    const year = Number(istIso.slice(0, 4));
+    const month = Number(istIso.slice(5, 7)) - 1; // 0 is January, 3 is April
     if (month >= 3) {
       const nextYearShort = (year + 1).toString().slice(-2);
       return `${year}-${nextYearShort}`;
@@ -4536,15 +4553,28 @@ export class MemoryDbClient {
 
     // F&B orders charged to room
     const foodOrders = this.data.orders.filter(
-      o => (o.stay_id === stay.id || o.room_number === roomNumber) &&
+      o =>
+        (o.stay_id === stay.id || (!o.stay_id && o.room_number === roomNumber)) &&
         o.payment_status === "charged_to_room" &&
-        o.status !== "cancelled"
+        o.status !== "cancelled" &&
+        o.status !== "rejected" &&
+        !(o as any).settled_in_invoice_id
     );
+    const foodOrderIds = new Set(foodOrders.map(o => o.id));
     const foodTotalPaise = foodOrders.reduce((sum, o) => sum + o.total_paise, 0);
 
-    // Additional folio charges (includes hourly extensions & overtime)
-    const extraFolio = this.data.folioCharges.filter(f => f.stay_id === stay.id);
-    const extraFolioPaise = extraFolio.reduce((sum, f) => sum + f.total_paise, 0);
+    // Additional folio charges (includes hourly extensions, late checkout, room upgrades; excludes duplicate food charges & date extensions already in nights)
+    const extraFolio = this.data.folioCharges.filter(f => {
+      if (f.stay_id !== stay.id) return false;
+      if (f.order_id && (foodOrderIds.has(f.order_id) || (f as any).charge_type === "food" || f.category === "Food")) {
+        return false;
+      }
+      if (String(f.description || "").startsWith("Stay Extension (") && (f as any).tax_category === "accommodation") {
+        return false;
+      }
+      return true;
+    });
+    const extraFolioPaise = extraFolio.reduce((sum, f) => sum + (f.total_paise ?? (f as any).amount_paise ?? 0), 0);
 
     const subtotalPaise = roomChargesPaise + bedChargesPaise + otherChargesPaise + foodTotalPaise + extraFolioPaise;
     const perNightRatePaise = isHourly
@@ -4583,7 +4613,15 @@ export class MemoryDbClient {
     }
     const totalGstPaise = cgstPaise + sgstPaise;
 
-    const advancePaidPaise = groupBooking?.advance_paid_paise || 0;
+    const extPaidPaise = (this.data.externalPayments || [])
+      .filter(
+        (p: any) =>
+          p.stay_id === stay.id &&
+          p.status === "captured" &&
+          String(p.notes || "").startsWith("Extension payment")
+      )
+      .reduce((sum: number, p: any) => sum + Number(p.amount_paise || 0), 0);
+    const advancePaidPaise = (groupBooking?.advance_paid_paise || 0) + extPaidPaise;
     const balanceDuePaise = Math.max(0, subtotalPaise + totalGstPaise - advancePaidPaise);
     const extensions = (this.data.hourlyExtensions || []).filter(e => e.stay_id === stay.id);
     const priceHistory = (this.data.stayPriceHistory || []).filter(p => p.stay_id === stay.id);
@@ -4680,15 +4718,21 @@ export class MemoryDbClient {
         sgstPaise: line?.sgstPaise || 0
       } as any);
 
-      // Include any folioCharges (e.g. hourly extensions or manual overtime)
-      const extraFolio = this.data.folioCharges.filter(f => f.stay_id === stay.id);
+      // Include any folioCharges (e.g. hourly extensions or manual overtime; exclude duplicate food charges & date extensions)
+      const extraFolio = this.data.folioCharges.filter(f => {
+        if (f.stay_id !== stay.id) return false;
+        if (f.order_id && ((f as any).charge_type === "food" || f.category === "Food")) return false;
+        if (String(f.description || "").startsWith("Stay Extension (") && (f as any).tax_category === "accommodation") return false;
+        return true;
+      });
       for (const fc of extraFolio) {
+        const amt = fc.total_paise ?? (fc as any).amount_paise ?? 0;
         items.push({
           description: fc.description,
           subtext: "Hourly extension / overtime",
-          ratePaise: fc.unit_price_paise || fc.total_paise,
+          ratePaise: fc.unit_price_paise || amt,
           quantity: fc.quantity || 1,
-          amountPaise: fc.total_paise
+          amountPaise: amt
         });
       }
     } else {
@@ -4702,6 +4746,26 @@ export class MemoryDbClient {
         amountPaise: ((stay as any).rent_per_night_paise ?? stay.rate_paise ?? 0) * nights,
         sacCode: "996311"
       });
+
+      // Include non-food, non-date-extension folioCharges (e.g. Late Check-out Fee, Room Move difference)
+      const extraOvernightFolio = this.data.folioCharges.filter(f => {
+        if (f.stay_id !== stay.id) return false;
+        if (f.order_id || (f as any).charge_type === "food" || f.category === "Food") return false;
+        if (String(f.description || "").startsWith("Stay Extension (") && (f as any).tax_category === "accommodation") return false;
+        return true;
+      });
+      for (const fc of extraOvernightFolio) {
+        const qty = fc.quantity || 1;
+        const amt = fc.total_paise ?? (fc as any).amount_paise ?? 0;
+        items.push({
+          description: fc.description,
+          subtext: fc.category || "Additional stay charge",
+          ratePaise: (fc as any).unit_rate_paise ?? fc.unit_price_paise ?? amt,
+          quantity: qty,
+          amountPaise: amt,
+          taxRatePercent: typeof (fc as any).tax_percent === "number" ? (fc as any).tax_percent : undefined
+        } as any);
+      }
     }
 
     if (((stay as any).bed_charge_paise ?? 0) > 0) {
@@ -4741,9 +4805,12 @@ export class MemoryDbClient {
 
     // F&B orders charged to room
     const foodOrders = this.data.orders.filter(
-      o => (o.stay_id === stay.id || o.room_number === stay.room_number) &&
+      o =>
+        (o.stay_id === stay.id || (!o.stay_id && o.room_number === stay.room_number)) &&
         o.payment_status === "charged_to_room" &&
-        o.status !== "cancelled"
+        o.status !== "cancelled" &&
+        o.status !== "rejected" &&
+        !(o as any).settled_in_invoice_id
     );
     for (const fo of foodOrders) {
       const orderItems = this.data.orderItems.filter(oi => oi.order_id === fo.id);
@@ -4817,9 +4884,17 @@ export class MemoryDbClient {
 
     const guestChargesPaise = 0;
     const cancellationChargesPaise = 0;
+    const extPaidPaise = (this.data.externalPayments || [])
+      .filter(
+        (p: any) =>
+          p.stay_id === stay.id &&
+          p.status === "captured" &&
+          String(p.notes || "").startsWith("Extension payment")
+      )
+      .reduce((sum: number, p: any) => sum + Number(p.amount_paise || 0), 0);
     const advancePaise = payload.advanceDeductedPaise !== undefined
       ? payload.advanceDeductedPaise
-      : (groupBooking?.advance_paid_paise || 0);
+      : (groupBooking?.advance_paid_paise || 0) + extPaidPaise;
 
     const totalBeforeAdvance = subtotalPaise + cgstPaise + sgstPaise + guestChargesPaise;
     const totalReceiptPaise = Math.max(0, totalBeforeAdvance - advancePaise - cancellationChargesPaise);
@@ -4921,6 +4996,9 @@ export class MemoryDbClient {
     };
 
     this.data.invoices.push(invoiceRecord);
+    for (const fo of foodOrders) {
+      (fo as any).settled_in_invoice_id = invoiceRecord.id;
+    }
     this.recordCheckoutInvoice(invoiceRecord, {
       roomNumber: stay.room_number,
       checkoutType: "individual",
@@ -5432,29 +5510,39 @@ export class MemoryDbClient {
     for (const stay of activeStays) {
       const room = allRooms.find(r => r.id === stay.room_id);
       const rt = room ? this.findRoomTypeById(room.room_type_id) : undefined;
-      const rate = rt?.base_rate_paise || (room?.floor === 1 ? 250000 : 300000);
+      const rate =
+        (stay as any).rent_per_night_paise ||
+        stay.rate_paise ||
+        room?.custom_rate_paise ||
+        rt?.base_rate_paise ||
+        (room?.floor === 1 ? 250000 : 300000);
       roomAccommodationPaise += rate;
     }
 
     const adrPaise = occupiedRooms > 0 ? Math.round(roomAccommodationPaise / occupiedRooms) : 0;
     const revparPaise = totalRooms > 0 ? Math.round(roomAccommodationPaise / totalRooms) : 0;
 
-    // F&B Food revenue today (valid non-cancelled, non-rejected orders in IST)
+    // F&B Food revenue today (valid non-cancelled, non-rejected, non-merged orders in IST)
     const orders = this.getOrders();
     const todaysOrders = orders.filter(
-      o => !["cancelled", "rejected"].includes(o.status) && isOnIstDate(o.created_at)
+      o =>
+        !["cancelled", "rejected"].includes(o.status) &&
+        !(o as any).is_merged &&
+        !(o as any).is_unoccupied_room_request &&
+        isOnIstDate(o.created_at)
     );
     const restaurantFoodPaise = todaysOrders.reduce((sum, o) => sum + (Number(o.total_paise) || 0), 0);
 
-    // Non-food extra charges from folioCharges posted on targetDate (excluding food order duplicates)
+    // Non-food extra charges from folioCharges posted on targetDate (excluding food duplicates & date extensions)
     const extraChargesPaise = (this.data.folioCharges || [])
       .filter(
         fc =>
           isOnIstDate(fc.created_at) &&
-          (fc.amount_paise || 0) > 0 &&
-          !(fc.order_id && fc.charge_type === "food")
+          ((fc.total_paise ?? fc.amount_paise ?? 0) > 0) &&
+          !(fc.order_id && (fc.charge_type === "food" || fc.category === "Food")) &&
+          !(String(fc.description || "").startsWith("Stay Extension (") && (fc as any).tax_category === "accommodation")
       )
-      .reduce((sum, fc) => sum + (Number(fc.amount_paise) || 0), 0);
+      .reduce((sum, fc) => sum + Number(fc.total_paise ?? fc.amount_paise ?? 0), 0);
     const totalRevenuePaise = roomAccommodationPaise + restaurantFoodPaise + extraChargesPaise;
 
     // Realized collections today across invoices, external payments, and direct paid F&B orders
@@ -5462,9 +5550,15 @@ export class MemoryDbClient {
     let upiPaise = 0;
     let cardPaise = 0;
     const collectionEntries: NonNullable<DailyFlashReportDTO["collectionEntries"]> = [];
-    const addCollection = (rawMode: string | null | undefined, amount: number) => {
+    const addCollection = (rawMode: string | null | undefined, amount: number, split?: any) => {
       const amt = Number(amount) || 0;
       if (amt <= 0) return;
+      if (split && (Number(split.cashPaise || 0) > 0 || Number(split.upiPaise || 0) > 0 || Number(split.cardPaise || 0) > 0)) {
+        cashPaise += Number(split.cashPaise || 0);
+        upiPaise += Number(split.upiPaise || 0);
+        cardPaise += Number(split.cardPaise || 0);
+        return;
+      }
       const mode = String(rawMode || "cash").toLowerCase();
       if (mode.includes("upi") || mode.includes("qr")) upiPaise += amt;
       else if (mode.includes("card")) cardPaise += amt;
@@ -5484,7 +5578,7 @@ export class MemoryDbClient {
     for (const inv of invoices) {
       const amt = Number((inv as any).total_receipt_paise ?? inv.total_paise ?? 0);
       if (amt <= 0) continue;
-      addCollection(inv.payment_mode, amt);
+      addCollection(inv.payment_mode, amt, (inv as any).split_payment);
       const roomLabel = (inv as any).room_number
         ? `Room ${(inv as any).room_number}`
         : inv.total_rooms || "";
@@ -5511,7 +5605,7 @@ export class MemoryDbClient {
         (pStatus.includes("upi") ? "UPI" : pStatus.includes("card") ? "Card" : "Cash");
       const amt = Number(ord.total_paise || 0);
       if (amt <= 0) continue;
-      addCollection(inferredMode, amt);
+      addCollection(inferredMode, amt, (ord as any).split_payment);
       collectionEntries.push({
         id: ord.id,
         source: "pos_order",
@@ -5658,12 +5752,14 @@ export class MemoryDbClient {
         }
       }
       if (rawDate.includes("T")) {
-        return rawDate.split("T")[0];
+        const ms = new Date(rawDate).getTime();
+        return Number.isNaN(ms) ? rawDate.split("T")[0] : formatIstDateIso(ms);
       }
       return rawDate;
     };
 
     const invoices = this.getInvoices().filter(i => {
+      if (i.status === "cancelled" || i.status === "voided") return false;
       const d = normalizeDate(i.invoice_date) || normalizeDate(i.created_at || "");
       return !sDate || !eDate || (d >= sDate && d <= eDate);
     });
@@ -5687,7 +5783,7 @@ export class MemoryDbClient {
             desc.includes("dining") ||
             desc.includes("meal plan") ||
             desc.includes("food");
-          if (!isFood && (it.sacCode === "996311" || desc.includes("room") || desc.includes("deluxe") || desc.includes("suite") || desc.includes("accommodation") || desc.includes("driver") || desc.includes("extra bed") || desc.includes("check-in") || desc.includes("check-out"))) {
+          if (!isFood) {
             roomTaxable += amt;
           } else {
             foodTaxable += amt;
@@ -5744,7 +5840,7 @@ export class MemoryDbClient {
         cgstPaise: cgst,
         sgstPaise: sgst,
         totalGstPaise: totalGst,
-        totalInvoicePaise: totalTaxable + totalGst,
+        totalInvoicePaise: Math.max(0, totalTaxable + totalGst + Number((inv as any).round_off_paise || 0)),
         settlementMode: inv.payment_mode || "CASH"
       };
     });
@@ -5785,7 +5881,7 @@ export class MemoryDbClient {
 
   getOutstandingFoliosReport() {
     const activeStays = (this.data.stays || []).filter(s => s.status === "active" || (s.status as string) === "checked_in" || (s.status as string) === "overdue");
-    const today = new Date().toISOString().slice(0, 10);
+    const today = formatIstDateIso();
 
     const folios = activeStays.map(stay => {
       const room = this.findRoomById(stay.room_id);
@@ -5799,16 +5895,32 @@ export class MemoryDbClient {
       const nowMs = new Date(today).getTime();
       const nightsElapsed = Math.max(1, Math.round((nowMs - startMs) / 86400000) || 1);
 
-      const ratePaise = stay.rate_per_night_paise || room?.custom_rate_paise || 250000;
+      const ratePaise =
+        (stay as any).rent_per_night_paise ||
+        stay.rate_paise ||
+        stay.rate_per_night_paise ||
+        room?.custom_rate_paise ||
+        250000;
       const roomChargesPaise = nightsElapsed * ratePaise;
 
       const roomOrders = (this.data.orders || []).filter(
-        o => o.stay_id === stay.id && o.status !== "cancelled" && o.payment_status !== "paid"
+        o =>
+          o.stay_id === stay.id &&
+          o.status !== "cancelled" &&
+          o.status !== "rejected" &&
+          !(o as any).is_merged &&
+          !(o as any).settled_in_invoice_id &&
+          !String(o.payment_status || "").startsWith("paid")
       );
       const restaurantChargesPaise = roomOrders.reduce((s, o) => s + (o.total_paise || 0), 0);
 
-      const folioCharges = (this.data.folioCharges || []).filter(fc => fc.stay_id === stay.id);
-      const extraChargesPaise = folioCharges.reduce((s, fc) => s + (fc.amount_paise || 0), 0);
+      const folioCharges = (this.data.folioCharges || []).filter(
+        fc =>
+          fc.stay_id === stay.id &&
+          !(fc.order_id && ((fc as any).charge_type === "food" || fc.category === "Food")) &&
+          !(String(fc.description || "").startsWith("Stay Extension (") && (fc as any).tax_category === "accommodation")
+      );
+      const extraChargesPaise = folioCharges.reduce((s, fc) => s + (fc.total_paise ?? fc.amount_paise ?? 0), 0);
 
       const advancePaidPaise = stay.advance_paid_paise || 0;
       const grossTotalPaise = roomChargesPaise + restaurantChargesPaise + extraChargesPaise;
@@ -5850,10 +5962,22 @@ export class MemoryDbClient {
     const sDate = startDate || "2020-01-01";
     const eDate = endDate || "2099-12-31";
     const usersMap = new Map(this.data.users.map(u => [u.id, u.full_name]));
+    const normalizeIso = (raw?: string | null): string => {
+      if (!raw) return "";
+      const s = String(raw).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+      if (/^\d{1,2}\.\d{1,2}\.\d{4}$/.test(s)) {
+        const [dd, mm, yyyy] = s.split(".");
+        return `${yyyy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`;
+      }
+      const ms = new Date(s).getTime();
+      return Number.isNaN(ms) ? s.slice(0, 10) : formatIstDateIso(ms);
+    };
 
     const voids = (this.data.orders || [])
       .filter(o => {
-        const d = (o.created_at || "").slice(0, 10);
+        if ((o as any).is_merged) return false;
+        const d = normalizeIso(o.created_at);
         return o.status === "cancelled" && d >= sDate && d <= eDate;
       })
       .map(o => ({
@@ -5868,7 +5992,8 @@ export class MemoryDbClient {
 
     const discounts = (this.data.invoices || [])
       .filter(inv => {
-        const d = (inv.invoice_date || inv.created_at || "").slice(0, 10);
+        if (inv.status === "cancelled" || inv.status === "voided") return false;
+        const d = normalizeIso(inv.invoice_date || inv.created_at);
         return ((inv as any).discount_paise || 0) > 0 && d >= sDate && d <= eDate;
       })
       .map(inv => ({
@@ -6063,11 +6188,20 @@ export class MemoryDbClient {
     // Include Billed Room / Group Meal Plan & Folio Food from Check-Out GST Invoices
     // without double-counting Room Service orders already included in those invoices.
     const gstReport = this.getGstComplianceReport(sDate, eDate);
+    const validInvoices = this.getInvoices().filter(i => i.status !== "cancelled" && i.status !== "voided");
     const invoicedStayIds = new Set(
-      this.getInvoices()
+      validInvoices
         .map(i => i.stay_id)
         .filter((sid): sid is string => Boolean(sid))
     );
+    const invoicedGroupIds = new Set(
+      validInvoices.map((i: any) => i.group_booking_id).filter((gid: any): gid is string => Boolean(gid))
+    );
+    for (const st of this.data.stays || []) {
+      if ((st as any).group_booking_id && invoicedGroupIds.has((st as any).group_booking_id)) {
+        invoicedStayIds.add(st.id);
+      }
+    }
     const invoicedRoomServiceOrders = orders.filter(
       o => o.target_type === "room" && o.stay_id && invoicedStayIds.has(o.stay_id)
     );
@@ -7949,7 +8083,7 @@ export class MemoryDbClient {
   evaluateDateAlerts(checkStart?: string, checkEnd?: string): CalendarAlertDTO[] {
     if (!this.data.calendarAlerts) this.data.calendarAlerts = [];
     const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
+    const todayStr = formatIstDateIso(now);
     const newAlerts: CalendarAlertRecord[] = [];
 
     // Helper to add or keep alert
@@ -7980,8 +8114,8 @@ export class MemoryDbClient {
     const totalRoomsCount = this.data.rooms.length || 16;
 
     for (let d = 0; d < 30; d++) {
-      const targetDate = new Date(now.getTime() + d * 86400000).toISOString().slice(0, 10);
-      const nextDate = new Date(now.getTime() + (d + 1) * 86400000).toISOString().slice(0, 10);
+      const targetDate = formatIstDateIso(now.getTime() + d * 86400000);
+      const nextDate = formatIstDateIso(now.getTime() + (d + 1) * 86400000);
 
       const occupiedRooms = new Set<string>();
       (this.data.stays || []).forEach(s => {
@@ -8222,7 +8356,7 @@ export class MemoryDbClient {
 
     const tapeChartRooms: TapeChartRoomDTO[] = [];
     const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
+    const todayStr = formatIstDateIso(now);
 
     for (const room of rooms) {
       const roomType = this.findRoomTypeById(room.room_type_id);
@@ -9265,8 +9399,14 @@ export class MemoryDbClient {
   }
 
   getDailySalesSummary(targetDate?: string) {
-    const dateStr = targetDate || new Date().toISOString().split("T")[0];
-    const orders = this.getOrders().filter(o => o.created_at.startsWith(dateStr));
+    const dateStr = targetDate || formatIstDateIso();
+    const orders = this.getOrders().filter(
+      o =>
+        formatIstDateIso(o.created_at) === dateStr &&
+        o.status !== "rejected" &&
+        !(o as any).is_merged &&
+        !(o as any).is_unoccupied_room_request
+    );
     const items = this.getMenuItems();
     const categories = this.getMenuCategories();
     const catMap = new Map(categories.map(c => [c.id, c.name]));
@@ -9880,8 +10020,14 @@ export class MemoryDbClient {
     }
 
     // 3. Gather linked stays, group booking, reservations & room IDs
+    const isSingleRoomOfGroup = Boolean(groupId && inv.checkout_type === "individual" && stayId);
+    const groupRoomsForId = groupId
+      ? (this.data.groupRooms || []).filter(gr => gr.group_booking_id === groupId)
+      : [];
+    const scopeWholeGroup = Boolean(groupId && (!isSingleRoomOfGroup || groupRoomsForId.length <= 1));
+
     const linkedStays = (this.data.stays || []).filter(
-      s => (stayId && s.id === stayId) || (groupId && (s as any).group_booking_id === groupId)
+      s => (stayId && s.id === stayId) || (scopeWholeGroup && groupId && (s as any).group_booking_id === groupId)
     );
     const stayIds = new Set(linkedStays.map(s => s.id));
     const affectedRoomIds = new Set(linkedStays.map(s => s.room_id));
@@ -9892,8 +10038,10 @@ export class MemoryDbClient {
     const groupCode: string | null = linkedGroup?.group_code || null;
 
     const resIdSet = new Set<string>();
-    if (linkedGroup?.reservation_id) resIdSet.add(linkedGroup.reservation_id);
-    if ((inv as any).reservation_id) resIdSet.add((inv as any).reservation_id);
+    if (scopeWholeGroup) {
+      if (linkedGroup?.reservation_id) resIdSet.add(linkedGroup.reservation_id);
+      if ((inv as any).reservation_id) resIdSet.add((inv as any).reservation_id);
+    }
     for (const s of linkedStays) {
       if (s.reservation_id) resIdSet.add(s.reservation_id);
     }
@@ -9902,8 +10050,8 @@ export class MemoryDbClient {
     const beforePayCount = (this.data.externalPayments || []).length;
     this.data.externalPayments = (this.data.externalPayments || []).filter((p: any) => {
       if (p.reference === `Invoice ${invoiceNumber}`) return false;
-      if (groupId && p.group_booking_id === groupId && p.type === "group_settlement") return false;
-      if (mode === "delete_booking") {
+      if (scopeWholeGroup && groupId && p.group_booking_id === groupId && p.type === "group_settlement") return false;
+      if (mode === "delete_booking" && scopeWholeGroup) {
         if (groupId && p.group_booking_id === groupId) return false;
         if (p.reservation_id && resIdSet.has(p.reservation_id)) return false;
         if (groupCode && p.booking_reference === groupCode) return false;
@@ -9923,7 +10071,7 @@ export class MemoryDbClient {
 
     // 6. Revert or completely delete linked group booking & reservations
     if (mode === "revert_booking") {
-      if (linkedGroup) {
+      if (linkedGroup && scopeWholeGroup) {
         linkedGroup.status = "confirmed";
         linkedGroup.is_credit_sale = false;
         linkedGroup.updated_at = new Date().toISOString();
@@ -9943,23 +10091,55 @@ export class MemoryDbClient {
             gm.checked_out_at = null;
           }
         }
-      }
-      for (const r of this.data.reservations || []) {
-        if (resIdSet.has(r.id) && (r.status === "checked_out" || r.status === "checked_in")) {
-          r.status = "confirmed";
-          r.updated_at = new Date().toISOString();
+      } else if (linkedGroup && groupId && !scopeWholeGroup) {
+        const revertedRoomIds = new Set<string>();
+        for (const gr of this.data.groupRooms || []) {
+          if (gr.group_booking_id === groupId && stayId && gr.stay_id === stayId) {
+            affectedRoomIds.add(gr.room_id);
+            revertedRoomIds.add(gr.room_id);
+            gr.status = "confirmed";
+            gr.stay_id = null;
+          }
+        }
+        for (const gm of (this.data.groupMembers || []) as any[]) {
+          if (gm.group_booking_id === groupId && gm.room_id && revertedRoomIds.has(gm.room_id) && gm.arrival_status === "checked_out") {
+            gm.arrival_status = "pending";
+            gm.checked_out_at = null;
+          }
+        }
+        if (linkedGroup.status === "checked_out") {
+          const anyOtherCheckedIn = (this.data.groupRooms || []).some(
+            gr => gr.group_booking_id === groupId && gr.status === "checked_in"
+          );
+          linkedGroup.status = anyOtherCheckedIn ? "partly_checked_in" : "confirmed";
+          linkedGroup.updated_at = new Date().toISOString();
         }
       }
-      for (const rr of this.data.reservationRooms || []) {
-        if (resIdSet.has(rr.reservation_id)) {
-          affectedRoomIds.add(rr.room_id);
-          if (rr.status === "checked_out" || rr.status === "checked_in") {
+      if (scopeWholeGroup) {
+        for (const r of this.data.reservations || []) {
+          if (resIdSet.has(r.id) && (r.status === "checked_out" || r.status === "checked_in")) {
+            r.status = "confirmed";
+            r.updated_at = new Date().toISOString();
+          }
+        }
+        for (const rr of this.data.reservationRooms || []) {
+          if (resIdSet.has(rr.reservation_id)) {
+            affectedRoomIds.add(rr.room_id);
+            if (rr.status === "checked_out" || rr.status === "checked_in") {
+              rr.status = "confirmed";
+            }
+          }
+        }
+      } else if (resIdSet.size > 0 && linkedStays.length > 0) {
+        const revertRoomIds = new Set(linkedStays.map(s => s.room_id));
+        for (const rr of this.data.reservationRooms || []) {
+          if (resIdSet.has(rr.reservation_id) && revertRoomIds.has(rr.room_id) && (rr.status === "checked_out" || rr.status === "checked_in")) {
             rr.status = "confirmed";
           }
         }
       }
     } else {
-      if (groupId) {
+      if (groupId && scopeWholeGroup) {
         const removedGroupRoomIds = new Set(
           (this.data.groupRooms || []).filter(r => r.group_booking_id === groupId).map(r => r.id)
         );
@@ -10014,7 +10194,7 @@ export class MemoryDbClient {
           rr => !removedResRoomIds.has(rr.id) && !removedGroupRoomIds.has(rr.id)
         );
       }
-      if (resIdSet.size > 0) {
+      if (resIdSet.size > 0 && scopeWholeGroup) {
         this.data.reservations = (this.data.reservations || []).filter(r => !resIdSet.has(r.id));
         this.data.reservationRooms = (this.data.reservationRooms || []).filter(rr => {
           if (resIdSet.has(rr.reservation_id)) {
@@ -10135,7 +10315,7 @@ export class MemoryDbClient {
     const order = this.data.orders.find(o => o.id === orderId);
     if (!order) return { success: false, error: "Order not found" };
 
-    if (order.status === "delivered" || order.status === "cancelled") {
+    if (order.status === "delivered" || order.status === "cancelled" || order.status === "settled") {
       return {
         success: false,
         alreadyHandledBy: order.approved_by || "another staff member",
@@ -10149,6 +10329,19 @@ export class MemoryDbClient {
     order.cancel_reason = reason;
     order.cancel_tell_guest = tellGuest !== false;
     order.updated_at = now;
+
+    if (order.table_number) {
+      const tbl = this.getRestaurantTables().find(t => t.table_number === order.table_number);
+      if (tbl && tbl.current_order_id === order.id) {
+        this.updateTableStatus(order.table_number, "free", null);
+      }
+    }
+    if (this.data.settlementBills) {
+      this.data.settlementBills = this.data.settlementBills.filter((b: any) => b.order_id !== order.id);
+    }
+    if (this.data.folioCharges) {
+      this.data.folioCharges = this.data.folioCharges.filter((fc: any) => fc.order_id !== order.id);
+    }
 
     if (order.payment_status === "paid" || order.payment_status === "paid_upi") {
       (order as any).refund_required = true;
@@ -10625,10 +10818,12 @@ export class MemoryDbClient {
     const updateById = new Map<string, number>();
     for (const upd of itemUpdates) {
       if (!upd?.orderItemId) continue;
-      const qty = Math.max(0, Math.min(999, Math.floor(Number(upd.quantity))));
-      if (Number.isFinite(qty)) {
-        updateById.set(String(upd.orderItemId), qty);
+      const rawQty = Number(upd.quantity);
+      if (!Number.isFinite(rawQty) || rawQty < 0) {
+        return { success: false, error: "Item quantity cannot be negative." };
       }
+      const qty = Math.min(999, Math.floor(rawQty));
+      updateById.set(String(upd.orderItemId), qty);
     }
 
     const removedItems: OrderItemRecord[] = [];
@@ -10670,32 +10865,30 @@ export class MemoryDbClient {
   editPendingOrder(orderId: string, itemsInput: { menuItemId: string; quantity: number }[], notes?: string): { success: boolean; order?: OrderRecord; items?: OrderItemRecord[]; error?: string } {
     const order = this.data.orders.find(o => o.id === orderId);
     if (!order) return { success: false, error: "Order not found" };
+    if (["settled", "delivered", "cancelled", "rejected"].includes(order.status)) {
+      return { success: false, error: `Cannot edit ${order.status} order` };
+    }
     const now = new Date().toISOString();
     if (Array.isArray(itemsInput) && itemsInput.length > 0) {
       this.data.orderItems = this.data.orderItems.filter(oi => oi.order_id !== orderId);
-      let subtotal = 0;
       for (const inp of itemsInput) {
         const mi = this.findMenuItemById(inp.menuItemId);
         if (!mi) continue;
         const qty = Math.max(1, Math.floor(Number(inp.quantity) || 1));
         const totalItem = mi.price_paise * qty;
-        subtotal += totalItem;
         this.data.orderItems.push({
           id: "oi_" + crypto.randomUUID(),
           order_id: orderId,
           menu_item_id: mi.id,
           item_name: mi.name,
           unit_price_paise: mi.price_paise,
-          tax_percent: mi.tax_percent,
+          tax_percent: this.getMenuItemEffectiveTaxRate(mi, mi.price_paise),
           quantity: qty,
           total_paise: totalItem,
           created_at: now
         });
       }
-      const tax = Math.round(subtotal * 0.05);
-      order.subtotal_paise = subtotal;
-      order.tax_paise = tax;
-      order.total_paise = subtotal + tax;
+      this.recalculateOrderTotals(orderId);
     }
     order.notes = notes !== undefined ? notes : order.notes;
     order.updated_at = now;
@@ -10767,8 +10960,7 @@ export class MemoryDbClient {
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const todayStr = formatIstDateCompact(nowMs);
-    this.orderSequence += 1;
-    const orderNumber = `KOT-${todayStr}-${String(this.orderSequence).padStart(3, "0")}`;
+    const orderNumber = this.nextOrderNumber(todayStr);
     const orderId = "ord_" + crypto.randomUUID();
     const trackingId = "trk_" + crypto.randomUUID();
 
@@ -11264,6 +11456,7 @@ export class MemoryDbClient {
     if (feePaise > thresholdPaise && !_managerApproved) {
       throw new Error(`Late check-out fee (₹${feePaise / 100}) exceeds approval threshold (₹${thresholdPaise / 100}). Manager approval required.`);
     }
+    const prevExpected = stay.expected_check_out_at;
     const newExpected = `${stay.check_out_date}T${newCheckOutTime}:00+05:30`;
     stay.late_checkout_time = newCheckOutTime;
     stay.late_checkout_fee_paise = feePaise;
@@ -11282,6 +11475,7 @@ export class MemoryDbClient {
         quantity: 1,
         unit_rate_paise: feePaise,
         tax_percent: stay.gst_percent ?? this.getEffectiveTaxRate("room_accommodation", feePaise),
+        amount_paise: feePaise,
         total_paise: feePaise,
         created_at: new Date().toISOString()
       });
@@ -11294,7 +11488,7 @@ export class MemoryDbClient {
       change_type: "late_checkout",
       type: "late_checkout",
       new_value: newCheckOutTime,
-      old_check_out_at: stay.expected_check_out_at,
+      old_check_out_at: prevExpected,
       new_check_out_at: newExpected,
       nights_delta: 0,
       fee_paise: feePaise,
@@ -11314,11 +11508,39 @@ export class MemoryDbClient {
   performEarlyCheckout(stayId: string, staffUserId: string, reason?: string, _overridePolicy?: boolean, _managerOverrideReason?: string) {
     const stay = this.data.stays.find(s => s.id === stayId);
     if (!stay) throw new Error("Stay not found");
-    const today = new Date().toISOString().split("T")[0];
+    const today = formatIstDateIso();
+    const nowIso = new Date().toISOString();
     const oldOut = stay.check_out_date;
     stay.check_out_date = today;
-    stay.actual_check_out_at = new Date().toISOString();
-    stay.updated_at = new Date().toISOString();
+    stay.status = "checked_out";
+    stay.actual_check_out_at = nowIso;
+    stay.updated_at = nowIso;
+    const room = this.findRoomByNumber(stay.room_number);
+    if (room && room.status === "occupied") {
+      this.transitionRoomToDirty(room.id, {
+        changedBy: staffUserId,
+        reason: reason || "Early checkout",
+        source: "checkout",
+        taskType: "checkout"
+      });
+    }
+    const linkedReservationIds = new Set<string>();
+    if ((stay as any).reservation_id) linkedReservationIds.add((stay as any).reservation_id);
+    for (const rr of this.data.reservationRooms || []) {
+      if (rr.room_id === stay.room_id && (!stay.reservation_id || rr.reservation_id === stay.reservation_id) && rr.status === "checked_in") {
+        rr.status = "checked_out";
+        linkedReservationIds.add(rr.reservation_id);
+      }
+    }
+    for (const resId of linkedReservationIds) {
+      const resObj = (this.data.reservations || []).find(r => r.id === resId);
+      if (!resObj || resObj.status === "cancelled") continue;
+      const nonCancelled = (this.data.reservationRooms || []).filter(rr => rr.reservation_id === resId && rr.status !== "cancelled");
+      if (nonCancelled.length === 0 || nonCancelled.every(rr => rr.status === "checked_out")) {
+        resObj.status = "checked_out";
+        resObj.updated_at = nowIso;
+      }
+    }
     if (!this.data.stayChanges) this.data.stayChanges = [];
     const stayChange: any = {
       id: "stc_" + crypto.randomUUID(),
@@ -12092,7 +12314,7 @@ export class MemoryDbClient {
 
   getMonthlyPnl(monthStr?: string) {
     this.ensureExpenseDefaults();
-    const month = monthStr || new Date().toISOString().slice(0, 7); // YYYY-MM
+    const month = monthStr || formatIstDateIso().slice(0, 7); // YYYY-MM
     const startDate = `${month}-01`;
     const endDate = `${month}-31`;
 

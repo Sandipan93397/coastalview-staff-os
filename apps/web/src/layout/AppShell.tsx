@@ -35,7 +35,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           }
           if (goRes.ok) {
             const goData = await goRes.json();
-            setGuestOrderCounts(goData.counts || { new: 0, on_hold: 0 });
+            setGuestOrderCounts(
+              goData.counts || {
+                new: Number(goData.summary?.newCount ?? (goData.new || []).length ?? 0),
+                on_hold: Number(goData.summary?.heldCount ?? (goData.on_hold || []).length ?? 0)
+              }
+            );
           }
         } catch { }
       };

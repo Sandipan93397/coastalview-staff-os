@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { formatPaiseToINR } from "@coastal-view/shared";
+import { formatPaiseToINR, formatTableLabel } from "@coastal-view/shared";
 import { X, CheckSquare, Square, AlertTriangle, Split, DollarSign, ShieldAlert, Send } from "lucide-react";
 
 interface ChecklistModalProps {
@@ -114,10 +114,10 @@ export const TableActionSheet: React.FC<TableActionSheetProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4">
-      <div role="dialog" aria-modal="true" aria-label={`Table ${table.tableNumber}`} className={`w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border p-5 space-y-4 ${cardBg}`}>
+      <div role="dialog" aria-modal="true" aria-label={formatTableLabel(table.tableNumber)} className={`w-full sm:max-w-md max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border p-5 space-y-4 ${cardBg}`}>
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-xl font-extrabold">Table {table.tableNumber} · {table.section}</h2>
+            <h2 className="text-xl font-extrabold">{formatTableLabel(table.tableNumber)} · {table.section}</h2>
             <p className="text-xs opacity-75">
               {table.currentOrderNumber ? `${table.currentOrderNumber} · ${formatPaiseToINR(table.totalPaise || 0)}` : `${table.capacity} seats · ${table.displayStatus}`}
             </p>
@@ -174,7 +174,7 @@ export const TableActionSheet: React.FC<TableActionSheetProps> = ({
             <p className="text-sm font-bold">Move order to free table:</p>
             <select value={targetTbl} onChange={e => setTargetTbl(e.target.value)} className="w-full min-h-[48px] rounded-xl border px-3 text-slate-900">
               <option value="">Select table...</option>
-              {freeTables.map(t => <option key={t.tableNumber} value={t.tableNumber}>Table {t.tableNumber} ({t.section})</option>)}
+              {freeTables.map(t => <option key={t.tableNumber} value={t.tableNumber}>{formatTableLabel(t.tableNumber)} ({t.section})</option>)}
             </select>
             <div className="flex gap-2">
               <button type="button" onClick={() => setSubMode("menu")} className="min-h-[48px] px-4 rounded-xl border font-bold text-sm">Back</button>
@@ -188,7 +188,7 @@ export const TableActionSheet: React.FC<TableActionSheetProps> = ({
             <p className="text-sm font-bold">Merge into another active table:</p>
             <select value={targetTbl} onChange={e => setTargetTbl(e.target.value)} className="w-full min-h-[48px] rounded-xl border px-3 text-slate-900">
               <option value="">Select target table...</option>
-              {busyTables.map(t => <option key={t.tableNumber} value={t.tableNumber}>Table {t.tableNumber} ({t.currentOrderNumber})</option>)}
+              {busyTables.map(t => <option key={t.tableNumber} value={t.tableNumber}>{formatTableLabel(t.tableNumber)} ({t.currentOrderNumber})</option>)}
             </select>
             <div className="flex gap-2">
               <button type="button" onClick={() => setSubMode("menu")} className="min-h-[48px] px-4 rounded-xl border font-bold text-sm">Back</button>

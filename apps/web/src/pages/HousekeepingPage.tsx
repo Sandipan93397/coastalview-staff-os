@@ -810,14 +810,27 @@ export const HousekeepingPage: React.FC = () => {
                 type="button"
                 disabled={!assignStaffId}
                 onClick={async () => {
-                  await fetch(`/api/v1/housekeeping/tasks/${assignTask.id}/assign`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    credentials: "include",
-                    body: JSON.stringify({ staffId: assignStaffId })
-                  });
-                  setAssignTask(null);
-                  refreshData();
+                  const selected = usersList.find(u => u.id === assignStaffId);
+                  try {
+                    const res = await fetch(`/api/v1/housekeeping/tasks/${assignTask.id}/assign`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      credentials: "include",
+                      body: JSON.stringify({
+                        staffId: assignStaffId,
+                        staffName: selected?.fullName || "Housekeeping Staff"
+                      })
+                    });
+                    if (!res.ok) {
+                      const err = await res.json().catch(() => ({}));
+                      alert(err.error || "Failed to assign housekeeping task.");
+                      return;
+                    }
+                    setAssignTask(null);
+                    refreshData();
+                  } catch {
+                    alert("Network error while assigning task.");
+                  }
                 }}
                 className="flex-1 min-h-[44px] rounded-xl bg-[#0E5A68] text-white font-bold text-sm"
               >

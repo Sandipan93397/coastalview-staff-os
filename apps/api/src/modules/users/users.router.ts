@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode, RoleName } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
@@ -160,6 +161,8 @@ usersRouter.post("/", requireAuth, requireRole(["owner", "manager"]), async (req
     ipAddress: req.ip
   });
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
+
   res.status(201).json({
     success: true,
     user: {
@@ -180,7 +183,7 @@ usersRouter.post("/", requireAuth, requireRole(["owner", "manager"]), async (req
 });
 
 // 2b. Edit staff profile (optional mobile number, fullName, leadCook flag)
-usersRouter.patch("/:id", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+usersRouter.patch("/:id", requireAuth, requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
   const targetId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const target = db.findUserById(targetId);
   if (!target) return res.status(404).json({ error: "User not found" });
@@ -221,6 +224,8 @@ usersRouter.patch("/:id", requireAuth, requireRole(["owner", "manager"]), (req: 
     ipAddress: req.ip
   });
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
+
   const updated = db.findUserById(targetId)!;
   res.json({
     success: true,
@@ -235,7 +240,7 @@ usersRouter.patch("/:id", requireAuth, requireRole(["owner", "manager"]), (req: 
 });
 
 // 3. Update staff role (Owner / Manager only)
-usersRouter.patch("/:id/role", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+usersRouter.patch("/:id/role", requireAuth, requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
   const targetId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { role } = req.body;
 
@@ -273,6 +278,7 @@ usersRouter.patch("/:id/role", requireAuth, requireRole(["owner", "manager"]), (
     ipAddress: req.ip
   });
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   res.json({ success: true, message: `Role updated to ${role}` });
 });
 
@@ -311,11 +317,12 @@ usersRouter.patch("/:id/pin", requireAuth, requireRole(["owner", "manager"]), as
     ipAddress: req.ip
   });
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   res.json({ success: true, message: "PIN set successfully." });
 });
 
 // 5a. Deactivate leftover demo/seeded accounts while keeping real staff & current user intact
-usersRouter.post("/cleanup-demo", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+usersRouter.post("/cleanup-demo", requireAuth, requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
   const SEEDED_DEMO_IDS = new Set([
     "usr_owner",
     "usr_manager",
@@ -356,6 +363,8 @@ usersRouter.post("/cleanup-demo", requireAuth, requireRole(["owner", "manager"])
     ipAddress: req.ip
   });
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
+
   res.json({
     success: true,
     deactivatedCount: deactivatedNames.length,
@@ -368,7 +377,7 @@ usersRouter.post("/cleanup-demo", requireAuth, requireRole(["owner", "manager"])
 });
 
 // 5. Deactivate / Terminate user account (Instantly revokes all active sessions)
-usersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+usersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
   const targetId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { isActive } = req.body;
 
@@ -403,9 +412,11 @@ usersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager"]),
     ipAddress: req.ip
   });
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
+
   res.json({
     success: true,
-    message: `User ${active ? "activated" : "disabled"}. ${!active ? "All active sessions terminated." : ""}`
+    message: `User ${active ? "activated" : "disabled"}.` + (active ? "" : " All active sessions terminated.")
   });
 });
 
@@ -462,6 +473,8 @@ usersRouter.post("/:id/reset-password", requireAuth, requireRole(["owner", "mana
     reason: `Password reset by ${req.user!.role} with 48h temporary password and forced change on next login`,
     ipAddress: req.ip
   });
+
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
 
   res.json({
     success: true,

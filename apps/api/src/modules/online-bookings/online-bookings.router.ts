@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requirePermission } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
@@ -576,7 +577,7 @@ onlineBookingsRouter.post("/:id/under-review", requireAuth, requirePermission(Pe
 });
 
 // 2.6 Accept Booking (Atomic Reservation + Room Assignment + Voucher + Pre-Arrival Link)
-onlineBookingsRouter.post("/:id/accept", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+onlineBookingsRouter.post("/:id/accept", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), async (req: Request, res: Response) => {
   const targetId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { assignedRoomId, upgradeDowngradeReason } = req.body as AcceptBookingPayload;
 
@@ -612,6 +613,8 @@ onlineBookingsRouter.post("/:id/accept", requireAuth, requirePermission(Permissi
       }
     }
 
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
+
     res.json({
       success: true,
       booking: result.booking,
@@ -642,7 +645,7 @@ onlineBookingsRouter.post("/:id/accept", requireAuth, requirePermission(Permissi
 });
 
 // 2.7 Reject Booking (Mandatory Reason + Guest Notification + Refund Flag)
-onlineBookingsRouter.post("/:id/reject", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), (req: Request, res: Response) => {
+onlineBookingsRouter.post("/:id/reject", requireAuth, requirePermission(PermissionCode.ONLINE_BOOKINGS_MANAGE), async (req: Request, res: Response) => {
   const targetId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const { reason } = req.body as RejectBookingPayload;
 
@@ -676,6 +679,8 @@ onlineBookingsRouter.post("/:id/reject", requireAuth, requirePermission(Permissi
         });
       }
     }
+
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
 
     res.json({
       success: true,
@@ -746,7 +751,7 @@ onlineBookingsRouter.post("/guests/:guestId/reupload", requireAuth, requirePermi
 });
 
 // 2.10 Check-in Online Booking Handoff
-onlineBookingsRouter.post("/:id/checkin", requireAuth, requirePermission(PermissionCode.CHECKIN_PERFORM), (req: Request, res: Response) => {
+onlineBookingsRouter.post("/:id/checkin", requireAuth, requirePermission(PermissionCode.CHECKIN_PERFORM), async (req: Request, res: Response) => {
   const targetId = (Array.isArray(req.params.id) ? req.params.id[0] : req.params.id) as string;
   const { allocations, advancePaidPaise, paymentMode } = req.body;
 
@@ -780,6 +785,8 @@ onlineBookingsRouter.post("/:id/checkin", requireAuth, requirePermission(Permiss
         });
       }
     }
+
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
 
     res.json({
       success: true,

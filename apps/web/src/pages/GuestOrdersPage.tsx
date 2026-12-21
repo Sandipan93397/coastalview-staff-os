@@ -36,6 +36,7 @@ export const GuestOrdersPage: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(Date.now());
+  const [submittingIds, setSubmittingIds] = useState<Record<string, boolean>>({});
 
   // Search / filter
   const [searchFilter, setSearchFilter] = useState("");
@@ -69,8 +70,21 @@ export const GuestOrdersPage: React.FC = () => {
       const res = await fetch("/api/v1/orders/guest-orders");
       if (res.ok) {
         const data = await res.json();
-        setBoard(data.board || { new: [], on_hold: [], in_progress: [], done: [], cancelled: [] });
-        setCounts(data.counts || { new: 0, on_hold: 0 });
+        setBoard(
+          data.board || {
+            new: data.new || [],
+            on_hold: data.on_hold || [],
+            in_progress: data.in_progress || [],
+            done: data.done || [],
+            cancelled: data.cancelled || []
+          }
+        );
+        setCounts(
+          data.counts || {
+            new: Number(data.summary?.newCount ?? (data.new || []).length ?? 0),
+            on_hold: Number(data.summary?.heldCount ?? (data.on_hold || []).length ?? 0)
+          }
+        );
       }
     } catch (err) {
       console.warn("Failed to fetch guest orders board:", err);
@@ -85,6 +99,8 @@ export const GuestOrdersPage: React.FC = () => {
 
   // Handle Confirm Order (Atomic Claim)
   const handleConfirm = async (order: OrderDTO) => {
+    if (submittingIds[order.id]) return;
+    setSubmittingIds(prev => ({ ...prev, [order.id]: true }));
     setActionError(null);
     setConflictNotice(null);
     try {
@@ -92,10 +108,11 @@ export const GuestOrdersPage: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" }
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      const handler = data.alreadyHandledBy || data.handledBy;
       if (!res.ok) {
-        if (res.status === 409 || data.handledBy) {
-          setConflictNotice(data.error || `Order already handled by ${data.handledBy || "another staff member"}.`);
+        if (res.status === 409 || handler) {
+          setConflictNotice(data.error || `Order already handled by ${handler || "another staff member"}.`);
         } else {
           setActionError(data.error || "Could not confirm order.");
         }
@@ -105,17 +122,21 @@ export const GuestOrdersPage: React.FC = () => {
       await fetchBoard();
     } catch {
       setActionError("Network error while confirming order.");
+    } finally {
+      setSubmittingIds(prev => ({ ...prev, [order.id]: false }));
     }
   };
 
   // Handle Record Phone Confirmation
   const handleRecordCall = async (orderId: string) => {
+    if (submittingIds[orderId]) return;
+    setSubmittingIds(prev => ({ ...prev, [orderId]: true }));
     setActionError(null);
     try {
       const res = await fetch(`/api/v1/orders/${orderId}/confirm-call`, {
         method: "POST"
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setActionError(data.error || "Could not record phone confirmation.");
         return;
@@ -123,13 +144,15 @@ export const GuestOrdersPage: React.FC = () => {
       await fetchBoard();
     } catch {
       setActionError("Network error while recording phone confirmation.");
+    } finally {
+      setSubmittingIds(prev => ({ ...prev, [orderId]: false }));
     }
   };
 
   // Handle Hold Submit
   const handleHoldSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!holdModalOrder) return;
+    if (!holdModalOrder || holdSubmitting) return;
     setHoldSubmitting(true);
     setActionError(null);
     try {
@@ -139,15 +162,17 @@ export const GuestOrdersPage: React.FC = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           reason: reason || "Kitchen busy",
+          remindMinutes: holdRemindMinutes || 10,
           remindInMinutes: holdRemindMinutes || 10,
           tellGuest: reason
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      const handler = data.alreadyHandledBy || data.handledBy;
       setHoldSubmitting(false);
       if (!res.ok) {
-        if (res.status === 409 || data.handledBy) {
-          setConflictNotice(data.error || `Order already handled by ${data.handledBy}.`);
+        if (res.status === 409 || handler) {
+          setConflictNotice(data.error || `Order already handled by ${handler}.`);
         } else {
           setActionError(data.error || "Could not put order on hold.");
         }
@@ -178,11 +203,12 @@ export const GuestOrdersPage: React.FC = () => {
           tellGuest: cancelTellGuest.trim() || cancelReason.trim() || "Order cancelled by hotel staff."
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      const handler = data.alreadyHandledBy || data.handledBy;
       setCancelSubmitting(false);
       if (!res.ok) {
-        if (res.status === 409 || data.handledBy) {
-          setConflictNotice(data.error || `Order already handled by ${data.handledBy}.`);
+        if (res.status === 409 || handler) {
+          setConflictNotice(data.error || `Order already handled by ${handler}.`);
         } else {
           setActionError(data.error || "Could not cancel order.");
         }
@@ -359,6 +385,7 @@ export const GuestOrdersPage: React.FC = () => {
                   size="sm"
                   variant="muted"
                   data-testid={`confirm-call-btn-${order.id}`}
+                  disabled={Boolean(submittingIds[order.id])}
                   onClick={() => handleRecordCall(order.id)}
                   className="flex-1 py-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 flex items-center justify-center gap-1"
                 >
@@ -374,10 +401,11 @@ export const GuestOrdersPage: React.FC = () => {
                 variant="primary"
                 size="sm"
                 data-testid={`confirm-btn-${order.id}`}
+                disabled={Boolean(submittingIds[order.id])}
                 onClick={() => handleConfirm(order)}
                 className="py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
               >
-                CONFIRM
+                {submittingIds[order.id] ? "SAVING..." : "CONFIRM"}
               </Button>
 
               <Button

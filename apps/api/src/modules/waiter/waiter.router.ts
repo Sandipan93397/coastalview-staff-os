@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
 import { shouldRingAlarmForUser } from "../alarms/alarm-rules.service.js";
@@ -584,7 +585,7 @@ waiterRouter.post("/orders", async (req: Request, res: Response) => {
     assigned_waiter_id: waiterId,
     assigned_waiter_name: waiterName,
     created_by_user_id: waiterId,
-    payment_status: resolvedTargetType === "room" ? "charged_to_room" : "unpaid",
+    payment_status: resolvedTargetType === "room" ? "charged_to_room" : "pending",
     notes: notes ? String(notes).slice(0, 500) : undefined,
     is_rush: Boolean(isRush || preparedItems.some(p => p.isRush)),
     eta_minutes: Math.max(...preparedItems.map(p => p.menuItem.prep_time_minutes || 15)),
@@ -719,6 +720,12 @@ waiterRouter.patch("/orders/:id/edit", (req: Request, res: Response) => {
   if (!isWaiterOwnerOfOrder(order, req.user!.id, req.user!.role)) {
     return res.status(403).json({ error: "You can only edit your own orders." });
   }
+  if (
+    ["settled", "delivered", "cancelled", "rejected"].includes(order.status) ||
+    String(order.payment_status).startsWith("paid")
+  ) {
+    return res.status(400).json({ error: `Cannot edit ${order.status} order.` });
+  }
 
   const { addItems = [], removeOrderItemIds = [], reason = "" } = req.body || {};
   const kots = (db.data.kots || []).filter((k: any) => k.order_id === orderId);
@@ -806,7 +813,7 @@ waiterRouter.patch("/orders/:id/edit", (req: Request, res: Response) => {
   }
 
   // Recompute totals
-  const currentItems = db.getOrderItems(orderId);
+  const currentItems = db.getOrderItems(orderId).filter(oi => !oi.is_cancelled);
   const sub = currentItems.reduce((s, i) => s + i.total_paise, 0);
   const tax =
     settings.gstPricingMode === "inclusive"
@@ -905,7 +912,9 @@ waiterRouter.post("/orders/:id/deliver", async (req: Request, res: Response) => 
         stay_id: order.stay_id,
         order_id: order.id,
         description: `In-Room Dining (${order.order_number})`,
+        category: "Food",
         amount_paise: order.total_paise,
+        total_paise: order.total_paise,
         charge_type: "food",
         created_at: now
       } as any);
@@ -914,6 +923,7 @@ waiterRouter.post("/orders/:id/deliver", async (req: Request, res: Response) => 
   }
   await settleOrderRoutingAndAlarms(order.id, "delivered", req.user!.id, req.user!.fullName, db);
   db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   res.json({ success: true, folioPosted, order: sanitizeOrderForWaiter(order) });
 });
 
@@ -1136,13 +1146,20 @@ waiterRouter.post("/orders/:id/split", (req: Request, res: Response) => {
   res.json({ success: true, mode, splits });
 });
 
-waiterRouter.post("/orders/:id/collect-payment", (req: Request, res: Response) => {
+waiterRouter.post("/orders/:id/collect-payment", async (req: Request, res: Response) => {
   const settings = getWaiterSettings();
   if (!settings.canTakePayments && req.user!.role === "waiter") {
     return res.status(403).json({ error: "Waiters are not permitted to collect payments in Settings." });
   }
   const order = db.findOrderById(String(req.params.id));
   if (!order) return res.status(404).json({ error: "Order not found." });
+  if (
+    order.status === "cancelled" ||
+    order.status === "settled" ||
+    String(order.payment_status).startsWith("paid")
+  ) {
+    return res.status(400).json({ error: `Order is already ${order.status}.` });
+  }
   const { paymentMode = "cash", amountPaise = order.total_paise } = req.body || {};
   if (!db.data.waiterCashCollections) db.data.waiterCashCollections = [];
   const rec = {
@@ -1154,17 +1171,25 @@ waiterRouter.post("/orders/:id/collect-payment", (req: Request, res: Response) =
     created_at: new Date().toISOString()
   };
   db.data.waiterCashCollections.push(rec);
-  order.payment_status = "paid";
+  order.payment_status = paymentMode === "cash" ? "paid_cash" : paymentMode === "upi" ? "paid_upi" : "paid";
   order.payment_mode = String(paymentMode);
+  order.status = "settled";
   order.updated_at = rec.created_at;
+  if (order.table_number) {
+    const tbl = db.getRestaurantTables().find(t => t.table_number === order.table_number);
+    if (tbl && tbl.current_order_id === order.id) {
+      db.updateTableStatus(order.table_number, "free", null);
+    }
+  }
   db.recordSettlementBill(order, {
     settledBy: req.user!.id,
     settledByName: req.user!.fullName,
     paymentMode: String(paymentMode),
-    paymentStatus: "paid",
+    paymentStatus: order.payment_status,
     settledAt: rec.created_at
   });
   db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   res.status(201).json({ success: true, collection: rec });
 });
 

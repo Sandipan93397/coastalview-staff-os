@@ -244,7 +244,11 @@ export function confirmStayExtension(
 
   // Update linked reservation_rooms if present
   for (const rr of customDb.data.reservationRooms || []) {
-    if (rr.room_id === stay.room_id && ["confirmed", "checked_in"].includes(rr.status)) {
+    if (
+      rr.room_id === stay.room_id &&
+      (!stay.reservation_id || rr.reservation_id === stay.reservation_id) &&
+      ["confirmed", "checked_in"].includes(rr.status)
+    ) {
       rr.check_out_date = preview.newCheckOutDate;
     }
   }
@@ -539,7 +543,11 @@ export function executeRoomMove(
 
   // Update linked reservationRooms
   for (const rr of customDb.data.reservationRooms || []) {
-    if (rr.room_id === oldRoomId && ["confirmed", "checked_in"].includes(rr.status)) {
+    if (
+      rr.room_id === oldRoomId &&
+      (!stay.reservation_id || rr.reservation_id === stay.reservation_id) &&
+      ["confirmed", "checked_in"].includes(rr.status)
+    ) {
       rr.room_id = targetRoom.id;
       rr.room_number = targetRoom.room_number;
     }

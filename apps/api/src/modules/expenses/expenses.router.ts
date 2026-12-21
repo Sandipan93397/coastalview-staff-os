@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
+import { formatIstDateIso } from "../../utils/ist.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { generatePdfFromHtml } from "../printing/pdf-generator.service.js";
@@ -68,7 +69,7 @@ expensesRouter.get("/pnl", (req: Request, res: Response) => {
 
 // 4. GST Summary CSV Export (Output GST vs Input ITC)
 expensesRouter.get("/gst-summary/export-csv", (req: Request, res: Response) => {
-  const month = (typeof req.query.month === "string" && req.query.month) || new Date().toISOString().slice(0, 7);
+  const month = (typeof req.query.month === "string" && req.query.month) || formatIstDateIso().slice(0, 7);
   const pnl = db.getMonthlyPnl(month);
   const expenses = db.getExpenses({ startDate: `${month}-01`, endDate: `${month}-31` });
 
@@ -107,7 +108,7 @@ expensesRouter.get("/gst-summary/export-csv", (req: Request, res: Response) => {
 
 // 5. GST Summary & Monthly P&L PDF Export
 expensesRouter.get("/gst-summary/export-pdf", async (req: Request, res: Response) => {
-  const month = (typeof req.query.month === "string" && req.query.month) || new Date().toISOString().slice(0, 7);
+  const month = (typeof req.query.month === "string" && req.query.month) || formatIstDateIso().slice(0, 7);
   const pnl = db.getMonthlyPnl(month);
 
   const html = `<!DOCTYPE html>

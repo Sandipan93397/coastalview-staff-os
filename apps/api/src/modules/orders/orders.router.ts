@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode, MenuItemDTO, OrderDTO, CreateOrderPayload, convertPaiseToWords, formatTableLabel } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
@@ -260,6 +261,9 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
       if (kot) {
         db.data.kots = (db.data.kots || []).filter((k: any) => k.id !== kot.id);
       }
+      if (isAppended) {
+        db.recalculateOrderTotals(order.id);
+      }
       db.save();
       if (stockErr instanceof InsufficientStockError) {
         return res.status(409).json({
@@ -338,6 +342,8 @@ ordersRouter.post("/", requireAuth, requirePermission(PermissionCode.POS_ORDER_C
     } catch {
       // safe fallback
     }
+
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
 
     res.status(201).json({
       success: true,
@@ -522,9 +528,15 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
 
   const order = db.findOrderById(orderId);
   if (!order) return res.status(404).json({ error: "Order not found." });
+  if (order.status === "settled" || order.status === "cancelled" || String(order.payment_status).startsWith("paid")) {
+    return res.status(400).json({ error: `Cannot cancel item on ${order.status} order.` });
+  }
 
   const item = db.getOrderItems(order.id).find(oi => oi.id === orderItemId);
   if (!item) return res.status(404).json({ error: "Order item not found." });
+  if (item.is_cancelled) {
+    return res.status(400).json({ error: "Order item is already cancelled." });
+  }
 
   // Above ₹500 (50,000 paise), requires manager approval
   if (item.total_paise > 50000 && req.user?.role !== "manager" && req.user?.role !== "owner") {
@@ -538,7 +550,7 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
     let pinValid = false;
     for (const m of managers) {
       const { verifyPin } = await import("../../utils/password.js");
-      if (await verifyPin(managerPin, m.pin_hash!)) {
+      if (await verifyPin(m.pin_hash!, managerPin)) {
         pinValid = true;
         break;
       }
@@ -551,17 +563,16 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
   item.is_cancelled = true;
   item.cancelled_reason = reason;
 
-  // Recalculate totals
-  const activeItems = db.getOrderItems(order.id).filter(oi => !oi.is_cancelled);
-  const newSubtotal = activeItems.reduce((sum, oi) => sum + oi.total_paise, 0);
-  const newTax = activeItems.reduce((sum, oi) => {
-    const rate = oi.tax_percent ?? 5;
-    return sum + (oi.tax_paise ?? Math.round((oi.total_paise * rate) / 100));
-  }, 0);
-  order.subtotal_paise = newSubtotal;
-  order.tax_paise = newTax;
-  order.total_paise = newSubtotal + newTax;
-  order.updated_at = new Date().toISOString();
+  // Recalculate totals consistently with discount and tax treatment
+  db.recalculateOrderTotals(order.id);
+  const updatedOrder = db.findOrderById(order.id) || order;
+  // Keep room folio charge in sync if attached to a stay
+  for (const fc of db.data.folioCharges || []) {
+    if (fc.order_id === order.id) {
+      (fc as any).amount_paise = updatedOrder.total_paise;
+      (fc as any).total_paise = updatedOrder.total_paise;
+    }
+  }
 
   logAudit({
     userId: req.user?.id,
@@ -601,6 +612,7 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
   reconcileInventoryAlerts(db);
 
   db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   syncOrderLifecycleWithKitchenAndAlarms(
     order.id,
     "edited",
@@ -613,12 +625,22 @@ ordersRouter.post("/:id/cancel-item", requireAuth, requirePermission(PermissionC
 });
 
 // PATCH /api/v1/orders/:id/items — Adjust item quantities (+/-) on an open table/order bill
-ordersRouter.patch("/:id/items", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
+ordersRouter.patch("/:id/items", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), async (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const { items, reason } = req.body || {};
 
   const order = db.findOrderById(orderId);
   if (!order) return res.status(404).json({ error: "Order not found." });
+
+  const prevResSnapshot = (db.data.stockReservations || [])
+    .filter(r => r.order_id === orderId)
+    .map(r => ({
+      ref: r,
+      status: r.status,
+      override_reason: r.override_reason,
+      updated_at: r.updated_at
+    }));
+  const prevWastageLen = (db.data.wastageRecords || []).length;
 
   const beforeTotal = order.total_paise;
   const result = db.updateOrderItemQuantities(orderId, items, reason);
@@ -675,7 +697,7 @@ ordersRouter.patch("/:id/items", requireAuth, requireRole(["waiter", "reception"
       });
     } catch (err: any) {
       if (err instanceof InsufficientStockError && result.previousSnapshot) {
-        // Restore previous item quantities cleanly on stock shortfall
+        // Restore previous item quantities and reservation/wastage records cleanly on stock shortfall
         const allItems = db.getOrderItems(orderId);
         for (const prev of result.previousSnapshot) {
           const oi = allItems.find(x => x.id === prev.id);
@@ -686,10 +708,19 @@ ordersRouter.patch("/:id/items", requireAuth, requireRole(["waiter", "reception"
             (oi as any).cancelled_reason = prev.cancelled_reason;
           }
         }
+        for (const snap of prevResSnapshot) {
+          snap.ref.status = snap.status;
+          snap.ref.override_reason = snap.override_reason;
+          snap.ref.updated_at = snap.updated_at;
+        }
+        if (db.data.wastageRecords && db.data.wastageRecords.length > prevWastageLen) {
+          db.data.wastageRecords.length = prevWastageLen;
+        }
         db.recalculateOrderTotals(orderId);
         db.save();
         return res.status(409).json({ error: err.message, code: err.code, shortItems: err.shortItems });
       }
+      throw err;
     }
   }
 
@@ -709,6 +740,7 @@ ordersRouter.patch("/:id/items", requireAuth, requireRole(["waiter", "reception"
   });
 
   db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   syncOrderLifecycleWithKitchenAndAlarms(
     order.id,
     "edited",
@@ -778,6 +810,14 @@ ordersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager", 
     return res.status(400).json({ error: "Invalid status value." });
   }
 
+  const existingOrder = db.findOrderById(orderId);
+  if (!existingOrder) {
+    return res.status(404).json({ error: "Order not found." });
+  }
+  if (existingOrder.status === "settled" && status === "cancelled") {
+    return res.status(400).json({ error: "Cannot cancel a settled order." });
+  }
+
   const success = db.updateOrderStatus(orderId, status);
   if (!success) {
     return res.status(404).json({ error: "Order not found." });
@@ -790,6 +830,15 @@ ordersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager", 
         db.updateTableStatus(cancelledOrd.table_number, "free", null);
       }
     }
+    releaseOrderStock(db, orderId, "Order status set to cancelled");
+    if (db.data.settlementBills) {
+      db.data.settlementBills = db.data.settlementBills.filter((b: any) => b.order_id !== orderId);
+    }
+    if (db.data.folioCharges) {
+      db.data.folioCharges = db.data.folioCharges.filter((fc: any) => fc.order_id !== orderId);
+    }
+    reconcileInventoryAlerts(db);
+    db.save();
     syncOrderLifecycleWithKitchenAndAlarms(
       orderId,
       "cancelled",
@@ -808,6 +857,7 @@ ordersRouter.patch("/:id/status", requireAuth, requireRole(["owner", "manager", 
     );
   }
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   res.json({ success: true, status });
 });
 
@@ -981,9 +1031,15 @@ ordersRouter.post("/:id/confirm-call", requireAuth, requirePermission(Permission
 });
 
 // 7c. Edit Pending Guest Order (Manager / Reception)
-ordersRouter.patch("/:id/edit", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), (req: Request, res: Response) => {
+ordersRouter.patch("/:id/edit", requireAuth, requirePermission(PermissionCode.ORDER_APPROVE), async (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const { items, notes } = req.body || {};
+
+  const existingBefore = db.findOrderById(orderId);
+  const prevNotes = existingBefore?.notes;
+  const prevOrderItemsSnap = (db.data.orderItems || [])
+    .filter(oi => oi.order_id === orderId)
+    .map(oi => ({ ...oi }));
 
   const result = db.editPendingOrder(orderId, items, notes);
   if (!result.success || !result.order) {
@@ -1008,8 +1064,16 @@ ordersRouter.patch("/:id/edit", requireAuth, requirePermission(PermissionCode.OR
       reconcileInventoryAlerts(db);
     } catch (err: any) {
       if (err instanceof InsufficientStockError) {
+        if (db.data.orderItems) {
+          db.data.orderItems = db.data.orderItems.filter(oi => oi.order_id !== orderId);
+          db.data.orderItems.push(...prevOrderItemsSnap);
+        }
+        if (existingBefore) existingBefore.notes = prevNotes;
+        db.recalculateOrderTotals(orderId);
+        db.save();
         return res.status(409).json({ error: err.message, code: err.code, shortItems: err.shortItems });
       }
+      throw err;
     }
   }
 
@@ -1035,6 +1099,7 @@ ordersRouter.patch("/:id/edit", requireAuth, requirePermission(PermissionCode.OR
     db
   );
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   res.json({ success: true, order: mapOrderToStaffDTO(result.order), items: result.items });
 });
 
@@ -1230,6 +1295,7 @@ const handleConfirmOrder = async (req: Request, res: Response) => {
       }, db);
     }
 
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.json({ success: true, order: mapOrderToStaffDTO(order) });
   } catch (err: any) {
     console.error("handleConfirmOrder error:", err);
@@ -1246,7 +1312,8 @@ ordersRouter.post("/:id/hold", requireAuth, requirePermission(PermissionCode.ORD
   const staffId = req.user!.id;
   const staffName = req.user!.fullName;
   const staffRole = req.user!.role;
-  const { reason, remindMinutes = 10, tellGuest } = req.body || {};
+  const { reason, tellGuest } = req.body || {};
+  const remindMinutes = Number(req.body?.remindMinutes ?? req.body?.remindInMinutes ?? 10);
 
   if (!reason || !String(reason).trim()) {
     return res.status(400).json({ error: "Hold reason is required." });
@@ -1400,6 +1467,7 @@ const handleCancelOrder = async (req: Request, res: Response) => {
     db.claimAlarm(alarm.id, staffId, staffName);
   }
 
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   res.json({ success: true, order: mapOrderToStaffDTO(order) });
 };
 
@@ -1583,7 +1651,7 @@ ordersRouter.get("/daily-sales", requireAuth, requireRole(["owner", "manager", "
 });
 
 // POST /api/v1/orders/:id/attach-room — Attach a table/takeaway bill to an occupied room's folio & free table
-ordersRouter.post("/:id/attach-room", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
+ordersRouter.post("/:id/attach-room", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), async (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const { roomNumber } = req.body || {};
   if (!roomNumber) {
@@ -1592,7 +1660,9 @@ ordersRouter.post("/:id/attach-room", requireAuth, requireRole(["waiter", "recep
 
   const order = db.findOrderById(orderId);
   if (!order) return res.status(404).json({ error: "Order not found." });
-  if (order.status === "cancelled") return res.status(400).json({ error: "Cannot attach a cancelled order." });
+  if (order.status === "cancelled" || order.status === "settled" || String(order.payment_status).startsWith("paid")) {
+    return res.status(400).json({ error: `Cannot attach a ${order.status} order to a room.` });
+  }
 
   const room = db.findRoomByNumber(String(roomNumber).trim());
   if (!room || room.status !== "occupied") {
@@ -1610,6 +1680,13 @@ ordersRouter.post("/:id/attach-room", requireAuth, requireRole(["waiter", "recep
   order.stay_id = stay.id;
   order.payment_status = "charged_to_room";
   order.payment_mode = "room_bill";
+  for (const k of db.data.kots || []) {
+    if ((k as any).order_id === order.id) {
+      (k as any).target_type = "room";
+      (k as any).room_number = room.room_number;
+      (k as any).table_number = null;
+    }
+  }
   if (prevTable) {
     order.special_instructions = [order.special_instructions, `Attached from Table ${prevTable}`].filter(Boolean).join(" · ");
     db.updateTableStatus(prevTable, "free", null);
@@ -1625,6 +1702,7 @@ ordersRouter.post("/:id/attach-room", requireAuth, requireRole(["waiter", "recep
     ipAddress: req.ip
   });
   db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
 
   res.json({
     success: true,
@@ -1636,13 +1714,14 @@ ordersRouter.post("/:id/attach-room", requireAuth, requireRole(["waiter", "recep
 });
 
 // POST /api/v1/orders/:id/settle — Settle table/order bill directly and free table
-ordersRouter.post("/:id/settle", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), (req: Request, res: Response) => {
+ordersRouter.post("/:id/settle", requireAuth, requireRole(["waiter", "reception", "manager", "owner"]), async (req: Request, res: Response) => {
   const orderId = String(req.params.id);
   const { paymentMode = "cash", discountPaise = 0, discountReason = "", cashPaise, upiPaise } = req.body || {};
 
   const order = db.findOrderById(orderId);
   if (!order) return res.status(404).json({ error: "Order not found." });
   if (order.status === "cancelled") return res.status(400).json({ error: "Cannot settle a cancelled order." });
+  if (order.status === "settled") return res.status(400).json({ error: "Order is already settled." });
 
   const disc = Math.max(0, Math.round(Number(discountPaise || 0)));
   const isManagerOrOwner = req.user?.role === "manager" || req.user?.role === "owner";
@@ -1655,14 +1734,21 @@ ordersRouter.post("/:id/settle", requireAuth, requireRole(["waiter", "reception"
 
   const baseTotal = (order.subtotal_paise || 0) + (order.tax_paise || 0);
   const effectiveBase = baseTotal > 0 ? baseTotal : order.total_paise;
+  const finalTotal = Math.max(0, effectiveBase - disc);
+  if (paymentMode === "split") {
+    const splitCash = Math.round(Number(cashPaise ?? 0));
+    const splitUpi = Math.round(Number(upiPaise ?? 0));
+    if (!Number.isFinite(splitCash) || !Number.isFinite(splitUpi) || splitCash < 0 || splitUpi < 0 || splitCash + splitUpi !== finalTotal) {
+      return res.status(400).json({ error: "Split cash + UPI amounts must be non-negative and equal net total." });
+    }
+    (order as any).split_payment = { cashPaise: splitCash, upiPaise: splitUpi };
+  }
+
   (order as any).discount_paise = disc;
   (order as any).discount_reason = disc > 0 ? String(discountReason).trim() : null;
-  order.total_paise = Math.max(0, effectiveBase - disc);
+  order.total_paise = finalTotal;
   order.payment_mode = String(paymentMode);
   order.payment_status = paymentMode === "cash" ? "paid_cash" : paymentMode === "upi" ? "paid_upi" : "paid";
-  if (paymentMode === "split") {
-    (order as any).split_payment = { cashPaise: Number(cashPaise || 0), upiPaise: Number(upiPaise || 0) };
-  }
   order.status = "settled";
   order.updated_at = new Date().toISOString();
 
@@ -1691,6 +1777,7 @@ ordersRouter.post("/:id/settle", requireAuth, requireRole(["waiter", "reception"
     ipAddress: req.ip
   });
   db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
 
   res.json({ success: true, orderId: order.id, totalPaise: order.total_paise, paymentStatus: order.payment_status, freedTable: prevTable || null, settlementBill });
 });

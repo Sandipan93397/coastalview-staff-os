@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode } from "@coastal-view/shared";
 import { createEncryptedBackup, listBackups, restoreEncryptedBackup } from "../../services/backup.service.js";
@@ -224,7 +225,7 @@ reportsRouter.get("/checkout-invoices", (req: Request, res: Response) => {
 });
 
 // Owner-only: delete mistaken checkout invoice and adjust sales/collections/booking cleanly
-reportsRouter.delete("/checkout-invoices/:invoiceId", requireRole(["owner"]), (req: Request, res: Response) => {
+reportsRouter.delete("/checkout-invoices/:invoiceId", requireRole(["owner"]), async (req: Request, res: Response) => {
   const invoiceId = Array.isArray(req.params.invoiceId) ? req.params.invoiceId[0] : String(req.params.invoiceId);
   const { mode = "delete_booking", reason } = req.body || {};
 
@@ -241,6 +242,8 @@ reportsRouter.delete("/checkout-invoices/:invoiceId", requireRole(["owner"]), (r
       entityId: result.deletedInvoiceId,
       reason: `${typeof reason === "string" && reason.trim() ? reason.trim() : "Mistaken checkout removed"} — ${result.invoiceNumber} (Mode: ${result.mode}, Receipt removed: ₹${(result.removedReceiptPaise / 100).toFixed(2)})`
     });
+
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
 
     res.json({
       ...result,
@@ -498,11 +501,20 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
   const gst = db.getGstComplianceReport(sDate, eDate);
   const pos = db.getPosAnalytics(sDate, eDate);
 
+  const validInvoices = db.getInvoices().filter(i => i.status !== "cancelled" && i.status !== "voided");
   const invoicedStayIds = new Set(
-    db.getInvoices()
+    validInvoices
       .map(i => i.stay_id)
       .filter((sid): sid is string => Boolean(sid))
   );
+  const invoicedGroupIds = new Set(
+    validInvoices.map((i: any) => i.group_booking_id).filter((gid: any): gid is string => Boolean(gid))
+  );
+  for (const st of db.data.stays || []) {
+    if ((st as any).group_booking_id && invoicedGroupIds.has((st as any).group_booking_id)) {
+      invoicedStayIds.add(st.id);
+    }
+  }
 
   const normalizeDate = (rawDate: string): string => {
     if (!rawDate) return "";
@@ -512,12 +524,16 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
         return `${parts[2]}-${parts[1].padStart(2, "0")}-${parts[0].padStart(2, "0")}`;
       }
     }
-    return rawDate.includes("T") ? rawDate.split("T")[0] : rawDate.slice(0, 10);
+    if (rawDate.includes("T")) {
+      const ms = new Date(rawDate).getTime();
+      return Number.isNaN(ms) ? rawDate.split("T")[0] : formatIstDateIso(ms);
+    }
+    return rawDate.slice(0, 10);
   };
 
   const ordersInRange = db.getOrders().filter(o => {
     if (["cancelled", "rejected"].includes(String(o.status || "").toLowerCase())) return false;
-    if ((o as any).is_unoccupied_room_request) return false;
+    if ((o as any).is_merged || (o as any).is_unoccupied_room_request) return false;
     if (String(o.payment_status || "").toLowerCase() === "waived") return false;
     const ms = new Date(o.created_at).getTime();
     const d = Number.isNaN(ms) ? o.created_at.split("T")[0] : formatIstDateIso(ms);

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from "express";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent, mapAlarmToDTO } from "../alarms/alarms.router.js";
@@ -231,7 +232,7 @@ tablesRouter.post("/:tableNumber/reserve", requireAuth, requireRole(["waiter", "
 });
 
 // POST /api/v1/tables/:tableNumber/move — Move active order to another free table
-tablesRouter.post("/:tableNumber/move", requireAuth, requireRole(["waiter", "manager", "owner"]), (req: Request, res: Response) => {
+tablesRouter.post("/:tableNumber/move", requireAuth, requireRole(["waiter", "manager", "owner"]), async (req: Request, res: Response) => {
   const fromTable = String(req.params.tableNumber);
   const toTable = String(req.body?.toTableNumber || "");
   if (!toTable || fromTable === toTable) {
@@ -242,6 +243,9 @@ tablesRouter.post("/:tableNumber/move", requireAuth, requireRole(["waiter", "man
   const dst = tables.find(t => t.table_number === toTable);
   if (!src || !dst) return res.status(404).json({ error: "Table not found." });
   if (!src.current_order_id) return res.status(400).json({ error: "Source table has no active order." });
+  if (dst.status !== "free" || dst.current_order_id) {
+    return res.status(409).json({ error: "Destination table is already occupied." });
+  }
 
   const order = db.findOrderById(src.current_order_id);
   if (order) {
@@ -256,11 +260,12 @@ tablesRouter.post("/:tableNumber/move", requireAuth, requireRole(["waiter", "man
   db.updateTableStatus(toTable, src.status as any, src.current_order_id);
   db.updateTableStatus(fromTable, "free", undefined);
   db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
   res.json({ success: true, fromTable, toTable, orderId: src.current_order_id });
 });
 
 // POST /api/v1/tables/merge — Merge source table orders into target table
-tablesRouter.post("/merge", requireAuth, requireRole(["waiter", "manager", "owner"]), (req: Request, res: Response) => {
+tablesRouter.post("/merge", requireAuth, requireRole(["waiter", "manager", "owner"]), async (req: Request, res: Response) => {
   const { sourceTableNumber, targetTableNumber } = req.body || {};
   const srcNum = String(sourceTableNumber || "");
   const dstNum = String(targetTableNumber || "");
@@ -278,19 +283,41 @@ tablesRouter.post("/merge", requireAuth, requireRole(["waiter", "manager", "owne
   const srcOrder = db.findOrderById(src.current_order_id);
   const dstOrder = db.findOrderById(dst.current_order_id);
   if (!srcOrder || !dstOrder) return res.status(404).json({ error: "Order not found." });
+  if (
+    srcOrder.status === "cancelled" ||
+    srcOrder.status === "settled" ||
+    dstOrder.status === "cancelled" ||
+    dstOrder.status === "settled"
+  ) {
+    return res.status(400).json({ error: "Cannot merge cancelled or settled orders." });
+  }
 
   (db.data.orderItems || []).forEach((oi: any) => {
     if (oi.order_id === srcOrder.id) oi.order_id = dstOrder.id;
   });
-  dstOrder.subtotal_paise = (dstOrder.subtotal_paise ?? 0) + (srcOrder.subtotal_paise ?? 0);
-  dstOrder.tax_paise = (dstOrder.tax_paise ?? 0) + (srcOrder.tax_paise ?? 0);
-  dstOrder.total_paise = (dstOrder.total_paise ?? 0) + (srcOrder.total_paise ?? 0);
-  dstOrder.updated_at = new Date().toISOString();
+  (db.data.kots || []).forEach((k: any) => {
+    if (k.order_id === srcOrder.id) {
+      k.order_id = dstOrder.id;
+      k.table_number = dstNum;
+    }
+  });
+  (db.data.stockReservations || []).forEach((r: any) => {
+    if (r.order_id === srcOrder.id && r.status === "active") {
+      r.order_id = dstOrder.id;
+    }
+  });
+  db.recalculateOrderTotals(dstOrder.id);
 
   srcOrder.status = "cancelled";
+  (srcOrder as any).is_merged = true;
+  srcOrder.subtotal_paise = 0;
+  srcOrder.tax_paise = 0;
+  srcOrder.total_paise = 0;
   srcOrder.cancel_reason = `Merged into Table ${dstNum}`;
+  srcOrder.updated_at = new Date().toISOString();
   db.updateTableStatus(srcNum, "free", undefined);
   db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2500 });
 
   res.json({ success: true, mergedOrderId: dstOrder.id, totalPaise: dstOrder.total_paise });
 });

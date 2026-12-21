@@ -327,7 +327,14 @@ export const SettingsPage: React.FC = () => {
       const res = await fetch("/api/v1/settings/room-items", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newRoomItem)
+        body: JSON.stringify({
+          name: newRoomItem.name,
+          photoUrl: newRoomItem.photoUrl,
+          limitPerRequest: newRoomItem.limitPerRequest,
+          isFree: newRoomItem.isFree,
+          pricePaise: newRoomItem.ratePaise,
+          taxCategory: newRoomItem.taxCategoryId
+        })
       });
       if (res.ok) {
         const riRes = await fetch("/api/v1/settings/room-items");
@@ -337,6 +344,9 @@ export const SettingsPage: React.FC = () => {
         }
         setNewRoomItem({ name: "", photoUrl: "", limitPerRequest: 2, isFree: true, ratePaise: 0, taxCategoryId: "services" });
         setSuccessMsg("Room item added successfully.");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setErrorMsg(err.error || "Failed to add room item.");
       }
     } catch {
       setErrorMsg("Failed to add room item.");
@@ -345,11 +355,16 @@ export const SettingsPage: React.FC = () => {
 
   const handleToggleRoomItemActive = async (id: string, current: boolean) => {
     try {
-      await fetch(`/api/v1/settings/room-items/${id}`, {
+      const res = await fetch(`/api/v1/settings/room-items/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ active: !current })
+        body: JSON.stringify({ is_active: !current, active: !current })
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setErrorMsg(err.error || "Failed to update room item.");
+        return;
+      }
       const riRes = await fetch("/api/v1/settings/room-items");
       if (riRes.ok) {
         const d = await riRes.json();
@@ -1371,42 +1386,48 @@ export const SettingsPage: React.FC = () => {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-gray-200 bg-white">
-                            {roomItemCatalogue.map(it => (
+                            {roomItemCatalogue.map(it => {
+                              const isFree = it.is_free ?? it.isFree;
+                              const pricePaise = Number(it.price_paise ?? it.rate_paise ?? it.ratePaise ?? 0);
+                              const taxCat = it.tax_category || it.tax_category_id || it.taxCategoryId || "services";
+                              const isActive = (it.is_active ?? it.active) !== false;
+                              return (
                               <tr key={it.id}>
                                 <td className="p-2.5 font-semibold text-gray-900">{it.name}</td>
-                                <td className="p-2.5 text-gray-600">Max {it.limitPerRequest || 2}</td>
+                                <td className="p-2.5 text-gray-600">Max {it.limit_per_request || it.limitPerRequest || 2}</td>
                                 <td className="p-2.5 font-semibold">
-                                  {it.isFree ? (
+                                  {isFree ? (
                                     <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full font-bold">
                                       Free
                                     </span>
                                   ) : (
                                     <span className="text-[#14307a]">
-                                      ₹{((it.ratePaise || 0) / 100).toFixed(2)}
+                                      ₹{(pricePaise / 100).toFixed(2)}
                                     </span>
                                   )}
                                 </td>
-                                <td className="p-2.5 text-gray-600">{it.taxCategoryId || "services"}</td>
+                                <td className="p-2.5 text-gray-600">{taxCat}</td>
                                 <td className="p-2.5 text-center">
                                   <span
                                     className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
-                                      it.active !== false ? "bg-emerald-100 text-emerald-800" : "bg-gray-100 text-gray-500"
+                                      isActive ? "bg-emerald-100 text-emerald-800" : "bg-gray-100 text-gray-500"
                                     }`}
                                   >
-                                    {it.active !== false ? "Active" : "Disabled"}
+                                    {isActive ? "Active" : "Disabled"}
                                   </span>
                                 </td>
                                 <td className="p-2.5 text-right">
                                   <button
                                     type="button"
-                                    onClick={() => handleToggleRoomItemActive(it.id, it.active !== false)}
+                                    onClick={() => handleToggleRoomItemActive(it.id, isActive)}
                                     className="text-xs font-bold text-blue-600 hover:text-blue-800 cursor-pointer"
                                   >
-                                    {it.active !== false ? "Disable" : "Enable"}
+                                    {isActive ? "Disable" : "Enable"}
                                   </button>
                                 </td>
                               </tr>
-                            ))}
+                              );
+                            })}
                             {roomItemCatalogue.length === 0 && (
                               <tr>
                                 <td colSpan={6} className="p-6 text-center text-gray-400">

@@ -408,6 +408,7 @@ async function hydrateFromPostgres(targetDb: MemoryDbClient, client: pg.PoolClie
     if (missingRooms && rmRes.rows.length > 0) {
       targetDb.data.rooms = rmRes.rows.map((r: any) => ({
         ...r,
+        custom_rate_paise: r.base_rate_paise != null ? Number(r.base_rate_paise) : r.custom_rate_paise,
         created_at: toIsoRequired(r.updated_at),
         updated_at: toIsoRequired(r.updated_at)
       }));
@@ -850,6 +851,9 @@ async function syncRelationalTables(
             `INSERT INTO rooms (id, room_number, floor, room_type_id, status, base_rate_paise, notes, updated_at)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
              ON CONFLICT (id) DO UPDATE SET
+               room_number = EXCLUDED.room_number,
+               floor = EXCLUDED.floor,
+               room_type_id = EXCLUDED.room_type_id,
                status = EXCLUDED.status,
                base_rate_paise = EXCLUDED.base_rate_paise,
                notes = EXCLUDED.notes,
@@ -860,7 +864,9 @@ async function syncRelationalTables(
               Number(rm.floor ?? 1),
               rm.room_type_id,
               rm.status || "available",
-              rm.base_rate_paise != null ? Math.round(Number(rm.base_rate_paise)) : null,
+              (rm.custom_rate_paise ?? rm.base_rate_paise) != null
+                ? Math.round(Number(rm.custom_rate_paise ?? rm.base_rate_paise))
+                : null,
               rm.notes ?? null,
               toIsoRequired(rm.updated_at)
             ],
@@ -1071,6 +1077,8 @@ async function syncRelationalTables(
                price_mode, price_set_by, price_reason, do_not_message, created_at, updated_at
              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
              ON CONFLICT (id) DO UPDATE SET
+               room_id = EXCLUDED.room_id,
+               room_number = EXCLUDED.room_number,
                status = EXCLUDED.status,
                check_out_date = EXCLUDED.check_out_date,
                expected_check_out_at = EXCLUDED.expected_check_out_at,

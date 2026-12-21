@@ -81,6 +81,15 @@ function resolveSessionUser(req: Request): { userId?: string; role?: string } {
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
   const session = db.findSessionByTokenHash(tokenHash);
   if (!session) return {};
+  const nowIso = new Date().toISOString();
+  const isAndroidApp = session.user_agent?.includes("CoastalViewStaffApp") || false;
+  if (
+    (session.expires_at && session.expires_at < nowIso) ||
+    (session.absolute_expires_at && session.absolute_expires_at < nowIso) ||
+    (!isAndroidApp && session.idle_expires_at && session.idle_expires_at < nowIso)
+  ) {
+    return {};
+  }
   const user = db.findUserById(session.user_id);
   if (!user || !user.is_active) return {};
   const role = db.findRoleById(user.role_id);

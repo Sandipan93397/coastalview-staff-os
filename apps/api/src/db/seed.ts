@@ -308,42 +308,51 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     { id: "non_gst", name: "Non-GST Pass-Through [CONFIRM WITH CA]", sac_code: "NON-GST [CONFIRM WITH CA]", description: "CONFIRM WITH CA: Pass-through amounts (off by default)", default_rate_percent: 0, cgst_percent: 0, sgst_percent: 0, igst_percent: 0, itc_eligible: false, is_exempt: true, effective_from: "2024-01-01T00:00:00.000Z" }
   ];
   for (const cat of categoriesList) {
-    customDb.insertTaxCategory(cat);
+    if (!(customDb.data.taxCategories || []).some((c: any) => c.id === cat.id)) {
+      customDb.insertTaxCategory(cat);
+    }
   }
 
-  // Seed Accommodation Slabs [CONFIRM WITH CA]
-  customDb.insertAccommodationSlab({
-    id: "slab_exempt",
-    from_amount_paise: 0,
-    to_amount_paise: 0,
-    rate_percent: 0,
-    is_exempt: true,
-    effective_from: "2024-01-01T00:00:00.000Z",
-    effective_to: null,
-    notes: "Exempt limit placeholder [CONFIRM WITH CA]"
-  });
-  customDb.insertAccommodationSlab({
-    id: "slab_standard_5",
-    from_amount_paise: 0,
-    to_amount_paise: 700000,
-    rate_percent: 5,
-    is_exempt: false,
-    effective_from: "2024-01-01T00:00:00.000Z",
-    effective_to: null,
-    notes: "5% GST hospitality slab for tariffs <= ₹7,000/night [CONFIRM WITH CA]"
-  });
-  customDb.insertAccommodationSlab({
-    id: "slab_higher_18",
-    from_amount_paise: 700001,
-    to_amount_paise: null,
-    rate_percent: 18,
-    is_exempt: false,
-    effective_from: "2024-01-01T00:00:00.000Z",
-    effective_to: null,
-    notes: "18% GST slab for tariffs > ₹7,000/night [CONFIRM WITH CA]"
-  });
+  // Seed Accommodation Slabs only if missing so operator overrides persist
+  const defaultSlabs = [
+    {
+      id: "slab_exempt",
+      from_amount_paise: 0,
+      to_amount_paise: 0,
+      rate_percent: 0,
+      is_exempt: true,
+      effective_from: "2024-01-01T00:00:00.000Z",
+      effective_to: null,
+      notes: "Exempt limit placeholder [CONFIRM WITH CA]"
+    },
+    {
+      id: "slab_standard_5",
+      from_amount_paise: 0,
+      to_amount_paise: 700000,
+      rate_percent: 5,
+      is_exempt: false,
+      effective_from: "2024-01-01T00:00:00.000Z",
+      effective_to: null,
+      notes: "5% GST hospitality slab for tariffs <= ₹7,000/night [CONFIRM WITH CA]"
+    },
+    {
+      id: "slab_higher_18",
+      from_amount_paise: 700001,
+      to_amount_paise: null,
+      rate_percent: 18,
+      is_exempt: false,
+      effective_from: "2024-01-01T00:00:00.000Z",
+      effective_to: null,
+      notes: "18% GST slab for tariffs > ₹7,000/night [CONFIRM WITH CA]"
+    }
+  ];
+  for (const slab of defaultSlabs) {
+    if (!(customDb.data.accommodationSlabs || []).some((s: any) => s.id === slab.id)) {
+      customDb.insertAccommodationSlab(slab);
+    }
+  }
 
-  // Seed Services & Extras Catalogue
+  // Seed Services & Extras Catalogue (insert missing only so Settings edits survive restart)
   const extrasList = [
     { id: "srv_extra_bed", name: "Extra Bed / Mattress", category: "bed", price_paise: 50000, tax_category_id: "extra_bed", is_active: true, sac_code: "996311", created_at: now, updated_at: now },
     { id: "srv_driver_room", name: "Driver Room (Per Night)", category: "bed", price_paise: 70000, tax_category_id: "driver_room", is_active: true, sac_code: "996311", created_at: now, updated_at: now },
@@ -352,7 +361,9 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
     { id: "srv_cleaning", name: "Special Deep Cleaning", category: "cleaning", price_paise: 25000, tax_category_id: "other_services", is_active: true, sac_code: "999799", created_at: now, updated_at: now }
   ];
   for (const srv of extrasList) {
-    customDb.insertServiceExtraItem(srv);
+    if (!(customDb.data.servicesCatalogue || []).some((s: any) => s.id === srv.id)) {
+      customDb.insertServiceExtraItem(srv);
+    }
   }
 
   // 8. Seed Sample Guests & Stays for 101 & 102 (non-production / test only)
@@ -616,13 +627,15 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
   ];
 
   for (const s of defaultSettings) {
-    customDb.insertSetting({
-      key: s.key,
-      value: s.value,
-      category: s.category,
-      description: s.description || `System setting for ${s.key}`,
-      updated_at: now
-    });
+    if (!customDb.getSetting(s.key)) {
+      customDb.insertSetting({
+        key: s.key,
+        value: s.value,
+        category: s.category,
+        description: s.description || `System setting for ${s.key}`,
+        updated_at: now
+      });
+    }
   }
 
   // 12. Seed Room Items Catalogue
@@ -640,11 +653,13 @@ export async function seedDatabase(customDb = db, options?: { forceSeedUsers?: b
   ];
 
   for (const item of defaultRoomItems) {
-    customDb.insertRoomItemCatalogue({
-      ...item,
-      created_at: now,
-      updated_at: now
-    });
+    if (!(customDb.data.roomItemCatalogue || []).some((i: any) => i.id === item.id)) {
+      customDb.insertRoomItemCatalogue({
+        ...item,
+        created_at: now,
+        updated_at: now
+      });
+    }
   }
 
   // 13. Seed Tables and Staff Shifts (demo shifts only when in test mode or explicitly seeded active)

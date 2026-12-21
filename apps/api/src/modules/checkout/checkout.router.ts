@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { SettleBillPayload } from "@coastal-view/shared";
 import {
@@ -59,7 +60,7 @@ checkoutRouter.get("/folio/:roomNumber", requireAuth, requireRole(["owner", "man
 });
 
 // 2. Settle bill and generate GST tax invoice
-checkoutRouter.post("/settle", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+checkoutRouter.post("/settle", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   const payload: SettleBillPayload = req.body;
   const staffUserId = (req as any).user?.id || "usr_reception";
 
@@ -69,6 +70,7 @@ checkoutRouter.post("/settle", requireAuth, requireRole(["owner", "manager", "re
 
   try {
     const invoice = db.settleFolio(payload, staffUserId);
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.status(201).json({
       success: true,
       invoice
@@ -109,7 +111,7 @@ checkoutRouter.post("/invoice/:id/resend-email", requireAuth, requireRole(["owne
 });
 
 // 6. Extend Stay
-checkoutRouter.post("/stay/:stayId/extend", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/extend", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { newCheckOutDate, reason, allowRoomChange } = req.body;
@@ -120,6 +122,7 @@ checkoutRouter.post("/stay/:stayId/extend", requireAuth, requireRole(["owner", "
 
   try {
     const result = db.extendStay(stayId, newCheckOutDate, staffUserId, reason, allowRoomChange);
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.json({
       success: true,
       stay: result.stay,
@@ -133,7 +136,7 @@ checkoutRouter.post("/stay/:stayId/extend", requireAuth, requireRole(["owner", "
 });
 
 // 7. Late Check-out
-checkoutRouter.post("/stay/:stayId/late-checkout", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/late-checkout", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { newCheckOutTime, reason, customFeePaise, managerApproved } = req.body;
@@ -144,6 +147,7 @@ checkoutRouter.post("/stay/:stayId/late-checkout", requireAuth, requireRole(["ow
 
   try {
     const result = db.setLateCheckout(stayId, newCheckOutTime, staffUserId, reason, customFeePaise, managerApproved);
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.json({
       success: true,
       stay: result.stay,
@@ -156,13 +160,14 @@ checkoutRouter.post("/stay/:stayId/late-checkout", requireAuth, requireRole(["ow
 });
 
 // 8. Early Check-out
-checkoutRouter.post("/stay/:stayId/early-checkout", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/early-checkout", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { reason, overridePolicy, managerOverrideReason } = req.body;
 
   try {
     const result = db.performEarlyCheckout(stayId, staffUserId, reason, overridePolicy, managerOverrideReason);
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.json({
       success: true,
       stay: result.stay,
@@ -225,7 +230,7 @@ checkoutRouter.post("/stay/:stayId/extend-hourly", requireAuth, requireRole(["ow
 });
 
 // 12. Convert Hourly Stay to Overnight
-checkoutRouter.post("/stay/:stayId/convert-to-overnight", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/convert-to-overnight", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const staffUserId = (req as any).user?.id || "usr_reception";
   const { checkOutDate, priceMode, manualRatePerNightPaise, reason } = req.body;
@@ -241,6 +246,7 @@ checkoutRouter.post("/stay/:stayId/convert-to-overnight", requireAuth, requireRo
       manualRatePerNightPaise: manualRatePerNightPaise !== undefined ? Number(manualRatePerNightPaise) : undefined,
       reason
     }, staffUserId);
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(err.statusCode === 409 ? 409 : 400).json({ error: err.message });
@@ -248,7 +254,7 @@ checkoutRouter.post("/stay/:stayId/convert-to-overnight", requireAuth, requireRo
 });
 
 // 13. Update Stay Price (Manager/Owner only post-check-in)
-checkoutRouter.patch("/stay/:stayId/price", requireAuth, requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+checkoutRouter.patch("/stay/:stayId/price", requireAuth, requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
   const stayId = String(req.params.stayId);
   const staffUserId = (req as any).user?.id || "usr_manager";
   const { newAmountPaise, reason } = req.body;
@@ -259,6 +265,7 @@ checkoutRouter.patch("/stay/:stayId/price", requireAuth, requireRole(["owner", "
 
   try {
     const result = db.updateStayPrice(stayId, Number(newAmountPaise), reason, staffUserId);
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.json({ success: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -276,7 +283,7 @@ checkoutRouter.post("/stay/:stayId/extend/preview", requireAuth, requireRole(["o
 });
 
 // 15. Extend Stay Confirm (Atomic Transaction + Stops Overdue Alarms + Reschedules Reminders)
-checkoutRouter.post("/stay/:stayId/extend/confirm", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/extend/confirm", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   try {
     const result = confirmStayExtension(
       db,
@@ -285,6 +292,7 @@ checkoutRouter.post("/stay/:stayId/extend/confirm", requireAuth, requireRole(["o
       req.user!.role,
       req.body || {}
     );
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.json({ success: true, ...result });
   } catch (err: any) {
     const status = err.message?.startsWith("Conflict:") ? 409 : err.message?.includes("Manager or Owner") ? 403 : 400;
@@ -304,7 +312,7 @@ checkoutRouter.get("/stay/:stayId/move-rooms/available", requireAuth, requireRol
 });
 
 // 17. Move Room (Immediate or Scheduled, with optional Combined Move & Extend)
-checkoutRouter.post("/stay/:stayId/move-room", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+checkoutRouter.post("/stay/:stayId/move-room", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
   try {
     const result = executeRoomMove(
       db,
@@ -313,6 +321,7 @@ checkoutRouter.post("/stay/:stayId/move-room", requireAuth, requireRole(["owner"
       req.user!.role,
       req.body || {}
     );
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
     res.json({ success: true, ...result });
   } catch (err: any) {
     const status = err.message?.includes("conflict") || err.message?.includes("not clean") ? 409 : err.message?.includes("Manager or Owner") || err.message?.includes("Manager approval") ? 403 : 400;

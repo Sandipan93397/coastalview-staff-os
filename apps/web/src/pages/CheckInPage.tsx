@@ -175,8 +175,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
   const leadEmailRef = useRef<HTMLInputElement | null>(null);
   const firstRoomRowRef = useRef<HTMLTableRowElement | null>(null);
 
-  const today = new Date().toISOString().split("T")[0];
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
+  const today = new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0];
+  const tomorrow = new Date(Date.now() + 330 * 60 * 1000 + 86400000).toISOString().split("T")[0];
 
   // 1. IDEMPOTENT ROOM ADDITION: Prevents duplicate rooms, only highlights if already present
   const addRoomToAllocation = (
@@ -186,6 +186,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
       mobile?: string;
       inDate?: string;
       outDate?: string;
+      checkInTime?: string;
+      checkOutTime?: string;
       ratePerNightPaise?: number;
       gstPercent?: number;
     }
@@ -223,6 +225,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
         gstRateMode: "auto",
         checkInDate: leadGuestData?.inDate || today,
         checkOutDate: leadGuestData?.outDate || tomorrow,
+        ...(leadGuestData?.checkInTime ? { checkInTime: leadGuestData.checkInTime } : {}),
+        ...(leadGuestData?.checkOutTime ? { checkOutTime: leadGuestData.checkOutTime } : {}),
         bedChargePaise: 0,
         bedChargeMode: "fixed",
         otherChargePaise: 0,
@@ -383,7 +387,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
             const assignedRoomId = ob?.assignedRoomId || r.assignedRoomId;
             const guestName = ob?.guestName || r.guestName;
             const mobile = ob?.guestMobile || r.mobile;
-            const email = ob?.guestEmail || "";
+            const email = ob?.guestEmail || r.email || "";
             const inDate = ob?.checkInDate || r.checkInDate;
             const outDate = ob?.checkOutDate || r.checkOutDate;
             const advancePaise = ob?.advancePaidPaise || r.advancePaise || 0;
@@ -398,6 +402,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
             if (mobile) setLeadMobile(mobile);
             if (email) setLeadEmail(email);
             if (advancePaise) setAdvancePaid(advancePaise);
+            if (r.adultsCount !== undefined) setAdultsCount(Math.max(1, Number(r.adultsCount) || 1));
+            if (r.childrenCount !== undefined) setChildrenCount(Math.max(0, Number(r.childrenCount) || 0));
 
             if (assignedRoomId) {
               const assigned = allRooms.find(rm => rm.id === assignedRoomId);
@@ -407,6 +413,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                   mobile: mobile,
                   inDate: inDate,
                   outDate: outDate,
+                  checkInTime: r.checkInTime,
+                  checkOutTime: r.checkOutTime,
                   ratePerNightPaise: r.ratePerNightPaise ?? ob?.quotedBaseRatePaise,
                   gstPercent: r.gstRatePercent ?? ob?.quotedGstPercent
                 });
@@ -918,6 +926,12 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
         ? Math.round(hourlyPerHourRupees * hourlyDurationHours * 100)
         : Math.round(hourlyManualRupees * 100);
 
+      const hourlyDiscPaise =
+        hourlyDiscountType === "%"
+          ? Math.round((manualAmountPaise * hourlyDiscount) / 100)
+          : Math.round(hourlyDiscount * 100);
+      const hourlyNetTariff = Math.max(0, manualAmountPaise - hourlyDiscPaise);
+
       const finalAllocations = isHourly
         ? allocations.map(a => ({
             ...a,
@@ -938,7 +952,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
             discount: hourlyDiscount,
             discountType: hourlyDiscountType,
             gstInclusive: hourlyGstInclusive,
-            gstPercent: resolveAccommodationGstRateFromTariff(manualAmountPaise, hourlyGstRateMode),
+            gstPercent: resolveAccommodationGstRateFromTariff(hourlyNetTariff, hourlyGstRateMode),
             gstRateMode: hourlyGstRateMode,
             gstOverridePercent: parseGstOverridePercent(hourlyGstRateMode),
             priceReason: hourlyPriceReason

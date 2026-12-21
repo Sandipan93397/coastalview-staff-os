@@ -129,15 +129,17 @@ export default function StaffPage() {
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Filters
+  const istNowIso = () => new Date(Date.now() + 330 * 60 * 1000).toISOString();
   const [attendanceDate, setAttendanceDate] = useState("");
   const [attendanceStaffId, setAttendanceStaffId] = useState("");
   const [workloadPeriod, setWorkloadPeriod] = useState<"day" | "month" | "all">("day");
-  const [workloadDate, setWorkloadDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [workloadMonth, setWorkloadMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [workloadDate, setWorkloadDate] = useState(() => istNowIso().slice(0, 10));
+  const [workloadMonth, setWorkloadMonth] = useState(() => istNowIso().slice(0, 7));
   const [workloadStaffId, setWorkloadStaffId] = useState("");
 
   // Add Staff Modal
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [newUsername, setNewUsername] = useState("");
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [newMobile, setNewMobile] = useState("");
@@ -207,10 +209,11 @@ export default function StaffPage() {
   }, [attendanceDate, attendanceStaffId]);
 
   const kpis = useMemo(() => {
+    const todayIst = istNowIso().slice(0, 10);
     return {
       totalStaff: staff.filter(s => s.isActive).length,
       onDuty: staff.filter(s => s.onDuty).length,
-      todayPunches: attendance.filter(a => a.date === new Date().toISOString().slice(0, 10)).length,
+      todayPunches: attendance.filter(a => a.date === todayIst).length,
       devices: devices.length
     };
   }, [staff, attendance, devices]);
@@ -234,14 +237,16 @@ export default function StaffPage() {
     }
   };
 
-  const handleRoleChange = async (member: StaffMember, roleId: string) => {
+  const handleRoleChange = async (member: StaffMember, roleIdOrName: string) => {
+    const matchedRole = roles.find(r => r.id === roleIdOrName || r.name === roleIdOrName);
+    const roleName = matchedRole?.name || roleIdOrName;
     try {
       const res = await fetch(`/api/v1/users/${member.id}/role`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roleId })
+        body: JSON.stringify({ role: roleName })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         showBanner("err", data.error || "Could not update role.");
       } else {
@@ -274,25 +279,33 @@ export default function StaffPage() {
 
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    const matchedRole = roles.find(r => r.id === newRoleId || r.name === newRoleId);
+    const roleName = matchedRole?.name || newRoleId;
+    const derivedUsername =
+      newUsername.trim().toLowerCase() ||
+      newEmail.trim().split("@")[0]?.toLowerCase().replace(/[^a-z0-9._-]/g, "") ||
+      newName.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, ".").replace(/^\.|\.$/g, "");
     try {
       const res = await fetch("/api/v1/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          username: derivedUsername,
           fullName: newName.trim(),
-          email: newEmail.trim(),
+          email: newEmail.trim() || undefined,
           mobile: newMobile.trim() || undefined,
-          roleId: newRoleId,
+          role: roleName,
           password: newPassword,
           pin: newPin.trim() || undefined
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         showBanner("err", data.error || "Failed to create staff account.");
       } else {
         showBanner("ok", `Staff account created for ${newName}.`);
         setAddModalOpen(false);
+        setNewUsername("");
         setNewName("");
         setNewEmail("");
         setNewMobile("");
@@ -981,15 +994,27 @@ export default function StaffPage() {
               </button>
             </div>
             <form onSubmit={handleCreateStaff} className="p-4 space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold mb-1">Full Name *</label>
-                <input
-                  type="text"
-                  value={newName}
-                  onChange={e => setNewName(e.target.value)}
-                  className="w-full px-2.5 py-1.5 border border-neutral-300 rounded"
-                  required
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Full Name *</label>
+                  <input
+                    type="text"
+                    value={newName}
+                    onChange={e => setNewName(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-neutral-300 rounded"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Username</label>
+                  <input
+                    type="text"
+                    value={newUsername}
+                    onChange={e => setNewUsername(e.target.value)}
+                    placeholder="auto from email/name"
+                    className="w-full px-2.5 py-1.5 border border-neutral-300 rounded"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

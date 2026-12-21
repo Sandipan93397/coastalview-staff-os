@@ -153,7 +153,7 @@ export function buildRestaurantBillBundle(
     ? `Room ${order.room_number}`
     : "Takeaway";
   const primaryBillNo = (order as any).bill_number || `RB-${order.id.slice(-8).toUpperCase()}`;
-  const dateStr = new Date(order.created_at || Date.now()).toLocaleDateString("en-IN");
+  const dateStr = new Date(order.created_at || Date.now()).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" });
 
   const makePrintDoc = (
     billNo: string,
@@ -329,16 +329,21 @@ export function attachGroupedSectionsToInvoicePrintData(
 export function buildAccountantTaxTreatmentReport(fromDate?: string, toDate?: string) {
   const inRange = (iso?: string) => {
     if (!iso) return false;
-    const d = iso.slice(0, 10);
+    const ms = new Date(iso).getTime();
+    const d = Number.isNaN(ms)
+      ? iso.slice(0, 10)
+      : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date(ms));
     if (fromDate && d < fromDate) return false;
     if (toDate && d > toDate) return false;
     return true;
   };
 
-  const invoices = db.getInvoices().filter(inv => inRange(inv.issued_at || inv.created_at));
+  const invoices = db
+    .getInvoices()
+    .filter(inv => inv.status !== "cancelled" && inv.status !== "voided" && inRange(inv.issued_at || inv.created_at));
   const orders = db
     .getOrders()
-    .filter(o => o.status !== "cancelled" && !o.stay_id && inRange(o.created_at));
+    .filter(o => o.status !== "cancelled" && !(o as any).is_merged && !o.stay_id && inRange(o.created_at));
 
   const byTreatment = new Map<
     string,
@@ -403,7 +408,7 @@ export function buildAccountantTaxTreatmentReport(fromDate?: string, toDate?: st
   };
 
   for (const inv of invoices) {
-    totalDocumentValuePaise += inv.total_amount_paise || 0;
+    totalDocumentValuePaise += Number(inv.total_receipt_paise ?? inv.total_amount_paise ?? (inv as any).total_paise ?? 0);
     const { taxResult } = attachGroupedSectionsToInvoicePrintData(inv, {
       documentType: "tax_invoice",
       invoiceNumber: inv.invoice_number,

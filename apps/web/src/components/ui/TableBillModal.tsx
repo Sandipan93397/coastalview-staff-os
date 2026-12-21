@@ -56,9 +56,8 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       if (!res.ok) throw new Error(json.error || "Failed to load bill preview");
       setData(json);
       setDraftQuantities({});
-      if (json.occupiedRooms?.length > 0 && !selectedRoom) {
-        setSelectedRoom(json.occupiedRooms[0].roomNumber);
-      }
+      const roomsList = json.occupiedRooms || [];
+      setSelectedRoom(prev => (roomsList.some((r: any) => r.roomNumber === prev) ? prev : (roomsList[0]?.roomNumber || "")));
       if (json.order?.discountPaise) {
         setDiscountRs(String(json.order.discountPaise / 100));
         setDiscountReason(json.order.discountReason || "");
@@ -80,7 +79,11 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
       setPreviewHtml(null);
       setDraftQuantities({});
       setInlineNotice(null);
+      setSelectedRoom("");
       loadPreview();
+    } else if (!isOpen) {
+      setSelectedRoom("");
+      setDraftQuantities({});
     }
   }, [isOpen, tableNumber]);
 
@@ -267,11 +270,15 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     setError(null);
     try {
       await saveItemEditsInternal();
-      await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
+      const statusRes = await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "bill_requested" })
       });
+      if (!statusRes.ok) {
+        const sErr = await statusRes.json().catch(() => ({}));
+        throw new Error(sErr.error || `Failed to update table status (HTTP ${statusRes.status})`);
+      }
       const res = await fetch(`/api/v1/orders/${order.id}/bill-pdf?${buildBillQuery({ output: "html" })}`, {
         credentials: "include"
       });
@@ -301,11 +308,15 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
     setError(null);
     try {
       await saveItemEditsInternal();
-      await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
+      const statusRes = await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: "bill_requested" })
       });
+      if (!statusRes.ok) {
+        const sErr = await statusRes.json().catch(() => ({}));
+        throw new Error(sErr.error || `Failed to update table status (HTTP ${statusRes.status})`);
+      }
       const pdfRes = await fetch(`/api/v1/orders/${order.id}/bill-pdf?${buildBillQuery()}`, {
         credentials: "include"
       });
@@ -333,12 +344,20 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
 
   const handleCopyWhatsApp = async () => {
     if (!order) return;
+    const itemLines = items
+      .map(i => {
+        const qty = getEffectiveQty(i);
+        if (qty <= 0) return null;
+        const unitRate = i.unitPricePaise ?? Math.round((i.totalPaise || 0) / Math.max(1, i.quantity || 1));
+        return `${qty}x ${i.itemName} - ${formatPaiseToINR(unitRate * qty)}`;
+      })
+      .filter(Boolean);
     const lines = [
       `*${displayName || hotelName || "Coastal View"}*`,
       `Table: ${formatTableLabel(tableNumber)} · ${order.orderNumber}`,
-      ...items.map(i => `${i.quantity}x ${i.itemName} - ${formatPaiseToINR(i.totalPaise)}`),
-      `Subtotal: ${formatPaiseToINR(order.subtotalPaise)}`,
-      `GST: ${formatPaiseToINR(order.taxPaise)}`,
+      ...itemLines,
+      `Subtotal: ${formatPaiseToINR(liveTotals.subtotalPaise)}`,
+      `GST: ${formatPaiseToINR(liveTotals.taxPaise)}`,
       discountPaise > 0 ? `Discount: -${formatPaiseToINR(discountPaise)}` : null,
       `*Total: ${formatPaiseToINR(netTotalPaise)}*`
     ].filter(Boolean);
@@ -428,11 +447,16 @@ export const TableBillModal: React.FC<TableBillModalProps> = ({
               <Button
                 size="sm"
                 onClick={async () => {
-                  await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
+                  const res = await fetch(`/api/v1/tables/${encodeURIComponent(tableNumber)}/status`, {
                     method: "PATCH",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ status: "bill_requested" })
                   });
+                  if (!res.ok) {
+                    const errJson = await res.json().catch(() => ({}));
+                    setError(errJson.error || "Failed to update table status");
+                    return;
+                  }
                   onSuccess(`${formatTableLabel(tableNumber)} marked bill_requested.`);
                   onClose();
                 }}

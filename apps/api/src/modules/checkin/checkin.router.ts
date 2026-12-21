@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import fs from "fs";
 import path from "path";
 import { db } from "../../db/client.js";
+import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requirePermission, requireRole } from "../../middleware/auth.js";
 import { PermissionCode, CompleteCheckinPayload, calculateAgeFromDob } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
@@ -272,7 +273,7 @@ checkinRouter.post("/scan-id", requireAuth, requireRole(["owner", "manager", "re
 });
 
 // 3. Complete check-in transaction (Save Check-in or Check-in & Bill Now)
-checkinRouter.post("/complete", requireAuth, requirePermission(PermissionCode.CHECKIN_PERFORM), (req: Request, res: Response) => {
+checkinRouter.post("/complete", requireAuth, requirePermission(PermissionCode.CHECKIN_PERFORM), async (req: Request, res: Response) => {
   const payload: CompleteCheckinPayload = req.body;
 
   if (!payload.allocations || payload.allocations.length === 0) {
@@ -407,6 +408,8 @@ checkinRouter.post("/complete", requireAuth, requirePermission(PermissionCode.CH
       reason: `Check-in for rooms: ${payload.allocations.map(a => a.roomNumber).join(", ")}`,
       ipAddress: req.ip
     });
+
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
 
     res.status(201).json({
       success: true,

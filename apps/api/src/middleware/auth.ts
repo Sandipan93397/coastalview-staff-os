@@ -196,6 +196,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   if (!session.idle_expires_at || !Number.isFinite(lastActiveMs) || nowMs - lastActiveMs >= slideIntervalMs) {
     session.idle_expires_at = new Date(nowMs + timeouts.idleMs).toISOString();
     session.last_active_at = nowIso;
+    db.save();
   }
   next();
 }

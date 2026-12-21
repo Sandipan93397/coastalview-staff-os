@@ -717,8 +717,9 @@ export function syncOrderLifecycleWithKitchenAndAlarms(
   if (action === "edited" && order) {
     const orderItems = customDb.getOrderItems(orderId).filter(oi => !oi.is_cancelled);
     const activeKots = matchingKots.filter(k => ["new", "preparing"].includes(k.status));
-    if (activeKots.length === 1) {
-      const kot = activeKots[0];
+    const primaryKots = activeKots.filter(k => !(k as any).supplementary);
+    const kot = primaryKots.length === 1 ? primaryKots[0] : activeKots.length === 1 ? activeKots[0] : null;
+    if (kot) {
       kot.items = orderItems.map(oi => ({
         menu_item_id: oi.menu_item_id,
         item_name: oi.item_name,

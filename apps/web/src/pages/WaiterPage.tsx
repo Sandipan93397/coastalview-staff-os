@@ -156,6 +156,7 @@ export const WaiterPage: React.FC = () => {
   } | null>(null);
   const [editingOrder, setEditingOrder] = useState<any>(null);
   const [editReason, setEditReason] = useState<string>("");
+  const [sendingOrder, setSendingOrder] = useState<boolean>(false);
   const [seenOfferIds] = useState<Set<string>>(() => new Set());
 
   const showToast = (msg: string) => {
@@ -481,7 +482,8 @@ export const WaiterPage: React.FC = () => {
   );
 
   const sendCartOrder = async () => {
-    if (cartItems.length === 0) return;
+    if (cartItems.length === 0 || sendingOrder) return;
+    setSendingOrder(true);
     vibrateTap();
     const idempotencyKey = "wdraft_" + crypto.randomUUID();
     const payload: OfflineDraftOrder = {
@@ -497,6 +499,7 @@ export const WaiterPage: React.FC = () => {
     if (connState === "offline" || (typeof navigator !== "undefined" && !navigator.onLine)) {
       setOfflineDrafts(prev => [...prev, payload]);
       setCart({});
+      setSendingOrder(false);
       showToast("Saved as offline draft — will send once online.");
       setActiveTab("orders");
       return;
@@ -509,7 +512,7 @@ export const WaiterPage: React.FC = () => {
         credentials: "include",
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.status === 409 && data.code === "ITEM_SOLD_OUT") {
         showToast("An item just went sold out — please remove it.");
         refreshAll();
@@ -527,6 +530,8 @@ export const WaiterPage: React.FC = () => {
       setOfflineDrafts(prev => [...prev, payload]);
       setCart({});
       showToast("Connection lost — saved offline draft safely.");
+    } finally {
+      setSendingOrder(false);
     }
   };
 
@@ -1265,11 +1270,12 @@ export const WaiterPage: React.FC = () => {
                 </div>
                 <button
                   type="button"
+                  disabled={sendingOrder}
                   onClick={sendCartOrder}
                   data-testid="waiter-send-order-btn"
-                  className="min-h-[48px] px-5 rounded-xl bg-[#D95D14] text-white font-extrabold text-sm"
+                  className="min-h-[48px] px-5 rounded-xl bg-[#D95D14] disabled:opacity-60 text-white font-extrabold text-sm"
                 >
-                  {connState === "offline" ? copy.order.saveOffline : copy.order.sendOrder}
+                  {sendingOrder ? "Sending..." : connState === "offline" ? copy.order.saveOffline : copy.order.sendOrder}
                 </button>
               </div>
             ) : null}
@@ -1554,7 +1560,17 @@ export const WaiterPage: React.FC = () => {
         <TableActionSheet
           table={selectedTableObj}
           allTables={tables}
-          activeOrder={(homeData?.myActiveOrders || []).find((o: any) => o.id === selectedTableObj.currentOrderId)}
+          activeOrder={
+            (homeData?.myActiveOrders || []).find((o: any) => o.id === selectedTableObj.currentOrderId) ||
+            (selectedTableObj.currentOrderId
+              ? {
+                  id: selectedTableObj.currentOrderId,
+                  orderNumber: selectedTableObj.currentOrderNumber || "Active Order",
+                  totalPaise: selectedTableObj.totalPaise || 0,
+                  tableNumber: selectedTableObj.tableNumber
+                }
+              : undefined)
+          }
           canTakePayments={Boolean(homeData?.settings?.canTakePayments)}
           dark={dark}
           onClose={() => setSelectedTableObj(null)}
@@ -1565,49 +1581,73 @@ export const WaiterPage: React.FC = () => {
             setActiveTab("menu");
           }}
           onRequestBill={async tbl => {
-            const res = await fetch(`/api/v1/tables/${tbl}/request-bill`, { method: "POST", credentials: "include" });
-            const data = await res.json();
-            showToast(`Bill requested for Table ${tbl}: ${formatPaiseToINR(data.totalPaise || 0)}`);
+            const res = await fetch(`/api/v1/tables/${encodeURIComponent(tbl)}/request-bill`, { method: "POST", credentials: "include" });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              showToast(data.error || "Could not request bill.");
+              return;
+            }
+            showToast(`Bill requested for ${formatTableLabel(tbl)}: ${formatPaiseToINR(data.totalPaise || 0)}`);
             setSelectedTableObj(null);
             refreshAll();
           }}
           onMarkCleaned={async tbl => {
-            await fetch(`/api/v1/tables/${tbl}/status`, {
+            const res = await fetch(`/api/v1/tables/${encodeURIComponent(tbl)}/status`, {
               method: "PATCH",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ status: "free" })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not mark table free.");
+              return;
+            }
             setSelectedTableObj(null);
             refreshAll();
           }}
           onMoveTable={async (from, to) => {
-            await fetch(`/api/v1/tables/${from}/move`, {
+            const res = await fetch(`/api/v1/tables/${encodeURIComponent(from)}/move`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ toTableNumber: to })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not move table.");
+              return;
+            }
             setSelectedTableObj(null);
             refreshAll();
           }}
           onMergeTable={async (src, dst) => {
-            await fetch("/api/v1/tables/merge", {
+            const res = await fetch("/api/v1/tables/merge", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ sourceTableNumber: src, targetTableNumber: dst })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not merge tables.");
+              return;
+            }
             setSelectedTableObj(null);
             refreshAll();
           }}
           onReserveTable={async (tbl, guestLabel, reservedForTime) => {
-            await fetch(`/api/v1/tables/${tbl}/reserve`, {
+            const res = await fetch(`/api/v1/tables/${encodeURIComponent(tbl)}/reserve`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ guestLabel, reservedForTime })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not reserve table.");
+              return;
+            }
             setSelectedTableObj(null);
             refreshAll();
           }}
@@ -1618,35 +1658,55 @@ export const WaiterPage: React.FC = () => {
               credentials: "include",
               body: JSON.stringify({ mode, parts })
             });
-            return res.json();
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              showToast(data.error || "Could not split bill.");
+              return { splits: [] };
+            }
+            return data;
           }}
           onRecordTip={async (orderId, amountPaise) => {
-            await fetch(`/api/v1/waiter/orders/${orderId}/tip`, {
+            const res = await fetch(`/api/v1/waiter/orders/${orderId}/tip`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ amountPaise })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not record tip.");
+              return;
+            }
             showToast("Tip recorded!");
           }}
           onCollectPayment={async (orderId, paymentMode) => {
-            await fetch(`/api/v1/waiter/orders/${orderId}/collect-payment`, {
+            const res = await fetch(`/api/v1/waiter/orders/${orderId}/collect-payment`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ paymentMode })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not collect payment.");
+              return;
+            }
             showToast("Payment collected!");
             setSelectedTableObj(null);
             refreshAll();
           }}
           onRequestDiscountVoid={async (orderId, requestType, reason) => {
-            await fetch(`/api/v1/waiter/orders/${orderId}/request-discount-void`, {
+            const res = await fetch(`/api/v1/waiter/orders/${orderId}/request-discount-void`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ requestType, reason })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not send void request.");
+              return;
+            }
             showToast("Void request sent to manager.");
           }}
         />
@@ -1660,40 +1720,60 @@ export const WaiterPage: React.FC = () => {
           dark={dark}
           onClose={() => setCommModal(null)}
           onSendQuickMsg={async (targetRole, templateKey, messageText) => {
-            await fetch("/api/v1/waiter/quick-message", {
+            const res = await fetch("/api/v1/waiter/quick-message", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ targetRole, templateKey, messageText })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not send quick message.");
+              return;
+            }
             showToast("Quick message sent!");
           }}
           onCallManager={async (reason, emergency) => {
-            await fetch("/api/v1/waiter/call-manager", {
+            const res = await fetch("/api/v1/waiter/call-manager", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ reason, emergency })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not alert manager.");
+              return;
+            }
             showToast(emergency ? "Emergency alert sent!" : "Manager notified.");
           }}
           onSaveHandover={async (tablesOnHold, vipNotes, pendingIssues) => {
-            await fetch("/api/v1/waiter/handover", {
+            const res = await fetch("/api/v1/waiter/handover", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ tablesOnHold, vipNotes, pendingIssues })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not save handover note.");
+              return;
+            }
             showToast("Handover note saved.");
             refreshAll();
           }}
           onReportIssue={async (orderId, issueType, reason) => {
-            await fetch(`/api/v1/waiter/orders/${orderId}/issue`, {
+            const res = await fetch(`/api/v1/waiter/orders/${orderId}/issue`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               credentials: "include",
               body: JSON.stringify({ issueType, reason })
             });
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}));
+              showToast(err.error || "Could not report issue.");
+              return;
+            }
             showToast("Issue reported to kitchen & manager.");
           }}
         />

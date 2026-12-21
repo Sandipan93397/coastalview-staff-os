@@ -186,11 +186,10 @@ export const CalendarPage: React.FC = () => {
 
   const dateColumns = useMemo(() => {
     const cols: string[] = [];
-    const base = new Date(startDate);
+    const [yy, mm, dd] = String(startDate).split("-").map(Number);
+    const baseMs = Date.UTC(yy || 2026, (mm || 1) - 1, dd || 1);
     for (let i = 0; i < daysCount; i++) {
-      const d = new Date(base);
-      d.setDate(base.getDate() + i);
-      cols.push(d.toISOString().split("T")[0]);
+      cols.push(new Date(baseMs + i * 86400_000).toISOString().split("T")[0]);
     }
     return cols;
   }, [startDate, daysCount]);
@@ -220,10 +219,10 @@ export const CalendarPage: React.FC = () => {
   }, [calendarData, floorFilter, roomTypeFilter, sourceFilter, statusFilter, searchQuery, showPending]);
 
   const openAlerts = (calendarData?.alerts || []).filter(a => a.status === "open" || a.status === "acknowledged");
-  const holdHours = calendarData?.settings?.holdPendingDatesHours || 0;
+  const holdHours = calendarData?.holdPendingHours ?? calendarData?.settings?.holdPendingDatesHours ?? 0;
 
   const isWeekend = (iso: string) => {
-    const day = new Date(iso).getDay();
+    const day = new Date(`${iso}T00:00:00Z`).getUTCDay();
     return day === 0 || day === 6;
   };
 
@@ -852,10 +851,12 @@ export const CalendarPage: React.FC = () => {
                   }`}
                 >
                   <div className="flex items-center justify-between text-xs font-bold">
-                    <span>{new Date(day.date).getDate()} {new Date(day.date).toLocaleDateString("en-IN", { month: "short" })}</span>
-                    {day.alertCount > 0 && (
+                    <span>
+                      {new Date(`${day.date}T00:00:00+05:30`).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })}
+                    </span>
+                    {((day as any).alertsCount ?? day.alertCount ?? 0) > 0 && (
                       <span className="bg-red-600 text-white text-[9px] px-1.5 rounded-full font-bold">
-                        {day.alertCount}!
+                        {(day as any).alertsCount ?? day.alertCount}!
                       </span>
                     )}
                   </div>
@@ -892,9 +893,9 @@ export const CalendarPage: React.FC = () => {
             </div>
             <div className="text-right">
               <div className="font-black text-sm">{day.occupiedRooms}/{day.totalRooms}</div>
-              {day.alertCount > 0 && (
+              {((day as any).alertsCount ?? day.alertCount ?? 0) > 0 && (
                 <span className="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold">
-                  {day.alertCount} alert(s)
+                  {(day as any).alertsCount ?? day.alertCount} alert(s)
                 </span>
               )}
             </div>
@@ -1174,7 +1175,7 @@ export const CalendarPage: React.FC = () => {
                         nights,
                         requestedRoomTypeId: selectedBar.room.roomTypeId,
                         requestedRoomTypeName: selectedBar.room.roomTypeName,
-                        quotedTotalPaise: b.totalAmountPaise || 0,
+                        quotedTotalPaise: (b as any).totalPricePaise ?? b.totalAmountPaise ?? 0,
                         advancePaidPaise: b.advancePaidPaise || 0,
                         suggestedRoomNumber: selectedBar.room.roomNumber
                       });
@@ -1233,6 +1234,10 @@ export const CalendarPage: React.FC = () => {
                             reservation: {
                               id: selectedBar.bar.reservationId,
                               assignedRoomId: selectedBar.room.id,
+                              assignedRoomNumber: selectedBar.room.roomNumber,
+                              roomTypeId: selectedBar.room.roomTypeId,
+                              ratePerNightPaise: (selectedBar.room as any).baseRatePaise,
+                              advancePaise: selectedBar.bar.advancePaidPaise || 0,
                               guestName: selectedBar.bar.guestName,
                               mobile: selectedBar.bar.guestMobile,
                               checkInDate: selectedBar.bar.checkInDate,

@@ -49,17 +49,27 @@ export const POSModal: React.FC<POSModalProps> = ({
       setSearchQuery("");
       setPlacedKOT(null);
       setErrorMsg("");
+      setCart({});
+      setKitchenNotes("");
+      setSelectedTableNumber(defaultTableNumber || "");
+      setSelectedRoomNumber(defaultRoomNumber || "");
       return;
     }
 
     setPlacedKOT(null);
     setErrorMsg("");
+    setCart({});
+    setKitchenNotes("");
     if (defaultTableNumber) {
       setTargetMode("dine_in");
       setSelectedTableNumber(defaultTableNumber);
     } else if (defaultRoomNumber) {
       setTargetMode("room");
       setSelectedRoomNumber(defaultRoomNumber);
+    } else {
+      setTargetMode("dine_in");
+      setSelectedTableNumber("");
+      setSelectedRoomNumber("");
     }
 
     // Load Menu
@@ -77,7 +87,7 @@ export const POSModal: React.FC<POSModalProps> = ({
       .then(data => {
         const occ = (data.rooms || []).filter((r: RoomDTO) => r.status === "occupied");
         setOccupiedRooms(occ);
-        if (!selectedRoomNumber && occ.length > 0) {
+        if (!defaultRoomNumber && occ.length > 0) {
           setSelectedRoomNumber(occ[0].roomNumber);
         }
       })
@@ -95,7 +105,7 @@ export const POSModal: React.FC<POSModalProps> = ({
         } else if (defaultRoomNumber) {
           setTargetMode("room");
           setSelectedRoomNumber(defaultRoomNumber);
-        } else if (!selectedTableNumber && tbls.length > 0) {
+        } else if (tbls.length > 0) {
           setSelectedTableNumber(tbls[0].tableNumber);
         }
       })

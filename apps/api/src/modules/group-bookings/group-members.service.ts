@@ -378,6 +378,69 @@ export function checkInGroupMembers(
       m.skip_id_deadline_at = options.skipIdDeadlineAt || null;
     }
 
+    m.arrival_status = "checked_in";
+    m.checked_in_at = now;
+    m.updated_at = now;
+
+    // Mark room occupied and ensure active StayRecord exists when first adult checks in
+    if (m.group_room_id && (m.age === null || m.age >= 18)) {
+      const rl = rooms.find((r: any) => r.id === m.group_room_id);
+      if (rl) {
+        const rm = db.findRoomById(rl.room_id);
+        if (rl.status !== "checked_in") {
+          rl.status = "checked_in";
+          if (rm) rm.status = "occupied";
+          if (gb.reservation_id) {
+            const rr = (db.data.reservationRooms || []).find(
+              x => x.reservation_id === gb.reservation_id && x.room_id === rl.room_id
+            );
+            if (rr) rr.status = "checked_in";
+          }
+        }
+        if (!rl.stay_id) {
+          const existingStay = (db.data.stays || []).find(
+            s => s.room_id === rl.room_id && s.status === "active"
+          );
+          if (existingStay) {
+            rl.stay_id = existingStay.id;
+          } else {
+            const stayId = "sty_" + crypto.randomUUID();
+            rl.stay_id = stayId;
+            if (!db.data.stays) db.data.stays = [];
+            if (!db.data.stayOccupants) db.data.stayOccupants = [];
+            const primaryGuestId = m.guest_id || gb.lead_guest_id;
+            db.data.stays.push({
+              id: stayId,
+              group_booking_id: groupId,
+              reservation_id: gb.reservation_id || null,
+              guest_id: primaryGuestId,
+              lead_guest_id: primaryGuestId,
+              room_id: rl.room_id,
+              room_number: rl.room_number,
+              stay_type: "overnight",
+              billing_unit: "night",
+              check_in_date: String(rl.check_in_at || gb.check_in_at || now).slice(0, 10),
+              check_out_date: String(rl.check_out_at || gb.check_out_at || now).slice(0, 10),
+              expected_check_in_at: rl.check_in_at || gb.check_in_at,
+              expected_check_out_at: rl.check_out_at || gb.check_out_at,
+              rent_per_night_paise: rl.applied_rate_paise || 0,
+              rate_paise: rl.applied_rate_paise || 0,
+              bed_charge_paise: rl.extra_bed ? (rl.extra_bed_charge_paise || 0) : 0,
+              status: "active",
+              created_at: now,
+              updated_at: now
+            } as any);
+            db.data.stayOccupants.push({
+              id: "occ_" + crypto.randomUUID(),
+              stay_id: stayId,
+              guest_id: primaryGuestId,
+              role: "Lead"
+            } as any);
+          }
+        }
+      }
+    }
+
     if (m.is_foreign_national && !m.form_c_task_id) {
       const taskId = "cmp_task_" + crypto.randomUUID();
       db.data.complianceTasks.push({
@@ -389,20 +452,6 @@ export function checkInGroupMembers(
         created_at: now
       } as any);
       m.form_c_task_id = taskId;
-    }
-
-    m.arrival_status = "checked_in";
-    m.checked_in_at = now;
-    m.updated_at = now;
-
-    // Mark room occupied when first adult checks in
-    if (m.group_room_id && (m.age === null || m.age >= 18)) {
-      const rl = rooms.find((r: any) => r.id === m.group_room_id);
-      if (rl && rl.status !== "checked_in") {
-        rl.status = "checked_in";
-        const rm = db.findRoomById(rl.room_id);
-        if (rm) rm.status = "occupied";
-      }
     }
   }
 

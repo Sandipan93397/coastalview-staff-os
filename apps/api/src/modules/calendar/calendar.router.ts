@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db } from "../../db/client.js";
+import { formatIstDateIso } from "../../utils/ist.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { CalendarAlertStatus } from "@coastal-view/shared";
@@ -11,10 +12,10 @@ calendarRouter.use(requireAuth, requireRole(["owner", "manager", "reception"]));
 
 // 1. GET /api/v1/calendar — Tape Chart, Month Summary & Active Date Alerts
 calendarRouter.get("/", (req: Request, res: Response) => {
-  const startDate = (req.query.startDate as string) || new Date().toISOString().split("T")[0];
+  const startDate = (req.query.startDate as string) || formatIstDateIso();
   const days = Math.min(60, Math.max(7, Number(req.query.days) || 14));
-  const endObj = new Date(startDate);
-  endObj.setDate(endObj.getDate() + days);
+  const endObj = new Date(`${startDate}T00:00:00Z`);
+  endObj.setUTCDate(endObj.getUTCDate() + days);
   const endDate = (req.query.endDate as string) || endObj.toISOString().split("T")[0];
   const hideTestData = req.query.hideTestData !== "false";
   const showPending = req.query.showPending !== "false";

@@ -1938,11 +1938,13 @@ export const ReportsPage: React.FC = () => {
                   </div>
                 </div>
 
-                <SettledCollectionsTable
-                  entries={closingReport.flash.collectionEntries}
-                  totalPaise={closingReport.flash.collections.totalCollectionsPaise}
-                  dateLabel={closingReport.date || flashDate}
-                />
+                {closingReport?.flash && (
+                  <SettledCollectionsTable
+                    entries={closingReport.flash.collectionEntries}
+                    totalPaise={closingReport.flash.collections.totalCollectionsPaise}
+                    dateLabel={closingReport.date || flashDate}
+                  />
+                )}
               </div>
             )}
           </Card>
@@ -2062,11 +2064,13 @@ export const ReportsPage: React.FC = () => {
                   </div>
                 </div>
 
-                <SettledCollectionsTable
-                  entries={closingReport.flash.collectionEntries}
-                  totalPaise={closingReport.flash.collections.totalCollectionsPaise}
-                  dateLabel={closingReport.date || flashDate}
-                />
+                {closingReport?.flash && (
+                  <SettledCollectionsTable
+                    entries={closingReport.flash.collectionEntries}
+                    totalPaise={closingReport.flash.collections.totalCollectionsPaise}
+                    dateLabel={closingReport.date || flashDate}
+                  />
+                )}
               </div>
             )}
           </Card>

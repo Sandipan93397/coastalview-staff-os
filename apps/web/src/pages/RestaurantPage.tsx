@@ -117,7 +117,9 @@ export const RestaurantPage: React.FC = () => {
 
   // State for Daily Sales
   const [dailySales, setDailySales] = useState<DailySalesData | null>(null);
-  const [salesDate, setSalesDate] = useState<string>(new Date().toISOString().split("T")[0]);
+  const [salesDate, setSalesDate] = useState<string>(() =>
+    new Date(Date.now() + 330 * 60 * 1000).toISOString().split("T")[0]
+  );
   const [loadingSales, setLoadingSales] = useState(false);
 
   // Modal State
@@ -164,6 +166,7 @@ export const RestaurantPage: React.FC = () => {
     setLoadingTables(true);
     try {
       const res = await fetch("/api/v1/tables");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.tables) setTables(data.tables);
     } catch {
@@ -178,6 +181,7 @@ export const RestaurantPage: React.FC = () => {
     setLoadingMenu(true);
     try {
       const res = await fetch("/api/v1/orders/menu");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.categories) setCategories(data.categories);
       if (data.items) setMenuItems(data.items);
@@ -188,8 +192,13 @@ export const RestaurantPage: React.FC = () => {
     }
   }, []);
 
+  const billsAbortRef = React.useRef<AbortController | null>(null);
+
   // Fetch Settlement Bills
   const loadSettlementBills = useCallback(async (dateOverride?: string, searchOverride?: string) => {
+    billsAbortRef.current?.abort();
+    const controller = new AbortController();
+    billsAbortRef.current = controller;
     setLoadingBills(true);
     try {
       const params = new URLSearchParams({ limit: "500" });
@@ -197,13 +206,18 @@ export const RestaurantPage: React.FC = () => {
       const s = searchOverride !== undefined ? searchOverride : billsSearch;
       if (d) params.set("date", d);
       if (s.trim()) params.set("search", s.trim());
-      const res = await fetch(`/api/v1/orders/settlement-bills?${params.toString()}`);
+      const res = await fetch(`/api/v1/orders/settlement-bills?${params.toString()}`, { signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.bills) setSettlementBills(data.bills);
-    } catch {
-      showBanner("Failed to load settlement bills.", true);
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        showBanner("Failed to load settlement bills.", true);
+      }
     } finally {
-      setLoadingBills(false);
+      if (billsAbortRef.current === controller) {
+        setLoadingBills(false);
+      }
     }
   }, [billsDate, billsSearch]);
 
@@ -235,6 +249,7 @@ export const RestaurantPage: React.FC = () => {
     setLoadingSales(true);
     try {
       const res = await fetch(`/api/v1/orders/daily-sales?date=${date}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.summary) setDailySales(data.summary);
     } catch {
@@ -246,14 +261,22 @@ export const RestaurantPage: React.FC = () => {
 
   useEffect(() => {
     loadSettlementBills();
+    return () => billsAbortRef.current?.abort();
   }, []);
 
   useEffect(() => {
     if (activeTab === "tables") loadTables();
     if (activeTab === "menu") loadMenu();
-    if (activeTab === "settlements") loadSettlementBills();
     if (activeTab === "sales") loadDailySales(salesDate);
-  }, [activeTab, loadTables, loadMenu, loadSettlementBills, loadDailySales, salesDate]);
+  }, [activeTab, loadTables, loadMenu, loadDailySales, salesDate]);
+
+  useEffect(() => {
+    if (activeTab !== "settlements") return;
+    const timer = setTimeout(() => {
+      loadSettlementBills();
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [activeTab, billsDate, billsSearch, loadSettlementBills]);
 
   // Table status toggle
   // Toggle Sold Out
