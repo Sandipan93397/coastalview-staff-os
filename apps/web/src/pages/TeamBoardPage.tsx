@@ -650,7 +650,7 @@ export const TeamBoardPage: React.FC = () => {
                 </button>
               </div>
 
-              {user && ["owner", "manager"].includes(user.role) && m.userId !== user.id && (
+              {user && ["owner", "manager"].includes(user.role) && m.userId !== user.id && m.role !== "owner" && (
                 <button
                   type="button"
                   disabled={busyActionId === `call-${m.userId}`}

@@ -4151,10 +4151,11 @@ export class MemoryDbClient {
     const now = new Date().toISOString();
     const id = "alm_" + crypto.randomUUID();
     let targetRoles = payload.targetRoles && payload.targetRoles.length > 0 ? payload.targetRoles : [];
+    targetRoles = targetRoles.filter(r => r !== "owner");
     if (targetRoles.length === 0) {
       if (payload.category === "order") targetRoles = ["waiter", "cook"];
       else if (payload.category === "housekeeping") targetRoles = ["housekeeping"];
-      else targetRoles = ["reception", "manager", "owner"];
+      else targetRoles = ["reception", "manager"];
     }
 
     const alarm: AlarmRecord = {
@@ -4288,11 +4289,11 @@ export class MemoryDbClient {
 
       const elapsedSeconds = (now - new Date(alarm.created_at).getTime()) / 1000;
 
-      // Tier 3: >= 300s (5 mins) -> Escalate to Manager (& Owner only when urgent/outside quiet hours)
+      // Tier 3: >= 300s (5 mins) -> Escalate to Manager & Reception (never Owner)
       if (elapsedSeconds >= 300 && alarm.escalation_level < 3) {
         alarm.escalation_level = 3;
         alarm.urgency = "critical";
-        for (const role of ["manager", "owner", "reception"]) {
+        for (const role of ["manager", "reception"]) {
           if (!alarm.target_roles.includes(role)) alarm.target_roles.push(role);
         }
         alarm.updated_at = new Date().toISOString();
@@ -5445,7 +5446,7 @@ export class MemoryDbClient {
       description: `New online booking from hotel website for Room ${allocatedRoom.room_number} (${rt?.name || 'Room'}). Dates: ${payload.checkInDate} to ${payload.checkOutDate}. Ref: ${payload.externalReference}.`,
       category: "front_desk",
       urgency: "medium",
-      targetRoles: ["reception", "manager", "owner"],
+      targetRoles: ["reception", "manager"],
       roomNumber: allocatedRoom.room_number
     });
 
@@ -6634,7 +6635,7 @@ export class MemoryDbClient {
       description: `New online booking request for ${rt?.name || 'Room'}. Dates: ${payload.checkInDate} to ${payload.checkOutDate}. Pax: ${bookingRequest.adults} Adults, ${bookingRequest.children} Children. Quoted: ₹${Math.floor(grandTotalPaise / 100)}.`,
       category: "front_desk",
       urgency: "low",
-      targetRoles: ["reception", "manager", "owner"],
+      targetRoles: ["reception", "manager"],
       roomNumber: undefined
     });
 

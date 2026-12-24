@@ -4,6 +4,7 @@ import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { HousekeepingTaskDTO } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent } from "../alarms/alarms.router.js";
+import { shouldRingAlarmForUser } from "../alarms/alarm-rules.service.js";
 import {
   acceptOffer,
   enqueueAndDispatchJob,
@@ -246,22 +247,29 @@ housekeepingRouter.post("/tasks/:id/complete", requireAuth, requireRole(["housek
       roomNumber: result.task.room_number
     });
 
-    broadcastAlarmEvent({
-      type: "alarm_created",
-      alarm: {
-        id: notifyAlarm.id,
-        title: notifyAlarm.title,
-        description: notifyAlarm.description,
-        category: notifyAlarm.category,
-        urgency: notifyAlarm.urgency,
-        targetRoles: notifyAlarm.target_roles,
-        roomNumber: notifyAlarm.room_number || undefined,
-        status: notifyAlarm.status,
-        escalationLevel: notifyAlarm.escalation_level,
-        createdAt: notifyAlarm.created_at
-      },
-      message: `Room ${result.task.room_number} is now Available!`
-    });
+    const targetIds = db.getUsers()
+      .filter(u => u.is_active !== false && shouldRingAlarmForUser(notifyAlarm, u.id, db, Date.now()).allow)
+      .map(u => u.id);
+
+    if (targetIds.length > 0) {
+      broadcastAlarmEvent({
+        type: "alarm_created",
+        alarm: {
+          id: notifyAlarm.id,
+          title: notifyAlarm.title,
+          description: notifyAlarm.description,
+          category: notifyAlarm.category,
+          urgency: notifyAlarm.urgency,
+          targetRoles: notifyAlarm.target_roles,
+          roomNumber: notifyAlarm.room_number || undefined,
+          status: notifyAlarm.status,
+          escalationLevel: notifyAlarm.escalation_level,
+          createdAt: notifyAlarm.created_at
+        },
+        targetUserIds: targetIds,
+        message: `Room ${result.task.room_number} is now Available!`
+      });
+    }
   }
 
   res.json({ success: true, task: result.task, roomAvailable: (result as any).roomAvailable });
@@ -381,27 +389,34 @@ housekeepingRouter.post("/maintenance", requireAuth, requireRole(["housekeeping"
     category: "front_desk",
     alarmType: "maintenance_issue",
     urgency: "high",
-    targetRoles: ["manager", "owner", "reception"],
+    targetRoles: ["manager", "reception"],
     roomNumber
   });
 
-  broadcastAlarmEvent({
-    type: "alarm_created",
-    alarm: {
-      id: alarm.id,
-      title: alarm.title,
-      description: alarm.description,
-      category: alarm.category,
-      alarmType: alarm.alarm_type as any,
-      urgency: alarm.urgency,
-      targetRoles: alarm.target_roles,
-      roomNumber,
-      status: alarm.status,
-      escalationLevel: alarm.escalation_level,
-      createdAt: alarm.created_at
-    },
-    message: `Maintenance issue reported on Room ${roomNumber}`
-  });
+  const maintTargets = db.getUsers()
+    .filter(u => u.is_active !== false && shouldRingAlarmForUser(alarm, u.id, db, Date.now()).allow)
+    .map(u => u.id);
+
+  if (maintTargets.length > 0) {
+    broadcastAlarmEvent({
+      type: "alarm_created",
+      alarm: {
+        id: alarm.id,
+        title: alarm.title,
+        description: alarm.description,
+        category: alarm.category,
+        alarmType: alarm.alarm_type as any,
+        urgency: alarm.urgency,
+        targetRoles: alarm.target_roles,
+        roomNumber,
+        status: alarm.status,
+        escalationLevel: alarm.escalation_level,
+        createdAt: alarm.created_at
+      },
+      targetUserIds: maintTargets,
+      message: `Maintenance issue reported on Room ${roomNumber}`
+    });
+  }
 
   res.status(201).json({ success: true, task, roomStatus: room.status });
 });
@@ -562,22 +577,28 @@ housekeepingRouter.post("/lost-found", requireAuth, requireRole(["housekeeping",
     targetRoles: ["reception", "manager"],
     roomNumber: rec.room_number
   });
-  broadcastAlarmEvent({
-    type: "alarm_created",
-    alarm: {
-      id: alarm.id,
-      title: alarm.title,
-      description: alarm.description,
-      category: alarm.category,
-      urgency: alarm.urgency,
-      targetRoles: alarm.target_roles,
-      roomNumber: rec.room_number,
-      status: alarm.status,
-      escalationLevel: alarm.escalation_level,
-      createdAt: alarm.created_at
-    },
-    message: alarm.title
-  });
+  const lfTargets = db.getUsers()
+    .filter(u => u.is_active !== false && shouldRingAlarmForUser(alarm, u.id, db, Date.now()).allow)
+    .map(u => u.id);
+  if (lfTargets.length > 0) {
+    broadcastAlarmEvent({
+      type: "alarm_created",
+      alarm: {
+        id: alarm.id,
+        title: alarm.title,
+        description: alarm.description,
+        category: alarm.category,
+        urgency: alarm.urgency,
+        targetRoles: alarm.target_roles,
+        roomNumber: rec.room_number,
+        status: alarm.status,
+        escalationLevel: alarm.escalation_level,
+        createdAt: alarm.created_at
+      },
+      targetUserIds: lfTargets,
+      message: alarm.title
+    });
+  }
 
   res.status(201).json({ success: true, item: rec });
 });
@@ -607,23 +628,29 @@ housekeepingRouter.post("/linen-request", requireAuth, requireRole(["housekeepin
     description: `${rec.requested_by_name} needs: ${rec.items.join(", ")}${rec.note ? ` (${rec.note})` : ""}`,
     category: "housekeeping",
     urgency: "low",
-    targetRoles: ["manager", "owner"]
+    targetRoles: ["manager"]
   });
-  broadcastAlarmEvent({
-    type: "alarm_created",
-    alarm: {
-      id: alarm.id,
-      title: alarm.title,
-      description: alarm.description,
-      category: alarm.category,
-      urgency: alarm.urgency,
-      targetRoles: alarm.target_roles,
-      status: alarm.status,
-      escalationLevel: alarm.escalation_level,
-      createdAt: alarm.created_at
-    },
-    message: alarm.title
-  });
+  const linenTargets = db.getUsers()
+    .filter(u => u.is_active !== false && shouldRingAlarmForUser(alarm, u.id, db, Date.now()).allow)
+    .map(u => u.id);
+  if (linenTargets.length > 0) {
+    broadcastAlarmEvent({
+      type: "alarm_created",
+      alarm: {
+        id: alarm.id,
+        title: alarm.title,
+        description: alarm.description,
+        category: alarm.category,
+        urgency: alarm.urgency,
+        targetRoles: alarm.target_roles,
+        status: alarm.status,
+        escalationLevel: alarm.escalation_level,
+        createdAt: alarm.created_at
+      },
+      targetUserIds: linenTargets,
+      message: alarm.title
+    });
+  }
 
   res.status(201).json({ success: true, request: rec });
 });

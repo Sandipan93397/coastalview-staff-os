@@ -150,7 +150,7 @@ describe("Stage 4: Notifications, Atomic Claim & Alarm Engine Tests", () => {
     expect(res.body.error).toContain("already claimed");
   });
 
-  it("Escalation Engine: Unclaimed alarms escalate to Tier 2 (reception) and Tier 3 (critical manager/owner)", async () => {
+  it("Escalation Engine: Unclaimed alarms escalate to Tier 2 (reception) and Tier 3 (critical manager/reception, never owner)", async () => {
     // Create an old alarm
     const alarm = db.createAlarm({
       title: "Room 201 Maintenance Leak",
@@ -179,7 +179,7 @@ describe("Stage 4: Notifications, Atomic Claim & Alarm Engine Tests", () => {
     expect(t3?.escalation_level).toBe(3);
     expect(t3?.urgency).toBe("critical");
     expect(t3?.target_roles).toContain("manager");
-    expect(t3?.target_roles).toContain("owner");
+    expect(t3?.target_roles).not.toContain("owner");
   });
 
   it("POST /api/v1/alarms/:id/resolve marks alarm resolved and logs audit trail", async () => {

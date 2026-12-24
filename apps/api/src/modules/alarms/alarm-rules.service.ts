@@ -5,7 +5,7 @@ import {
   RoutingSettingsDTO
 } from "@coastal-view/shared";
 import { AlarmRecord, LocalJsonDb, db } from "../../db/client.js";
-import { getRoutingSettings, isOwnerInQuietHours } from "../routing/routing.settings.js";
+import { getRoutingSettings } from "../routing/routing.settings.js";
 import { hasActivePushDeviceForUser } from "../devices/devices.service.js";
 import { hasActiveSseClientForUser } from "./alarm-broadcaster.js";
 import { formatIstDateIso } from "../../utils/ist.js";
@@ -216,6 +216,11 @@ export function shouldRingAlarmForUser(
   const userRole = getUserRoleName(userId, customDb);
   const backing = resolveAlarmBackingState(alarm, customDb, nowMs);
 
+  // Owner never receives alarms or alerts (operational, escalated, or emergency)
+  if (userRole === "owner") {
+    return { allow: false, reason: "owner_alerts_disabled", deliveryMode: "silent", jobState: backing.stateLabel };
+  }
+
   // Rule 1: Real open job exists (not test, deleted, cancelled, finished)
   if (!backing.existsAndOpen) {
     return { allow: false, reason: `rule1_no_open_job:${backing.stateLabel}`, deliveryMode: "silent", jobState: backing.stateLabel };
@@ -263,30 +268,22 @@ export function shouldRingAlarmForUser(
   const isDirectStaffCall = alarm.decision_reason === "direct_staff_call" && alarm.offered_to_user_id === userId;
   const statusRec = customDb.data.staffStatuses?.find(s => s.user_id === userId);
   const shiftRec = customDb.getStaffShift(userId);
-  const isOnDuty = statusRec ? statusRec.on_duty : (shiftRec ? shiftRec.on_duty : userRole === "owner");
+  const isOnDuty = statusRec ? statusRec.on_duty : (shiftRec ? shiftRec.on_duty : false);
   const availStatus = statusRec ? statusRec.status : (isOnDuty ? "AVAILABLE" : "OFF_DUTY");
 
   if (!isDirectStaffCall) {
-    if (userRole !== "owner" && !isOnDuty) {
+    if (!isOnDuty) {
       return { allow: false, reason: "rule3_off_duty", deliveryMode: "silent", jobState: backing.stateLabel };
     }
-    if (["BUSY", "ON_BREAK", "OFF_DUTY"].includes(availStatus) && userRole !== "owner") {
+    if (["BUSY", "ON_BREAK", "OFF_DUTY"].includes(availStatus)) {
       return { allow: false, reason: `rule3_status_${availStatus}`, deliveryMode: "silent", jobState: backing.stateLabel };
-    }
-    if (userRole === "owner" && (availStatus === "BUSY" || availStatus === "ON_BREAK")) {
-      return { allow: false, reason: `rule3_owner_${availStatus}`, deliveryMode: "silent", jobState: backing.stateLabel };
     }
     if (statusRec && isStaffUnreachable(statusRec, settings, nowMs)) {
       return { allow: false, reason: "rule3_unreachable", deliveryMode: "silent", jobState: backing.stateLabel };
     }
   }
 
-  // Quiet hours (Decision 5): OWNER ONLY, and non-urgent only. Emergency bypasses for everyone.
   const isEmergency = alarm.alarm_type === "emergency" || alarm.category === "emergency";
-  const isUrgentOrCritical = isEmergency || alarm.urgency === "critical" || alarm.urgency === "high";
-  if (userRole === "owner" && !isUrgentOrCritical && isOwnerInQuietHours(settings, nowMs)) {
-    return { allow: false, reason: "quiet_hours_owner_non_urgent", deliveryMode: "silent", jobState: backing.stateLabel };
-  }
 
   // Seen snooze check
   const snoozeMap: Record<string, string> = (alarm as any).snooze_until_by_user || {};

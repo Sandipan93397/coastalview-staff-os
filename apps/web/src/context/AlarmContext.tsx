@@ -86,10 +86,12 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
-  // Highest priority active alarm that wants attention
-  const ringingAlarm =
-    activeAlarms.find(a => a.deliveryMode !== "silent") ||
-    (activeAlarms.length > 0 ? activeAlarms[0] : null);
+  // Highest priority active alarm that wants attention (Owner never receives alarms)
+  const isOwner = user?.role === "owner";
+  const ringingAlarm = isOwner
+    ? null
+    : activeAlarms.find(a => a.deliveryMode !== "silent") ||
+      (activeAlarms.length > 0 ? activeAlarms[0] : null);
 
   useEffect(() => {
     const unsubscribe = WebAlarmAudio.subscribeAutoplayBlocked(blocked => {
@@ -101,6 +103,10 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // 1. Fetch active alarms (server-filtered via shouldRingAlarmForUser + burst control)
   const fetchActiveAlarms = useCallback(async () => {
     if (!user) return;
+    if (user.role === "owner") {
+      setActiveAlarms([]);
+      return;
+    }
     if (activeFetchInFlightRef.current) {
       pendingFetchRef.current = true;
       return activeFetchInFlightRef.current;
@@ -138,6 +144,10 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // 2. Audio control effect: strictly driven by server-approved activeAlarms and priority map
   useEffect(() => {
+    if (user?.role === "owner") {
+      WebAlarmAudio.stopAlarm();
+      return;
+    }
     const unhandledAlarms = activeAlarms.filter(
       a => !silencedAlarmIds.has(a.id) && !explicitlyMutedAlarmIds.has(a.id) && !a.isTest
     );
@@ -182,12 +192,14 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsAudioMuted(true);
       }
     }
-  }, [activeAlarms, explicitlyMutedAlarmIds, silencedAlarmIds]);
+  }, [activeAlarms, explicitlyMutedAlarmIds, silencedAlarmIds, user?.role]);
 
   // 3. SSE Real-time Subscription + Reconnect / Resume / 30s safety-net resync
   useEffect(() => {
-    if (!user) {
+    if (!user || user.role === "owner") {
       WebAlarmAudio.stopAlarm();
+      setActiveAlarms([]);
+      setClaimedNotification(null);
       setSseStatus("offline");
       return;
     }

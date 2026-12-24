@@ -767,7 +767,7 @@ waiterRouter.patch("/orders/:id/edit", (req: Request, res: Response) => {
       description: `${req.user!.fullName} requested item removal (₹${(removedPaise / 100).toFixed(2)}): ${reason}`,
       category: "order_edit_approval",
       urgency: "high",
-      targetRoles: ["manager", "owner"],
+      targetRoles: ["manager"],
       orderId
     });
 
@@ -1010,7 +1010,7 @@ waiterRouter.post("/orders/:id/request-discount-void", (req: Request, res: Respo
     description: `${req.user!.fullName}: ${reqRec.reason}`,
     category: "manager_approval",
     urgency: "high",
-    targetRoles: ["manager", "owner"],
+    targetRoles: ["manager"],
     orderId: order.id
   });
 
@@ -1057,7 +1057,7 @@ waiterRouter.post("/call-manager", (req: Request, res: Response) => {
     description: `${tableOrRoom ? `[${tableOrRoom}] ` : ""}${String(reason).trim()}`,
     category: "staff_help",
     urgency: emergency ? "emergency" : "medium",
-    targetRoles: emergency ? ["manager", "owner"] : ["manager"]
+    targetRoles: ["manager"]
   });
   res.status(201).json({ success: true, alarmId: alarm.id });
 });

@@ -356,22 +356,28 @@ guestRouter.post("/session", async (req: Request, res: Response) => {
         targetRoles: ["reception", "manager"],
         roomNumber: normalizedRoom
       });
-      broadcastAlarmEvent({
-        type: "alarm_created",
-        alarm: {
-          id: alarm.id,
-          title: alarm.title,
-          description: alarm.description,
-          category: alarm.category,
-          urgency: alarm.urgency,
-          targetRoles: alarm.target_roles,
-          roomNumber: normalizedRoom,
-          status: alarm.status,
-          escalationLevel: alarm.escalation_level,
-          createdAt: alarm.created_at
-        },
-        message: alarm.title
-      });
+      const mgrRecIds = db.getUsers()
+        .filter(u => u.is_active !== false && ["manager", "reception"].includes(db.findRoleById(u.role_id)?.name || ""))
+        .map(u => u.id);
+      if (mgrRecIds.length > 0) {
+        broadcastAlarmEvent({
+          type: "alarm_created",
+          alarm: {
+            id: alarm.id,
+            title: alarm.title,
+            description: alarm.description,
+            category: alarm.category,
+            urgency: alarm.urgency,
+            targetRoles: alarm.target_roles,
+            roomNumber: normalizedRoom,
+            status: alarm.status,
+            escalationLevel: alarm.escalation_level,
+            createdAt: alarm.created_at
+          },
+          targetUserIds: mgrRecIds,
+          message: alarm.title
+        });
+      }
     }
   }
 

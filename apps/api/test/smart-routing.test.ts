@@ -270,7 +270,7 @@ describe("Smart Job Routing (Busy / Free)", () => {
     expect(offD2.user_id).toBe(hkFirst);
   });
 
-  it("6. Manager -> Owner fallback, 3m voice-call fallback, emergency simultaneous, quiet hours respected", async () => {
+  it("6. Manager alerts do NOT fall back to Owner, 3m voice-call fallback alerts Manager only, and Emergency rings Manager only", async () => {
     const jm = await enqueueAndDispatchJob({
       jobType: "manager_approval",
       targetRole: "manager",
@@ -281,19 +281,20 @@ describe("Smart Job Routing (Busy / Free)", () => {
     const mOff = db.data.jobOffers!.find(o => o.job_id === jm.id && o.status === "offered")!;
     expect(mOff.user_id).toBe("usr_manager");
 
-    // 61s timeout -> offers to Owner
+    // 61s timeout -> expires without offering to Owner (Owner never gets alerts)
     vi.advanceTimersByTime(61_000);
     await tickDispatcher(db, Date.now());
-    const oOff = db.data.jobOffers!.find(o => o.job_id === jm.id && o.status === "offered")!;
-    expect(oOff.user_id).toBe("usr_owner");
+    const ownerOffers = db.data.jobOffers!.filter(o => o.job_id === jm.id && o.user_id === "usr_owner");
+    expect(ownerOffers).toHaveLength(0);
 
-    // Advance past 180s total -> voice-call fallback triggered
+    // Advance past 180s total -> voice-call fallback triggered for Manager only (not Owner)
     vi.advanceTimersByTime(125_000);
     await tickDispatcher(db, Date.now());
     const voiceAlert = db.getAlarms().find(a => a.title.includes("VOICE-CALL FALLBACK"));
     expect(voiceAlert).toBeDefined();
+    expect(voiceAlert!.target_roles).toEqual(["manager"]);
 
-    // Emergency rings manager & owner simultaneously
+    // Emergency rings manager ONLY (never Owner)
     const je = await enqueueAndDispatchJob({
       jobType: "emergency",
       targetRole: "manager",
@@ -304,16 +305,15 @@ describe("Smart Job Routing (Busy / Free)", () => {
       metadata: { title: "FIRE ALARM" }
     }, db, Date.now());
     const emgOffers = db.data.jobOffers!.filter(o => o.job_id === je.id && o.status === "offered");
-    expect(emgOffers.map(o => o.user_id).sort()).toEqual(["usr_manager", "usr_owner"]);
+    expect(emgOffers.map(o => o.user_id)).toEqual(["usr_manager"]);
 
-    // Quiet hours (23:30 IST): non-urgent manager_approval does NOT ring owner when manager is busy
-    vi.setSystemTime(new Date("2026-11-30T23:30:00.000+05:30"));
+    // Even when Manager is BUSY, manager_approval stays queued and NEVER rings Owner
     await setStaffAvailabilityStatus("usr_manager", "BUSY", true, "usr_manager", db, Date.now());
     const jq = await enqueueAndDispatchJob({
       jobType: "manager_approval",
       targetRole: "manager",
       subjectType: "order",
-      subjectId: "ord_quiet",
+      subjectId: "ord_no_owner",
       weight: 0
     }, db, Date.now());
     expect(db.data.jobOffers!.filter(o => o.job_id === jq.id)).toHaveLength(0);

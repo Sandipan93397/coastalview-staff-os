@@ -307,39 +307,11 @@ export const RoutingSettingsTab: React.FC = () => {
         </div>
       </Card>
 
-      <Card className="p-4 space-y-3">
-        <h3 className="font-bold text-slate-900">Owner Quiet Hours & Notifications</h3>
-        <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={cfg.ownerQuietHours.enabled}
-            onChange={e => setCfg({ ...cfg, ownerQuietHours: { ...cfg.ownerQuietHours, enabled: e.target.checked } })}
-          />
-          <span>Respect quiet hours for non-urgent owner alerts</span>
-        </label>
-        <div className="flex items-center gap-3 text-sm">
-          <input
-            type="time"
-            value={cfg.ownerQuietHours.start}
-            onChange={e => setCfg({ ...cfg, ownerQuietHours: { ...cfg.ownerQuietHours, start: e.target.value } })}
-            className="border border-slate-300 rounded-lg px-2.5 py-1"
-          />
-          <span>to</span>
-          <input
-            type="time"
-            value={cfg.ownerQuietHours.end}
-            onChange={e => setCfg({ ...cfg, ownerQuietHours: { ...cfg.ownerQuietHours, end: e.target.value } })}
-            className="border border-slate-300 rounded-lg px-2.5 py-1"
-          />
-        </div>
-        <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={cfg.ownerAlwaysNotify}
-            onChange={e => setCfg({ ...cfg, ownerAlwaysNotify: e.target.checked })}
-          />
-          <span>Always notify me too (Owner receives copy of routed jobs)</span>
-        </label>
+      <Card className="p-4 space-y-2">
+        <h3 className="font-bold text-slate-900">Owner Notifications</h3>
+        <p className="text-sm text-slate-600">
+          Owner alerts are disabled. The Owner account never receives operational alarms, escalations, emergency alerts, or push notifications (Alarm Log and Reports remain viewable).
+        </p>
       </Card>
 
       <Card className="p-4 space-y-4">

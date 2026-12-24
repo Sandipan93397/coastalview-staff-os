@@ -520,11 +520,10 @@ export class CheckoutReminderEngine {
             message: `Overdue check-out: Room ${stay.room_number}`
           });
         } else if (elapsedMs >= 60 * 60 * 1000 && existingAlarm.escalation_level < 3) {
-          // Escalate to Manager after 60 minutes
+          // Escalate to Manager after 60 minutes (never Owner)
           existingAlarm.escalation_level = 3;
           existingAlarm.urgency = "critical";
           if (!existingAlarm.target_roles.includes("manager")) existingAlarm.target_roles.push("manager");
-          if (!existingAlarm.target_roles.includes("owner")) existingAlarm.target_roles.push("owner");
           broadcastAlarmEvent({
             type: "alarm_escalated",
             alarm: mapAlarmToDTO(existingAlarm),

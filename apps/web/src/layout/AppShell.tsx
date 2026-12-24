@@ -236,21 +236,23 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <span>Design</span>
           </Link>
 
-          {/* Notification Bell & Station Mode Trigger */}
-          <button
-            onClick={toggleStationMode}
-            className={`${activeAlarms.length > 0
-              ? "bg-[#d4343a] hover:bg-[#b0252b] animate-bounce"
-              : "bg-[#14307a] hover:bg-[#0f245c]"
-              } text-white px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1.5 min-h-[36px] transition-colors cursor-pointer`}
-            title={activeAlarms.length > 0 ? "Active Alarms Ringing! Click for Station Mode" : "Station Tablet Mode"}
-          >
-            <Bell size={14} />
-            <span>{activeAlarms.length}</span>
-            <span className="hidden sm:inline border-l border-white/30 pl-1.5 flex items-center gap-1">
-              <Monitor size={12} /> Station
-            </span>
-          </button>
+          {/* Notification Bell & Station Mode Trigger (hidden for Owner) */}
+          {user?.role !== "owner" && (
+            <button
+              onClick={toggleStationMode}
+              className={`${activeAlarms.length > 0
+                ? "bg-[#d4343a] hover:bg-[#b0252b] animate-bounce"
+                : "bg-[#14307a] hover:bg-[#0f245c]"
+                } text-white px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1.5 min-h-[36px] transition-colors cursor-pointer`}
+              title={activeAlarms.length > 0 ? "Active Alarms Ringing! Click for Station Mode" : "Station Tablet Mode"}
+            >
+              <Bell size={14} />
+              <span>{activeAlarms.length}</span>
+              <span className="hidden sm:inline border-l border-white/30 pl-1.5 flex items-center gap-1">
+                <Monitor size={12} /> Station
+              </span>
+            </button>
+          )}
 
           {/* Profile Menu Dropdown */}
           <ProfileMenu />

@@ -45,16 +45,27 @@ export function hasActiveSseClientForUser(userId: string): boolean {
   return false;
 }
 
+function shouldDeliverToSseClient(client: SSEClient, payload: AlarmEventPayload): boolean {
+  // Owner never receives alarm/alert SSE events (kitchen_updated may still sync KDS view if opened)
+  if (client.role === "owner" && payload.type !== "kitchen_updated") {
+    return false;
+  }
+  const targetSet =
+    payload.targetUserIds && payload.targetUserIds.length > 0
+      ? new Set(payload.targetUserIds)
+      : null;
+  if (targetSet && (!client.userId || !targetSet.has(client.userId))) {
+    return false;
+  }
+  return true;
+}
+
 export function replayEventsSince(lastEventIdRaw: string | undefined, client: SSEClient): void {
   const lastId = Number(lastEventIdRaw);
   if (!lastEventIdRaw || Number.isNaN(lastId)) return;
   for (const ev of recentEvents) {
     if (ev.id <= lastId) continue;
-    const targetSet =
-      ev.payload.targetUserIds && ev.payload.targetUserIds.length > 0
-        ? new Set(ev.payload.targetUserIds)
-        : null;
-    if (targetSet && (!client.userId || !targetSet.has(client.userId))) continue;
+    if (!shouldDeliverToSseClient(client, ev.payload)) continue;
     try {
       client.res.write(ev.frame);
     } catch {
@@ -72,13 +83,8 @@ export function broadcastAlarmEvent(payload: AlarmEventPayload): void {
     recentEvents.shift();
   }
 
-  const targetSet =
-    payload.targetUserIds && payload.targetUserIds.length > 0
-      ? new Set(payload.targetUserIds)
-      : null;
-
   for (const client of activeSseClients) {
-    if (targetSet && (!client.userId || !targetSet.has(client.userId))) {
+    if (!shouldDeliverToSseClient(client, payload)) {
       continue;
     }
     try {

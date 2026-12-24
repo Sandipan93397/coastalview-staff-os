@@ -23,7 +23,7 @@ import {
   getAllDevices,
   hasActivePushDeviceForUser
 } from "../devices/devices.service.js";
-import { getRoutingSettings, isOwnerInQuietHours } from "./routing.settings.js";
+import { getRoutingSettings } from "./routing.settings.js";
 import { RoutingSettingsDTO } from "@coastal-view/shared";
 import { routingDispatcher } from "./routing.pgboss.js";
 import { broadcastAlarmEvent as defaultSseBroadcast, hasActiveSseClientForUser } from "../alarms/alarm-broadcaster.js";
@@ -237,7 +237,7 @@ function createManagerAlert(
   title: string,
   description: string,
   urgency: "low" | "medium" | "high" | "critical",
-  includeOwner: boolean,
+  _includeOwner: boolean,
   customDb: LocalJsonDb,
   nowMs: number = Date.now(),
   idempotencyKey?: string
@@ -247,7 +247,7 @@ function createManagerAlert(
     if (existing) return existing;
   }
 
-  const targetRoles = includeOwner ? ["manager", "owner"] : ["manager"];
+  const targetRoles = ["manager"];
   const alarm = customDb.createAlarm({
     title,
     description,
@@ -256,7 +256,7 @@ function createManagerAlert(
     urgency,
     targetRoles,
     idempotencyKey,
-    decisionReason: includeOwner ? "manager_and_owner_escalation" : "manager_queue_alert",
+    decisionReason: "manager_queue_alert",
     jobStateAtTrigger: "queued"
   });
 
@@ -432,26 +432,16 @@ function selectCandidate(
     }
   }
 
-  // Special case 2: manager_approval / manager_alert -> Manager first, then Owner
+  // Special case 2: manager_approval / manager_alert -> Manager only (Owner never receives alerts)
+  if (job.target_role === "owner") {
+    return null;
+  }
   if (job.target_role === "manager") {
     const managers = allUsers.filter(u => getUserRoleName(u.id, customDb) === "manager" && !excludeUserIds.has(u.id));
     for (const m of managers) {
       const st = getOrInitStaffStatus(m.id, customDb);
       if (st.on_duty && st.status === "AVAILABLE" && !isStaffUnreachable(st, customDb, nowMs)) {
         return { userId: m.id, role: "manager", isPreferredOwner: false };
-      }
-    }
-
-    // Fallback to Owner
-    const isUrgentOrEmergency = job.priority === "emergency" || job.priority === "priority" || job.metadata?.urgent === true;
-    const quiet = isOwnerInQuietHours(settings, nowMs);
-    if (isUrgentOrEmergency || !quiet) {
-      const owners = allUsers.filter(u => getUserRoleName(u.id, customDb) === "owner" && !excludeUserIds.has(u.id));
-      for (const o of owners) {
-        const st = getOrInitStaffStatus(o.id, customDb);
-        if (st.status !== "BUSY" && st.status !== "ON_BREAK" && !isStaffUnreachable(st, customDb, nowMs)) {
-          return { userId: o.id, role: "owner", isPreferredOwner: false };
-        }
       }
     }
     return null;
@@ -659,7 +649,7 @@ function createOfferForCandidate(
       if (job.job_type === "housekeeping_clean" || job.job_type === "housekeeping_service" || job.job_type === "housekeeping_delivery") {
         const mgrIds = customDb
           .getUsers()
-          .filter(u => u.is_active !== false && ["manager", "owner"].includes(getUserRoleName(u.id, customDb)))
+          .filter(u => u.is_active !== false && getUserRoleName(u.id, customDb) === "manager")
           .map(u => u.id);
         emitAlarmEvent({
           type: "alarm_escalated",
@@ -718,14 +708,14 @@ export async function dispatchJobLocked(
       return { offered: false };
     }
 
-    // Emergency: ring manager AND owner at the same time
+    // Emergency: ring managers (Owner never receives alarms/alerts)
     if (freshJob.job_type === "emergency") {
       if (!routingDispatcher.markStepDispatched(freshJob.id, freshJob.current_step)) {
         return { offered: false };
       }
       const nowIso = new Date(nowMs).toISOString();
       const targets = customDb.getUsers().filter(
-        u => u.is_active !== false && ["manager", "owner"].includes(getUserRoleName(u.id, customDb))
+        u => u.is_active !== false && getUserRoleName(u.id, customDb) === "manager"
       );
       const alarm = customDb.createAlarm({
         title: freshJob.metadata?.title || "EMERGENCY ALARM",
@@ -733,7 +723,7 @@ export async function dispatchJobLocked(
         category: "emergency",
         alarmType: "emergency",
         urgency: "critical",
-        targetRoles: ["manager", "owner"],
+        targetRoles: ["manager"],
         roomNumber: freshJob.metadata?.roomNumber
       });
       for (const t of targets) {
@@ -974,7 +964,7 @@ export async function dispatchJobLocked(
         `No ${freshJob.target_role} on duty`,
         `Job ${freshJob.metadata?.title || freshJob.subject_id} is queued because no ${freshJob.target_role} is on duty.`,
         "high",
-        true,
+        false,
         customDb
       );
     }
@@ -1066,31 +1056,6 @@ export async function enqueueAndDispatchJob(
 
   customDb.data.workQueue!.push(job);
   customDb.save();
-
-  // Owner "Always notify me too" for non-owner jobs
-  const settings = getRoutingSettings(customDb);
-  if (settings.ownerAlwaysNotify && params.targetRole !== "owner") {
-    const owners = customDb.getUsers().filter(u => getUserRoleName(u.id, customDb) === "owner");
-    const ownerIds = owners.map(o => o.id);
-    if (ownerIds.length > 0 && !isOwnerInQuietHours(settings, nowMs)) {
-      emitAlarmEvent({
-        type: "alarm_created",
-        alarm: {
-          id: "info_" + job.id,
-          title: `[Owner Copy] ${params.metadata?.title || params.jobType}`,
-          description: params.metadata?.description || "",
-          category: "front_desk",
-          urgency: "low",
-          targetRoles: ["owner"],
-          status: "active",
-          escalationLevel: 0,
-          createdAt: nowIso
-        },
-        targetUserIds: ownerIds,
-        message: `[Owner Copy] ${params.metadata?.title || params.jobType}`
-      });
-    }
-  }
 
   await dispatchJobLocked(job.id, customDb, nowMs);
   return job;
@@ -1206,9 +1171,9 @@ export async function acceptOffer(
     }
 
     if (otherUserIds.length > 0) {
-      const mgrOwnerIds = customDb
+      const mgrIds = customDb
         .getUsers()
-        .filter(u => u.is_active !== false && ["manager", "owner"].includes(getUserRoleName(u.id, customDb)))
+        .filter(u => u.is_active !== false && getUserRoleName(u.id, customDb) === "manager")
         .map(u => u.id);
       emitAlarmEvent({
         type: "alarm_taken",
@@ -1221,7 +1186,7 @@ export async function acceptOffer(
           claimedAt: nowIso,
           deliveryMode: "silent"
         },
-        targetUserIds: Array.from(new Set([...otherUserIds, ...mgrOwnerIds])),
+        targetUserIds: Array.from(new Set([...otherUserIds, ...mgrIds])),
         message: takenText.title
       });
       sendTakenNoticePush(otherUserIds, {
@@ -2153,15 +2118,15 @@ export async function tickDispatcher(
           `ESCALATED (${Math.round(ageSec)}s): Waiting for ${job.target_role}`,
           `${job.metadata?.title || job.subject_id} has waited 3+ minutes.`,
           "critical",
-          true,
+          false,
           customDb,
           nowMs,
-          `${job.id}:owner_esc`
+          `${job.id}:mgr_esc`
         );
         logAudit(
           {
             userId: null,
-            action: "routing:queue_escalated_owner",
+            action: "routing:queue_escalated_manager",
             entityType: "work_queue",
             entityId: job.id,
             afterState: { ageSec: Math.round(ageSec), escalationLevel: 2 },
@@ -2172,9 +2137,9 @@ export async function tickDispatcher(
       }
     }
 
-    // Voice-call fallback at 3 minutes for manager/owner jobs
+    // Voice-call fallback at 3 minutes for manager jobs (Owner never receives alerts)
     if (
-      (job.target_role === "manager" || job.target_role === "owner") &&
+      job.target_role === "manager" &&
       ageSec >= settings.voiceCallFallbackSec &&
       !job.voice_fallback_triggered
     ) {
@@ -2183,9 +2148,9 @@ export async function tickDispatcher(
       mutated = true;
       createManagerAlert(
         `VOICE-CALL FALLBACK TRIGGERED: ${job.metadata?.title || job.subject_id}`,
-        `No Manager or Owner responded within ${settings.voiceCallFallbackSec}s. Initiating voice call fallback.`,
+        `No Manager responded within ${settings.voiceCallFallbackSec}s. Initiating voice call fallback.`,
         "critical",
-        true,
+        false,
         customDb,
         nowMs,
         `${job.id}:voice_fb`

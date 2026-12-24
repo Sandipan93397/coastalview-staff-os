@@ -19,7 +19,7 @@ export const DEFAULT_INVENTORY_SETTINGS: InventorySettingsDTO = {
   allowNegativeOverride: true,
   ringOnStockout: false,
   staffMealRequiresApproval: true,
-  alertRecipients: ["manager", "lead_cook", "owner"],
+  alertRecipients: ["manager", "lead_cook"],
   quietHoursEnabled: true
 };
 

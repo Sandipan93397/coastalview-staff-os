@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from "react";
 import { useAlarm } from "../../context/AlarmContext";
+import { useAuth } from "../../context/AuthContext";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { Bell, Volume2, VolumeX, ShieldCheck, ShieldAlert, AlertTriangle, CheckCircle, Clock } from "lucide-react";
 
 export const StationModeModal: React.FC = () => {
+  const { user } = useAuth();
   const {
     activeAlarms,
     isStationMode,
@@ -37,7 +39,7 @@ export const StationModeModal: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
-  if (!isStationMode) return null;
+  if (!isStationMode || user?.role === "owner") return null;
 
   const handleClaim = async (id: string) => {
     const res = await claimAlarm(id);

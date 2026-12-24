@@ -512,8 +512,9 @@ describe("Kitchen Display & Alarm Rules (All 18 Situations + Regression)", () =>
     expect(ringing[0].burstCount).toBe(3);
   });
 
-  it("Quiet hours (Decision 5): Owner silent for non-urgent 23:00-07:00 IST, Manager on duty still receives alerts, Emergency bypasses", async () => {
-    vi.setSystemTime(new Date("2026-12-01T23:30:00.000+05:30")); // 23:30 IST
+  it("Owner Alerts Disabled: Owner receives zero alerts (day, night, or emergency), while Manager on duty still receives alerts", async () => {
+    // Daytime
+    vi.setSystemTime(new Date("2026-12-01T11:30:00.000+05:30"));
     const nonUrgentMgr = db.createAlarm({
       title: "Regular Guest Order",
       description: "Room 101",
@@ -524,6 +525,8 @@ describe("Kitchen Display & Alarm Rules (All 18 Situations + Regression)", () =>
     expect(shouldRingAlarmForUser(nonUrgentMgr, "usr_owner", db, Date.now()).allow).toBe(false);
     expect(shouldRingAlarmForUser(nonUrgentMgr, "usr_manager", db, Date.now()).allow).toBe(true);
 
+    // Nighttime + Emergency -> still blocked for Owner, allowed for Manager
+    vi.setSystemTime(new Date("2026-12-01T23:30:00.000+05:30")); // 23:30 IST
     const emg = db.createAlarm({
       title: "FIRE EMERGENCY",
       description: "Check floor 1",
@@ -532,7 +535,7 @@ describe("Kitchen Display & Alarm Rules (All 18 Situations + Regression)", () =>
       urgency: "critical",
       targetRoles: ["manager", "owner"]
     });
-    expect(shouldRingAlarmForUser(emg, "usr_owner", db, Date.now()).allow).toBe(true);
+    expect(shouldRingAlarmForUser(emg, "usr_owner", db, Date.now()).allow).toBe(false);
     expect(shouldRingAlarmForUser(emg, "usr_manager", db, Date.now()).allow).toBe(true);
   });
 

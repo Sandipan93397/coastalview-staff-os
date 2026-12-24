@@ -1,11 +1,14 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAlarm } from "../../context/AlarmContext";
+import { useAuth } from "../../context/AuthContext";
 import { WebAlarmAudio } from "../../services/WebAlarmAudio";
 import { Bell, Volume2, VolumeX, ShieldCheck, Check, AlertTriangle, Monitor, X, ArrowRight, BellOff, Inbox, Eye } from "lucide-react";
 
 export const AlarmBanner: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const isOwner = user?.role === "owner";
   const {
     ringingAlarm,
     activeAlarms,
@@ -28,6 +31,10 @@ export const AlarmBanner: React.FC = () => {
   const [claimLoading, setClaimLoading] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [rejectingOfferId, setRejectingOfferId] = useState<string | null>(null);
+
+  if (isOwner && !testAlarmBanner) {
+    return null;
+  }
 
   if (!ringingAlarm && !claimedNotification && !testAlarmBanner) {
     return null;
@@ -117,19 +124,22 @@ export const AlarmBanner: React.FC = () => {
   };
 
   // Check if ringing alarm is an Online Booking request
+  const effectiveRingingAlarm = isOwner ? null : ringingAlarm;
+  const effectiveClaimedNotification = isOwner ? null : claimedNotification;
+
   const isOnlineBooking =
-    ringingAlarm &&
-    (ringingAlarm.category === "front_desk" ||
-      ringingAlarm.title.includes("Online Booking") ||
-      ringingAlarm.title.includes("BK-"));
+    effectiveRingingAlarm &&
+    (effectiveRingingAlarm.category === "front_desk" ||
+      effectiveRingingAlarm.title.includes("Online Booking") ||
+      effectiveRingingAlarm.title.includes("BK-"));
 
   const isFullScreenAlarm =
-    Boolean(ringingAlarm) &&
-    (ringingAlarm!.deliveryMode === "ring_critical" ||
-      ringingAlarm!.deliveryMode === "ring_urgent" ||
-      ringingAlarm!.urgency === "critical" ||
-      ringingAlarm!.urgency === "high" ||
-      Boolean(ringingAlarm!.offerId));
+    Boolean(effectiveRingingAlarm) &&
+    (effectiveRingingAlarm!.deliveryMode === "ring_critical" ||
+      effectiveRingingAlarm!.deliveryMode === "ring_urgent" ||
+      effectiveRingingAlarm!.urgency === "critical" ||
+      effectiveRingingAlarm!.urgency === "high" ||
+      Boolean(effectiveRingingAlarm!.offerId));
 
   return (
     <div
@@ -159,11 +169,11 @@ export const AlarmBanner: React.FC = () => {
       )}
 
       {/* 1. Claimed Silence Notification Bar */}
-      {claimedNotification && !ringingAlarm && (
+      {effectiveClaimedNotification && !effectiveRingingAlarm && (
         <div className="bg-[#2fa36b] text-white px-4 py-2 text-xs font-semibold flex justify-between items-center transition-all animate-in fade-in">
           <div className="flex items-center gap-2">
             <Check size={16} />
-            <span>{claimedNotification}</span>
+            <span>{effectiveClaimedNotification}</span>
           </div>
           <button
             onClick={dismissClaimNotification}
@@ -176,7 +186,7 @@ export const AlarmBanner: React.FC = () => {
       )}
 
       {/* 1.5 Browser Autoplay Suspended Warning Banner */}
-      {ringingAlarm && isAutoplayBlocked && !isAudioMuted && (
+      {effectiveRingingAlarm && isAutoplayBlocked && !isAudioMuted && (
         <div
           onClick={() => WebAlarmAudio.unlockAudio()}
           className="bg-amber-400 hover:bg-amber-300 text-black px-4 py-2 text-xs font-black flex items-center justify-between cursor-pointer animate-pulse transition-all shadow-md select-none border-b border-black/20"
@@ -192,12 +202,12 @@ export const AlarmBanner: React.FC = () => {
       )}
 
       {/* 2. Active Ringing Alarm Pulse Banner */}
-      {ringingAlarm && (
+      {effectiveRingingAlarm && (
         <div
           className={`${
-            ringingAlarm.urgency === "critical"
+            effectiveRingingAlarm.urgency === "critical"
               ? "bg-[#991b1b] animate-pulse"
-              : ringingAlarm.urgency === "high"
+              : effectiveRingingAlarm.urgency === "high"
               ? "bg-[#b91c1c]"
               : "bg-[#c2410c]"
           } text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3`}
@@ -210,30 +220,30 @@ export const AlarmBanner: React.FC = () => {
 
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                {ringingAlarm.roomNumber && (
+                {effectiveRingingAlarm.roomNumber && (
                   <span className="bg-white text-black font-extrabold px-2 py-0.5 rounded text-xs">
-                    ROOM {ringingAlarm.roomNumber}
+                    ROOM {effectiveRingingAlarm.roomNumber}
                   </span>
                 )}
                 <span className="font-bold text-sm md:text-base tracking-wide">
-                  {ringingAlarm.title}
+                  {effectiveRingingAlarm.title}
                 </span>
-                {ringingAlarm.escalationLevel > 1 && (
+                {effectiveRingingAlarm.escalationLevel > 1 && (
                   <span className="bg-amber-400 text-black font-black text-[10px] px-2 py-0.5 rounded uppercase flex items-center gap-1">
                     <AlertTriangle size={12} />
-                    Tier {ringingAlarm.escalationLevel} Escalated
+                    Tier {effectiveRingingAlarm.escalationLevel} Escalated
                   </span>
                 )}
                 <span className="text-[11px] bg-black/30 px-2 py-0.5 rounded uppercase font-semibold">
-                  {ringingAlarm.category} · {ringingAlarm.burstCount && ringingAlarm.burstCount > 1 ? `${ringingAlarm.burstCount} new orders` : `${activeAlarms.length} active`}
+                  {effectiveRingingAlarm.category} · {effectiveRingingAlarm.burstCount && effectiveRingingAlarm.burstCount > 1 ? `${effectiveRingingAlarm.burstCount} new orders` : `${activeAlarms.length} active`}
                 </span>
               </div>
               <p className="text-xs text-white/90 mt-0.5">
-                {ringingAlarm.description}
+                {effectiveRingingAlarm.description}
               </p>
-              {ringingAlarm.alsoAlertedNames && ringingAlarm.alsoAlertedNames.length > 0 && (
+              {effectiveRingingAlarm.alsoAlertedNames && effectiveRingingAlarm.alsoAlertedNames.length > 0 && (
                 <p className="text-[11px] font-bold text-amber-200 mt-0.5">
-                  Also alerted: {ringingAlarm.alsoAlertedNames.join(", ")}
+                  Also alerted: {effectiveRingingAlarm.alsoAlertedNames.join(", ")}
                 </p>
               )}
               {claimError && (
@@ -283,7 +293,7 @@ export const AlarmBanner: React.FC = () => {
             {/* Contextual Workflow Action Button */}
             {isOnlineBooking ? (
               <button
-                onClick={() => handleClaimAndOpenBooking(ringingAlarm.id)}
+                onClick={() => handleClaimAndOpenBooking(effectiveRingingAlarm.id)}
                 disabled={claimLoading}
                 className="bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-white font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 cursor-pointer transition-transform"
                 title="Claim alarm, silence ring, and open online booking intake workflow"
@@ -292,20 +302,20 @@ export const AlarmBanner: React.FC = () => {
                 <span>📥 Accept / View Booking</span>
                 <ArrowRight size={15} />
               </button>
-            ) : ringingAlarm.roomNumber ? (
+            ) : effectiveRingingAlarm.roomNumber ? (
               <button
-                onClick={() => handleClaimAndGoToRoom(ringingAlarm.id, ringingAlarm.roomNumber!)}
+                onClick={() => handleClaimAndGoToRoom(effectiveRingingAlarm.id, effectiveRingingAlarm.roomNumber!)}
                 disabled={claimLoading}
                 className="bg-blue-600 hover:bg-blue-500 active:scale-95 text-white font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg flex items-center gap-2 cursor-pointer transition-transform"
               >
-                <span>🚪 Go to Room {ringingAlarm.roomNumber}</span>
+                <span>🚪 Go to Room {effectiveRingingAlarm.roomNumber}</span>
                 <ArrowRight size={15} />
               </button>
             ) : null}
 
             {/* Seen (Snooze 60s) Button */}
             <button
-              onClick={() => seenAlarm(ringingAlarm.id)}
+              onClick={() => seenAlarm(effectiveRingingAlarm.id)}
               disabled={claimLoading}
               className="bg-white/20 hover:bg-white/30 text-white font-bold text-xs px-3 py-2.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
               title="Silence ring for 60s while keeping job open"
@@ -315,10 +325,10 @@ export const AlarmBanner: React.FC = () => {
             </button>
 
             {/* Offer Accept / Reject (when routed job offer) or Atomic Claim & Silence */}
-            {ringingAlarm.offerId ? (
+            {effectiveRingingAlarm.offerId ? (
               <>
                 <button
-                  onClick={() => handleAcceptOffer(ringingAlarm.offerId!)}
+                  onClick={() => handleAcceptOffer(effectiveRingingAlarm.offerId!)}
                   disabled={claimLoading}
                   data-testid="banner-accept-offer-btn"
                   className="bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-white font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-1.5"
@@ -327,7 +337,7 @@ export const AlarmBanner: React.FC = () => {
                   <span>Accept</span>
                 </button>
                 <button
-                  onClick={() => setRejectingOfferId(ringingAlarm.offerId!)}
+                  onClick={() => setRejectingOfferId(effectiveRingingAlarm.offerId!)}
                   disabled={claimLoading}
                   data-testid="banner-reject-offer-btn"
                   className="bg-black/40 hover:bg-black/60 text-white font-extrabold text-sm px-3.5 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-1.5"
@@ -338,7 +348,7 @@ export const AlarmBanner: React.FC = () => {
               </>
             ) : (
               <button
-                onClick={() => handleClaim(ringingAlarm.id)}
+                onClick={() => handleClaim(effectiveRingingAlarm.id)}
                 disabled={claimLoading}
                 className="bg-amber-400 hover:bg-amber-300 active:scale-95 text-black font-extrabold text-sm px-4 py-2.5 rounded-lg shadow-lg transition-transform cursor-pointer flex items-center gap-2"
                 title="Claim this task and silence alarm"
@@ -348,7 +358,7 @@ export const AlarmBanner: React.FC = () => {
             )}
 
             {/* Quick Reject Reason Picker */}
-            {rejectingOfferId && ringingAlarm.offerId === rejectingOfferId && (
+            {rejectingOfferId && effectiveRingingAlarm.offerId === rejectingOfferId && (
               <div className="w-full flex flex-wrap items-center gap-1.5 pt-1">
                 <span className="text-[11px] font-bold text-white/90 mr-1">Reject reason:</span>
                 {[
@@ -377,7 +387,7 @@ export const AlarmBanner: React.FC = () => {
 
             {/* Resolve Button */}
             <button
-              onClick={() => handleResolve(ringingAlarm.id)}
+              onClick={() => handleResolve(effectiveRingingAlarm.id)}
               disabled={claimLoading}
               className="bg-emerald-700/80 hover:bg-emerald-700 text-white font-bold text-xs px-3 py-2.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
               title="Mark alarm resolved"

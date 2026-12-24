@@ -52,6 +52,16 @@ function getStore(): RegisteredDevice[] {
   return db.getStaffPushDevices() as RegisteredDevice[];
 }
 
+function isOwnerDevice(device: RegisteredDevice): boolean {
+  if (String(device.role || "").trim().toLowerCase() === "owner") return true;
+  if (device.userId && device.userId !== "anonymous-staff") {
+    const user = db.findUserById(device.userId);
+    const role = user ? db.findRoleById(user.role_id) : undefined;
+    if (role?.name === "owner") return true;
+  }
+  return false;
+}
+
 function saveStore(list: RegisteredDevice[]) {
   db.setStaffPushDevices(list);
 }
@@ -378,7 +388,7 @@ export async function sendTestPush(target: { deviceId?: string; fcmToken?: strin
   }
 
   if (!token) {
-    token = list[0]?.fcmToken;
+    token = list.find(d => !isOwnerDevice(d) && Boolean(d.fcmToken))?.fcmToken;
   }
 
   if (!token) {
@@ -433,9 +443,13 @@ export async function sendAlarmPushToRoles(targetRoles: string[], alarmData: {
   initFirebaseAdmin();
   if (!firebaseInitialized) return;
 
-  const roles = targetRoles.length ? targetRoles : ["waiter", "cook", "manager", "housekeeping"];
+  const roles = (targetRoles.length ? targetRoles : ["waiter", "cook", "manager", "housekeeping"]).filter(r => r !== "owner");
   const devices = getStore().filter(d =>
-    d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken) && (roles.includes(d.role) || d.role === "manager" || d.role === "owner")
+    d.approved !== false &&
+    d.status !== "revoked" &&
+    Boolean(d.fcmToken) &&
+    !isOwnerDevice(d) &&
+    (roles.includes(d.role) || d.role === "manager")
   );
 
   const tokens = Array.from(new Set(devices.map(d => d.fcmToken).filter(Boolean)));
@@ -485,7 +499,7 @@ export async function sendAlarmPushToUsers(userIds: string[], alarmData: {
 
   const userSet = new Set(userIds);
   const devices = getStore().filter(
-    d => d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken) && userSet.has(d.userId)
+    d => d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken) && !isOwnerDevice(d) && userSet.has(d.userId)
   );
   const tokens = Array.from(new Set(devices.map(d => d.fcmToken).filter(Boolean)));
   if (!tokens.length) return;
@@ -560,7 +574,7 @@ export async function sendTakenNoticePush(
 
   const userSet = new Set(userIds);
   const devices = getStore().filter(
-    d => d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken) && userSet.has(d.userId)
+    d => d.approved !== false && d.status !== "revoked" && Boolean(d.fcmToken) && !isOwnerDevice(d) && userSet.has(d.userId)
   );
   const tokens = Array.from(new Set(devices.map(d => d.fcmToken).filter(Boolean)));
   for (const token of tokens) {

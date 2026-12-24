@@ -1,7 +1,6 @@
 import crypto from "crypto";
 import { LocalJsonDb, db } from "../../db/client.js";
 import { broadcastAlarmEvent } from "../alarms/alarm-broadcaster.js";
-import { getRoutingSettings, isOwnerInQuietHours } from "../routing/routing.settings.js";
 import {
   computeMenuAvailability,
   getAllStockSummaries,
@@ -36,13 +35,11 @@ function getOrCreateAlertState(
 
 function getStockAlertTargetUserIds(
   customDb: LocalJsonDb,
-  isUrgentOutOfStock: boolean,
-  nowMs: number
+  _isUrgentOutOfStock: boolean,
+  _nowMs: number
 ): string[] {
-  const settings = getInventorySettings(customDb);
   const roles = customDb.getRoles();
   const roleNameById = new Map(roles.map(r => [r.id, r.name]));
-  const ownerQuiet = !isUrgentOutOfStock && settings.quietHoursEnabled && isOwnerInQuietHours(getRoutingSettings(customDb), nowMs);
 
   const targets: string[] = [];
   for (const u of customDb.getUsers()) {
@@ -51,8 +48,6 @@ function getStockAlertTargetUserIds(
     if (roleName === "manager") {
       targets.push(u.id);
     } else if (roleName === "cook" && u.lead_cook) {
-      targets.push(u.id);
-    } else if (roleName === "owner" && !ownerQuiet) {
       targets.push(u.id);
     }
   }
@@ -163,7 +158,7 @@ export function reconcileInventoryAlerts(
       urgency: settings.ringOnStockout ? "high" : "medium",
       title,
       description: message,
-      targetRoles: ["manager", "cook", "owner"]
+      targetRoles: ["manager", "cook"]
     });
     (alarm as any).metadata = {
       actionUrl: "/inventory?tab=receive",
@@ -178,7 +173,9 @@ export function reconcileInventoryAlerts(
     }
     emittedAlarmIds.push(alarm.id);
     try {
-      broadcastAlarmEvent({ type: "alarm_created", alarm: alarm as any });
+      if (targetUsers.length > 0) {
+        broadcastAlarmEvent({ type: "alarm_created", alarm: alarm as any, targetUserIds: targetUsers });
+      }
     } catch {
       // ignore if SSE not mounted in unit tests
     }
@@ -203,7 +200,7 @@ export function reconcileInventoryAlerts(
       urgency: "medium",
       title,
       description: message,
-      targetRoles: ["manager", "cook", "owner"]
+      targetRoles: ["manager", "cook"]
     });
     (alarm as any).metadata = {
       actionUrl: "/inventory?tab=purchases",
@@ -217,7 +214,9 @@ export function reconcileInventoryAlerts(
     }
     emittedAlarmIds.push(alarm.id);
     try {
-      broadcastAlarmEvent({ type: "alarm_created", alarm: alarm as any });
+      if (targetUsers.length > 0) {
+        broadcastAlarmEvent({ type: "alarm_created", alarm: alarm as any, targetUserIds: targetUsers });
+      }
     } catch {
       // ignore if SSE not mounted
     }

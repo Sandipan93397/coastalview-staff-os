@@ -465,7 +465,7 @@ describe("Real Staff Accounts, 2FA, Lead Cook, RBAC & Provisioning", () => {
     const cookOffer = db.data.jobOffers?.find(o => o.job_id === dispatchedJob.id && o.status === "offered");
     expect(cookOffer?.user_id).toBe("usr_staff_gurupada");
 
-    // Verify Manager (Pooja) is offered guest_order approval first, and Owner (Anirban) serves as fallback when Pooja is off-duty
+    // Verify Manager (Pooja) is offered guest_order approval first, and Owner (Anirban) NEVER receives fallback alerts/offers
     const mgrDispatch = await enqueueAndDispatchJob(
       {
         jobType: "manager_approval",
@@ -482,7 +482,7 @@ describe("Real Staff Accounts, 2FA, Lead Cook, RBAC & Provisioning", () => {
     expect(mgrOffer?.user_id).toBe("usr_staff_pooja");
 
     await setStaffShiftStatus("usr_staff_pooja", false, "usr_staff_pooja", db);
-    const ownerFallback = await enqueueAndDispatchJob(
+    const noOwnerFallback = await enqueueAndDispatchJob(
       {
         jobType: "manager_approval",
         targetRole: "manager",
@@ -494,8 +494,9 @@ describe("Real Staff Accounts, 2FA, Lead Cook, RBAC & Provisioning", () => {
       },
       db
     );
-    const ownerOffer = db.data.jobOffers?.find(o => o.job_id === ownerFallback.id && o.status === "offered");
-    expect(ownerOffer?.user_id).toBe("usr_staff_anirban");
+    const ownerOffer = db.data.jobOffers?.find(o => o.job_id === noOwnerFallback.id && o.user_id === "usr_staff_anirban");
+    expect(ownerOffer).toBeUndefined();
+    expect(noOwnerFallback.status).toBe("queued");
 
     // Sold-out toggle: Gurupada allowed (200), Rakesh denied (403)
     const menuItems = db.getMenuItems(false, false);

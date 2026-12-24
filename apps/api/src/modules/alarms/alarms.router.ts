@@ -171,6 +171,10 @@ alarmsRouter.get("/active", requireAuth, requirePermission(PermissionCode.ALARM_
   const userRole = user.role || "";
   const nowMs = Date.now();
 
+  if (userRole === "owner") {
+    return res.json({ alarms: [], count: 0, offDuty: false });
+  }
+
   // Check on-duty / availability status
   if (["waiter", "cook", "housekeeping"].includes(userRole)) {
     const st = db.data.staffStatuses?.find(s => s.user_id === user.id);
@@ -193,7 +197,6 @@ alarmsRouter.get("/active", requireAuth, requirePermission(PermissionCode.ALARM_
           a.escalation_level = 3;
           a.urgency = "critical";
           if (!a.target_roles.includes("manager")) a.target_roles.push("manager");
-          if (!a.target_roles.includes("owner")) a.target_roles.push("owner");
         }
       } else if (elapsedSeconds >= 60 || isPlacingWaiterOffDuty) {
         if (a.escalation_level < 2) {
@@ -375,6 +378,9 @@ alarmsRouter.post("/call-staff", requireAuth, requireRole(["owner", "manager"]),
 
   const targetRoleObj = db.findRoleById(targetUser.role_id);
   const targetRole = (targetRoleObj?.name || "reception") as any;
+  if (targetRole === "owner") {
+    return res.status(400).json({ error: "Owner does not receive call alerts." });
+  }
   const callerName = req.user!.fullName || "Manager";
   const noteText =
     (message && String(message).trim()) ||

@@ -73,7 +73,7 @@ export class EmailQueueService {
           description: `Outbound email volume has reached ${this.sentCountInWindow}/${cap} (80% of daily ceiling). Consider switching to domain mailbox.`,
           category: "front_desk",
           urgency: "medium",
-          targetRoles: ["manager", "owner"]
+          targetRoles: ["manager"]
         });
       } catch (e) {
         console.error("Failed to raise quota warning alarm:", e);
