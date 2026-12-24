@@ -13,8 +13,14 @@ import {
   TapeChartBookingBarDTO,
   TapeChartRoomDTO,
   MonthDaySummaryDTO,
-  CalendarAlertDTO
+  CalendarAlertDTO,
+  getSpecialCalendarDay
 } from "@coastal-view/shared";
+import {
+  LongWeekends2027Panel,
+  getSpecialDayVisuals,
+  formatSpecialDayTooltip
+} from "../components/ui/LongWeekends2027Panel";
 import {
   Calendar as CalendarIcon,
   Columns,
@@ -517,7 +523,10 @@ export const CalendarPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode("month")}
+                onClick={() => {
+                  setViewMode("month");
+                  if (daysCount < 30) setDaysCount(30);
+                }}
                 className={`px-3 py-1.5 font-bold flex items-center gap-1 cursor-pointer ${
                   viewMode === "month" ? "bg-[#14307a] text-white" : "text-[#6b7468] hover:bg-[#f3ece0]/50"
                 }`}
@@ -666,8 +675,28 @@ export const CalendarPage: React.FC = () => {
           <span className="inline-flex items-center gap-1">
             <span className="w-3 h-3 rounded bg-white ring-2 ring-red-600 inline-block" /> <AlertTriangle size={11} className="text-red-600" /> Conflict / Alert
           </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-3 h-3 rounded bg-rose-600 inline-block" /> 2027 Holiday
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-3 h-3 rounded bg-sky-600 inline-block" /> Take Leave (Bridge)
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-3 h-3 rounded bg-amber-600 inline-block" /> 2027 Long Wknd
+          </span>
         </div>
       </Card>
+
+      <LongWeekends2027Panel
+        activeStartDate={startDate}
+        activeDaysCount={daysCount}
+        onJumpToDate={jumpDate => {
+          setStartDate(jumpDate);
+          if (viewMode === "month" && daysCount < 30) {
+            setDaysCount(30);
+          }
+        }}
+      />
 
       {error && (
         <div className="p-3 bg-red-50 border border-red-300 text-red-800 rounded-lg text-xs font-semibold">
@@ -688,7 +717,9 @@ export const CalendarPage: React.FC = () => {
                   {dateColumns.map(d => {
                     const isToday = d === todayStr;
                     const wknd = isWeekend(d);
-                    const dt = new Date(d);
+                    const special = getSpecialCalendarDay(d);
+                    const specialVis = getSpecialDayVisuals(special);
+                    const dt = new Date(`${d}T00:00:00Z`);
                     const daySummary = calendarData?.monthSummary?.[d];
                     const freeCount = daySummary?.availableRooms ?? filteredRooms.filter(
                       rm => !rm.bars.some(b => (b.checkInDate <= d && b.checkOutDate > d) || ((b as any).stayType === "hourly" && b.checkInDate === d))
@@ -696,16 +727,26 @@ export const CalendarPage: React.FC = () => {
                     return (
                       <th
                         key={d}
-                        className={`py-1.5 px-1 text-center border-r border-[#e1d8c6]/60 min-w-[56px] ${
-                          isToday
+                        title={special ? formatSpecialDayTooltip(special) : undefined}
+                        className={`py-1.5 px-1 text-center border-r border-[#e1d8c6]/60 min-w-[66px] ${
+                          specialVis
+                            ? `${specialVis.headerClass}${isToday ? " ring-2 ring-inset ring-[#14307a]" : ""}`
+                            : isToday
                             ? "bg-blue-100 text-[#14307a] font-black"
                             : wknd
                             ? "bg-amber-50 text-amber-900 font-bold"
                             : "text-[#6b7468] font-semibold"
                         }`}
                       >
-                        <div className="text-[10px] uppercase">{dt.toLocaleDateString("en-IN", { weekday: "short" })}</div>
-                        <div className="text-[11px]">{dt.getDate()} {dt.toLocaleDateString("en-IN", { month: "short" })}</div>
+                        <div className="text-[10px] uppercase">{dt.toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short" })}</div>
+                        <div className="text-[11px]">{dt.getUTCDate()} {dt.toLocaleDateString("en-IN", { timeZone: "UTC", month: "short" })}</div>
+                        {special && specialVis && (
+                          <div
+                            className={`mt-0.5 text-[9px] font-extrabold px-1 py-0.2 rounded truncate max-w-[64px] mx-auto ${specialVis.badgeClass}`}
+                          >
+                            {specialVis.tagText}
+                          </div>
+                        )}
                         <div
                           className={`mt-0.5 text-[9px] font-extrabold px-1 py-0.2 rounded-full inline-block ${
                             freeCount === 0
@@ -742,6 +783,8 @@ export const CalendarPage: React.FC = () => {
                       {dateColumns.map((dayDate, colIdx) => {
                         const isToday = dayDate === todayStr;
                         const wknd = isWeekend(dayDate);
+                        const special = getSpecialCalendarDay(dayDate);
+                        const specialVis = getSpecialDayVisuals(special);
 
                         // Find bar starting on this day OR spanning across the very first column
                         const barStartingHere = room.bars.find(b => {
@@ -776,9 +819,19 @@ export const CalendarPage: React.FC = () => {
                               }
                             }}
                             className={`relative h-12 border-r border-[#e1d8c6]/50 p-0.5 align-middle ${
-                              isToday ? "bg-blue-50/50" : wknd ? "bg-amber-50/30" : "bg-emerald-50/30"
+                              isToday
+                                ? "bg-blue-50/50"
+                                : specialVis
+                                ? specialVis.cellClass
+                                : wknd
+                                ? "bg-amber-50/30"
+                                : "bg-emerald-50/30"
                             } ${!isCovered && !barStartingHere ? "cursor-pointer hover:bg-emerald-100/50" : ""}`}
-                            title={!isCovered && !barStartingHere ? `Click to reserve or block Room ${room.roomNumber} on ${dayDate}` : undefined}
+                            title={
+                              !isCovered && !barStartingHere
+                                ? `Click to reserve or block Room ${room.roomNumber} on ${dayDate}${special ? ` (${special.label} · ${special.clusterTitle})` : ""}`
+                                : undefined
+                            }
                           >
                             {barStartingHere && visuals && (
                               <div
@@ -839,13 +892,18 @@ export const CalendarPage: React.FC = () => {
             {Object.values(calendarData?.monthSummary || {}).map((day: MonthDaySummaryDTO) => {
               const pct = Math.min(100, Math.round((day.occupiedRooms / Math.max(1, day.totalRooms)) * 100));
               const isToday = day.date === todayStr;
+              const special = getSpecialCalendarDay(day.date);
+              const specialVis = getSpecialDayVisuals(special);
               return (
                 <button
                   key={day.date}
                   type="button"
                   onClick={() => setSelectedMonthDay(day)}
+                  title={special ? formatSpecialDayTooltip(special) : undefined}
                   className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                    isToday
+                    specialVis
+                      ? `${specialVis.monthCardClass}${isToday ? " ring-2 ring-[#14307a]" : ""}`
+                      : isToday
                       ? "border-[#14307a] bg-blue-50/60"
                       : "border-[#e1d8c6] bg-white hover:border-[#14307a]"
                   }`}
@@ -860,6 +918,13 @@ export const CalendarPage: React.FC = () => {
                       </span>
                     )}
                   </div>
+                  {special && specialVis && (
+                    <div
+                      className={`mt-1 inline-block text-[9px] font-extrabold px-1.5 py-0.2 rounded-full max-w-full truncate ${specialVis.badgeClass}`}
+                    >
+                      {special.kind === "weekend" ? `${special.label} · Long Wknd` : special.label}
+                    </div>
+                  )}
                   <div className="text-[11px] font-bold text-[#14307a] mt-1">
                     {day.occupiedRooms}/{day.totalRooms} occupied
                   </div>
@@ -883,24 +948,35 @@ export const CalendarPage: React.FC = () => {
       {/* Mobile Day-by-Day Feed (<768px) */}
       <div className="md:hidden space-y-2" data-testid="mobile-calendar-feed">
         <h2 className="text-sm font-black text-[#14307a]">Daily Arrivals, Departures & Free Rooms</h2>
-        {Object.values(calendarData?.monthSummary || []).slice(0, 7).map((day: MonthDaySummaryDTO) => (
-          <Card key={day.date} className="p-3 border-[#e1d8c6] text-xs flex items-center justify-between">
-            <div>
-              <div className="font-bold text-[#14307a]">{day.date}</div>
-              <div className="text-[11px] text-[#6b7468]">
-                Arrivals: {day.arrivalsCount} · Departures: {day.departuresCount} · Free: {day.totalRooms - day.occupiedRooms}
+        {Object.values(calendarData?.monthSummary || []).slice(0, 7).map((day: MonthDaySummaryDTO) => {
+          const special = getSpecialCalendarDay(day.date);
+          const specialVis = getSpecialDayVisuals(special);
+          return (
+            <Card key={day.date} className={`p-3 border-[#e1d8c6] text-xs flex items-center justify-between ${specialVis ? specialVis.cellClass : ""}`}>
+              <div>
+                <div className="font-bold text-[#14307a] flex flex-wrap items-center gap-1.5">
+                  <span>{day.date}</span>
+                  {special && specialVis && (
+                    <span className={`text-[9px] font-extrabold px-1.5 py-0.2 rounded-full ${specialVis.badgeClass}`}>
+                      {special.label}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-[#6b7468]">
+                  Arrivals: {day.arrivalsCount} · Departures: {day.departuresCount} · Free: {day.totalRooms - day.occupiedRooms}
+                </div>
               </div>
-            </div>
-            <div className="text-right">
-              <div className="font-black text-sm">{day.occupiedRooms}/{day.totalRooms}</div>
-              {((day as any).alertsCount ?? day.alertCount ?? 0) > 0 && (
-                <span className="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold">
-                  {(day as any).alertsCount ?? day.alertCount} alert(s)
-                </span>
-              )}
-            </div>
-          </Card>
-        ))}
+              <div className="text-right">
+                <div className="font-black text-sm">{day.occupiedRooms}/{day.totalRooms}</div>
+                {((day as any).alertsCount ?? day.alertCount ?? 0) > 0 && (
+                  <span className="text-[10px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-bold">
+                    {(day as any).alertsCount ?? day.alertCount} alert(s)
+                  </span>
+                )}
+              </div>
+            </Card>
+          );
+        })}
       </div>
 
       {/* Month Day Details Modal */}
@@ -909,30 +985,50 @@ export const CalendarPage: React.FC = () => {
         onClose={() => setSelectedMonthDay(null)}
         title={`Day Details · ${selectedMonthDay?.date || ""}`}
       >
-        {selectedMonthDay && (
-          <div className="space-y-3 text-xs">
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="p-2 bg-blue-50 rounded-lg border border-blue-200">
-                <div className="text-[10px] font-bold text-blue-800 uppercase">Occupied</div>
-                <div className="text-lg font-black text-blue-900">{selectedMonthDay.occupiedRooms}/{selectedMonthDay.totalRooms}</div>
+        {selectedMonthDay && (() => {
+          const special = getSpecialCalendarDay(selectedMonthDay.date);
+          const specialVis = getSpecialDayVisuals(special);
+          return (
+            <div className="space-y-3 text-xs">
+              {special && specialVis && (
+                <div className={`p-2.5 rounded-lg border ${specialVis.monthCardClass}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${specialVis.badgeClass}`}>
+                      {specialVis.kindLabel}
+                    </span>
+                    <span className="text-[11px] font-bold text-[#14307a]">
+                      {special.clusterRangeLabel} ({special.clusterTotalDays}d break)
+                    </span>
+                  </div>
+                  <div className="font-black text-sm text-[#1b2a22] mt-1">
+                    {special.label}
+                    {special.label !== special.clusterTitle ? ` · ${special.clusterTitle} Long Weekend` : ""}
+                  </div>
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="p-2 bg-blue-50 rounded-lg border border-blue-200">
+                  <div className="text-[10px] font-bold text-blue-800 uppercase">Occupied</div>
+                  <div className="text-lg font-black text-blue-900">{selectedMonthDay.occupiedRooms}/{selectedMonthDay.totalRooms}</div>
+                </div>
+                <div className="p-2 bg-emerald-50 rounded-lg border border-emerald-200">
+                  <div className="text-[10px] font-bold text-emerald-800 uppercase">Arrivals</div>
+                  <div className="text-lg font-black text-emerald-900">{selectedMonthDay.arrivalsCount}</div>
+                </div>
+                <div className="p-2 bg-amber-50 rounded-lg border border-amber-200">
+                  <div className="text-[10px] font-bold text-amber-800 uppercase">Departures</div>
+                  <div className="text-lg font-black text-amber-900">{selectedMonthDay.departuresCount}</div>
+                </div>
               </div>
-              <div className="p-2 bg-emerald-50 rounded-lg border border-emerald-200">
-                <div className="text-[10px] font-bold text-emerald-800 uppercase">Arrivals</div>
-                <div className="text-lg font-black text-emerald-900">{selectedMonthDay.arrivalsCount}</div>
-              </div>
-              <div className="p-2 bg-amber-50 rounded-lg border border-amber-200">
-                <div className="text-[10px] font-bold text-amber-800 uppercase">Departures</div>
-                <div className="text-lg font-black text-amber-900">{selectedMonthDay.departuresCount}</div>
+              <div>
+                <div className="font-bold text-[#14307a] mb-1">Free Rooms Available ({selectedMonthDay.totalRooms - selectedMonthDay.occupiedRooms})</div>
+                <div className="text-[11px] text-[#6b7468]">
+                  Click Tape Chart for {selectedMonthDay.date} to assign or block specific rooms.
+                </div>
               </div>
             </div>
-            <div>
-              <div className="font-bold text-[#14307a] mb-1">Free Rooms Available ({selectedMonthDay.totalRooms - selectedMonthDay.occupiedRooms})</div>
-              <div className="text-[11px] text-[#6b7468]">
-                Click Tape Chart for {selectedMonthDay.date} to assign or block specific rooms.
-              </div>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </Dialog>
 
       {/* Create Manual Reservation / Manager Block Modal */}

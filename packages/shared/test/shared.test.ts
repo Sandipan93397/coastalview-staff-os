@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { formatPaiseToINR, RoleDefaultPermissions, calculateAgeFromDob } from "../src/index.js";
+import {
+  formatPaiseToINR,
+  RoleDefaultPermissions,
+  calculateAgeFromDob,
+  LONG_WEEKEND_2027_CLUSTERS,
+  LONG_WEEKEND_2027_DAY_MAP,
+  getSpecialCalendarDay
+} from "../src/index.js";
 
 describe("Shared Package Utilities", () => {
   it("formats paise to INR currency strings correctly with commas and decimals", () => {
@@ -38,5 +45,38 @@ describe("Shared Package Utilities", () => {
     // 6. ISO date format fallback
     expect(calculateAgeFromDob("2008-11-28", refCheckin)).toBe(18);
     expect(calculateAgeFromDob("2008-11-29", refCheckin)).toBe(17);
+  });
+
+  it("includes all 14 long-weekend entries and 57 unique highlighted dates for 2027", () => {
+    expect(LONG_WEEKEND_2027_CLUSTERS).toHaveLength(14);
+    expect(LONG_WEEKEND_2027_DAY_MAP.size).toBe(57);
+
+    expect(getSpecialCalendarDay("2027-01-01")).toMatchObject({ label: "New Year's", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-01-14")).toMatchObject({ label: "Makar Sankranti", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-01-15")).toMatchObject({ label: "Take Leave", kind: "leave" });
+    expect(getSpecialCalendarDay("2027-01-26")).toMatchObject({ label: "Republic Day", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-03-22")).toMatchObject({ label: "Holi", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-03-26")).toMatchObject({ label: "Good Friday", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-04-07")).toMatchObject({ label: "Ugadi", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-04-15")).toMatchObject({ label: "Rama Navami", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-05-17")).toMatchObject({ label: "Bakrid", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-05-20")).toMatchObject({ label: "Buddha Purnima", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-06-16")).toMatchObject({ label: "Muharram", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-08-15")).toMatchObject({ label: "Independence Day", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-08-17")).toMatchObject({ label: "Raksha Bandhan", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-08-25")).toMatchObject({ label: "Janmashtami", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-10-29")).toMatchObject({ label: "Diwali", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-11-01")).toMatchObject({ label: "Karnataka Rajyotsav", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-12-24")).toMatchObject({ label: "Take Leave", kind: "leave" });
+    expect(getSpecialCalendarDay("2027-12-25")).toMatchObject({ label: "Christmas", kind: "holiday" });
+    expect(getSpecialCalendarDay("2027-12-26")).toMatchObject({ label: "Sunday", kind: "weekend" });
+    expect(getSpecialCalendarDay("2027-02-10")).toBeUndefined();
+
+    // Verify all Saturday/Sunday entries match their actual UTC day of week
+    for (const day of LONG_WEEKEND_2027_DAY_MAP.values()) {
+      const dow = new Date(`${day.date}T00:00:00Z`).getUTCDay();
+      if (day.label === "Saturday") expect(dow).toBe(6);
+      if (day.label === "Sunday") expect(dow).toBe(0);
+    }
   });
 });

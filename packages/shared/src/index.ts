@@ -2061,6 +2061,7 @@ export interface TeamBoardResponseDTO {
 export * from "./group-bookings.js";
 export * from "./group-bookings-v2.js";
 export * from "./tax/gst-rules.js";
+export * from "./calendar-2027.js";
 
 /**
  * Formats a restaurant table identifier for display.

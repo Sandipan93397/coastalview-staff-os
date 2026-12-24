@@ -12,7 +12,12 @@ import {
   DeleteBookingConfirmModal,
   DeleteBookingTarget
 } from "../components/DeleteBookingConfirmModal";
-import { formatPaiseToINR } from "@coastal-view/shared";
+import { formatPaiseToINR, getSpecialCalendarDay } from "@coastal-view/shared";
+import {
+  LongWeekends2027Panel,
+  getSpecialDayVisuals,
+  formatSpecialDayTooltip
+} from "../components/ui/LongWeekends2027Panel";
 import {
   Calendar,
   List,
@@ -1285,7 +1290,19 @@ export const ReservationsPage: React.FC = () => {
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-violet-500 rounded-sm"></span> Group Reserved</span>
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-indigo-600 rounded-sm"></span> Occupied (Stay)</span>
                 <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-gray-400 rounded-sm"></span> Blocked</span>
+                <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-rose-600 rounded-sm"></span> 2027 Holiday</span>
+                <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-sky-600 rounded-sm"></span> Take Leave</span>
+                <span className="flex items-center gap-1.5"><span className="w-3 h-3 bg-amber-600 rounded-sm"></span> 2027 Long Wknd</span>
               </div>
+            </div>
+
+            <div className="mb-3">
+              <LongWeekends2027Panel
+                activeStartDate={calStartDate}
+                activeDaysCount={calDays}
+                onJumpToDate={jumpDate => setCalStartDate(jumpDate)}
+                compact
+              />
             </div>
 
             <table className="w-full text-xs border border-gray-200">
@@ -1296,9 +1313,22 @@ export const ReservationsPage: React.FC = () => {
                     const freeLeft = calendarRooms.filter(
                       rm => (rm.dayStatuses?.[d]?.status || "available") === "available"
                     ).length;
+                    const special = getSpecialCalendarDay(d);
+                    const specialVis = getSpecialDayVisuals(special);
                     return (
-                      <th key={d} className="p-2 border border-gray-200 text-center text-[10px] font-mono">
+                      <th
+                        key={d}
+                        title={special ? formatSpecialDayTooltip(special) : undefined}
+                        className={`p-2 border border-gray-200 text-center text-[10px] font-mono ${
+                          specialVis ? specialVis.headerClass : ""
+                        }`}
+                      >
                         <div>{d.slice(5)}</div>
+                        {special && specialVis && (
+                          <div className={`mt-0.5 text-[8px] font-sans font-extrabold px-1 rounded truncate max-w-[64px] mx-auto ${specialVis.badgeClass}`}>
+                            {specialVis.tagText}
+                          </div>
+                        )}
                         <div
                           className={`mt-0.5 text-[9px] font-extrabold px-1 rounded-full inline-block ${
                             freeLeft === 0
@@ -1326,7 +1356,11 @@ export const ReservationsPage: React.FC = () => {
                       const st = rm.dayStatuses?.[d];
                       const status = st?.status || "available";
                       const isGroup = Boolean(st?.groupCode || st?.groupBookingId);
-                      let bgClass = "bg-emerald-50 hover:bg-emerald-100 text-emerald-800";
+                      const special = getSpecialCalendarDay(d);
+                      const specialVis = getSpecialDayVisuals(special);
+                      let bgClass = specialVis
+                        ? `${specialVis.cellClass} hover:opacity-90 text-gray-900`
+                        : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800";
                       if (status === "reserved") {
                         bgClass = isGroup
                           ? "bg-violet-100 hover:bg-violet-200 text-violet-900 font-bold cursor-pointer"
@@ -1343,7 +1377,7 @@ export const ReservationsPage: React.FC = () => {
                         <td
                           key={d}
                           onClick={() => status !== "available" && setSelectedCalCell({ roomNumber: rm.roomNumber, date: d, st })}
-                          title={`${rm.roomNumber} on ${d}: ${status}${st?.groupCode ? ` [${st.groupCode}]` : ""}${st?.guestName ? ` (${st.guestName})` : ""}${st?.bookingReference ? ` · ${st.bookingReference}` : ""}`}
+                          title={`${rm.roomNumber} on ${d}: ${status}${special ? ` · ${special.label} (${special.clusterTitle})` : ""}${st?.groupCode ? ` [${st.groupCode}]` : ""}${st?.guestName ? ` (${st.guestName})` : ""}${st?.bookingReference ? ` · ${st.bookingReference}` : ""}`}
                           className={`p-1 border border-gray-200 text-center text-[10px] transition-colors ${bgClass}`}
                         >
                           {status === "reserved" ? (
