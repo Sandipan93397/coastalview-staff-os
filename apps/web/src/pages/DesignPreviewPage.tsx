@@ -115,7 +115,7 @@ export const DesignPreviewPage: React.FC = () => {
           <ColourTile title="Floors" icon="🏢" colorHex="#2cbfa3" onClick={() => {}} />
           <ColourTile title="Reports" icon="📊" colorHex="#e2b030" onClick={() => {}} />
           <ColourTile title="Settings" icon="⚙️" colorHex="#8a8a8a" onClick={() => {}} />
-          <ColourTile title="Expenses & P&L" icon="💲" colorHex="#e0607a" onClick={() => {}} />
+          <ColourTile title="Expenses" icon="💲" colorHex="#e0607a" onClick={() => {}} />
         </div>
       </Card>
 

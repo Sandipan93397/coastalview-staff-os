@@ -4,12 +4,10 @@ import {
   ArrowLeft,
   DollarSign,
   Plus,
-  TrendingUp,
+  Lock,
   Receipt,
   FolderKanban,
   Building,
-  Download,
-  FileText,
   Trash2,
   Image as ImageIcon,
   RefreshCw,
@@ -44,26 +42,15 @@ interface ExpenseItem {
   description?: string;
 }
 
-interface MonthlyPnl {
+interface ExpensesSummary {
   month: string;
-  revenue: {
-    accommodationPaise: number;
-    restaurantPaise: number;
-    extrasPaise: number;
-    totalRevenuePaise: number;
-    invoicesCount: number;
-    directPosOrdersCount?: number;
-  };
-  expenses: {
-    totalExpensesPaise: number;
-    count: number;
-    byCategory: { categoryId: string; categoryName: string; amountPaise: number; gstPaise: number; count: number }[];
-  };
-  netProfitPaise: number;
-  gstSummary: {
-    outputGstPaise: number;
-    inputGstPaise: number;
-    netGstPayablePaise: number;
+  totalExpensesPaise: number;
+  count: number;
+  byCategory: { categoryId: string; categoryName: string; amountPaise: number; count: number }[];
+  masked?: {
+    monthlyRevenue?: string;
+    netProfitLoss?: string;
+    netGstPayable?: string;
   };
 }
 
@@ -72,9 +59,9 @@ const formatINR = (paise: number) =>
 
 export default function ExpensesPage() {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"pnl" | "ledger" | "categories" | "vendors">("pnl");
+  const [activeTab, setActiveTab] = useState<"ledger" | "categories" | "vendors">("ledger");
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
-  const [pnl, setPnl] = useState<MonthlyPnl | null>(null);
+  const [summary, setSummary] = useState<ExpensesSummary | null>(null);
   const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
   const [vendors, setVendors] = useState<ExpenseVendor[]>([]);
@@ -113,16 +100,16 @@ export default function ExpensesPage() {
   const fetchAll = async () => {
     setLoading(true);
     try {
-      const [pnlRes, expRes, catRes, vndRes] = await Promise.all([
-        fetch(`/api/v1/expenses/pnl?month=${month}`),
+      const [sumRes, expRes, catRes, vndRes] = await Promise.all([
+        fetch(`/api/v1/expenses/summary?month=${month}`),
         fetch(`/api/v1/expenses?startDate=${month}-01&endDate=${month}-31&categoryId=${categoryFilter}`),
         fetch("/api/v1/expenses/categories"),
         fetch("/api/v1/expenses/vendors")
       ]);
 
-      if (pnlRes.ok) {
-        const d = await pnlRes.json();
-        setPnl(d.pnl);
+      if (sumRes.ok) {
+        const d = await sumRes.json();
+        setSummary(d.summary || null);
       }
       if (expRes.ok) {
         const d = await expRes.json();
@@ -140,7 +127,7 @@ export default function ExpensesPage() {
         setVendors(d.vendors || []);
       }
     } catch {
-      showBanner("err", "Failed to load expenses & P&L data.");
+      showBanner("err", "Failed to load expenses data.");
     } finally {
       setLoading(false);
     }
@@ -283,10 +270,10 @@ export default function ExpensesPage() {
             <div>
               <h1 className="text-lg md:text-2xl font-bold flex items-center gap-2">
                 <DollarSign size={22} className="text-[#e0607a]" />
-                Expenses &amp; Monthly P&amp;L
+                Expenses
               </h1>
               <p className="text-xs text-white/75">
-                Daily expenses, receipt photos, vendors, Profit &amp; Loss, and GST ITC summary
+                Daily expenses, receipt photos, categories &amp; vendors (P&amp;L and GST moved to Reports)
               </p>
             </div>
           </div>
@@ -334,45 +321,38 @@ export default function ExpensesPage() {
         </div>
       )}
 
-      {/* KPI Strip */}
-      {pnl && (
-        <div className="max-w-6xl mx-auto px-4 mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div className="bg-white rounded-xl border border-neutral-200 p-3 shadow-xs">
-            <div className="text-[11px] text-neutral-500 font-semibold uppercase">Monthly Revenue</div>
-            <div className="text-lg md:text-xl font-bold font-mono text-[#14307a] mt-0.5">
-              {formatINR(pnl.revenue.totalRevenuePaise)}
-            </div>
-          </div>
-          <div className="bg-white rounded-xl border border-neutral-200 p-3 shadow-xs">
-            <div className="text-[11px] text-neutral-500 font-semibold uppercase">Total Expenses</div>
-            <div className="text-lg md:text-xl font-bold font-mono text-rose-700 mt-0.5">
-              {formatINR(pnl.expenses.totalExpensesPaise)}
-            </div>
-          </div>
-          <div className="bg-white rounded-xl border border-neutral-200 p-3 shadow-xs">
-            <div className="text-[11px] text-neutral-500 font-semibold uppercase">Net Profit / Loss</div>
-            <div
-              className={`text-lg md:text-xl font-bold font-mono mt-0.5 ${
-                pnl.netProfitPaise >= 0 ? "text-emerald-700" : "text-rose-700"
-              }`}
-            >
-              {formatINR(pnl.netProfitPaise)}
-            </div>
-          </div>
-          <div className="bg-white rounded-xl border border-neutral-200 p-3 shadow-xs">
-            <div className="text-[11px] text-neutral-500 font-semibold uppercase">Net GST Payable</div>
-            <div className="text-lg md:text-xl font-bold font-mono text-amber-700 mt-0.5">
-              {formatINR(pnl.gstSummary.netGstPayablePaise)}
-            </div>
+      {/* KPI Strip: Sales, Profit/Loss, and GST intentionally masked as XXXXX; only Total Expenses shown */}
+      <div className="max-w-6xl mx-auto px-4 mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bg-white rounded-xl border border-neutral-200 p-3 shadow-xs">
+          <div className="text-[11px] text-neutral-500 font-semibold uppercase">Monthly Revenue</div>
+          <div className="text-lg md:text-xl font-bold font-mono text-neutral-400 tracking-widest mt-0.5">
+            ₹ {summary?.masked?.monthlyRevenue || "XXXXX"}
           </div>
         </div>
-      )}
+        <div className="bg-white rounded-xl border border-neutral-200 p-3 shadow-xs">
+          <div className="text-[11px] text-neutral-500 font-semibold uppercase">Total Expenses</div>
+          <div className="text-lg md:text-xl font-bold font-mono text-rose-700 mt-0.5">
+            {formatINR(summary?.totalExpensesPaise || 0)}
+          </div>
+        </div>
+        <div className="bg-white rounded-xl border border-neutral-200 p-3 shadow-xs">
+          <div className="text-[11px] text-neutral-500 font-semibold uppercase">Net Profit / Loss</div>
+          <div className="text-lg md:text-xl font-bold font-mono text-neutral-400 tracking-widest mt-0.5">
+            ₹ {summary?.masked?.netProfitLoss || "XXXXX"}
+          </div>
+        </div>
+        <div className="bg-white rounded-xl border border-neutral-200 p-3 shadow-xs">
+          <div className="text-[11px] text-neutral-500 font-semibold uppercase">Net GST Payable</div>
+          <div className="text-lg md:text-xl font-bold font-mono text-neutral-400 tracking-widest mt-0.5">
+            ₹ {summary?.masked?.netGstPayable || "XXXXX"}
+          </div>
+        </div>
+      </div>
 
       {/* Tabs */}
       <div className="max-w-6xl mx-auto px-4 mt-4">
         <div className="flex overflow-x-auto border-b border-neutral-200 bg-white rounded-t-xl px-2">
           {[
-            { id: "pnl", label: "Monthly P&L & GST", icon: TrendingUp },
             { id: "ledger", label: "Expense Ledger", icon: Receipt },
             { id: "categories", label: "Categories", icon: FolderKanban },
             { id: "vendors", label: "Vendors", icon: Building }
@@ -397,131 +377,50 @@ export default function ExpensesPage() {
         </div>
 
         <div className="bg-white rounded-b-xl border border-t-0 border-neutral-200 p-4 md:p-6 shadow-xs">
-          {/* TAB 1: MONTHLY P&L */}
-          {activeTab === "pnl" && pnl && (
-            <div className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-sm font-bold text-neutral-900">
-                  Profit &amp; Loss Statement ({pnl.month})
-                </h2>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={() => window.open(`/api/v1/expenses/gst-summary/export-csv?month=${month}`, "_blank")}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5"
-                  >
-                    <Download size={14} />
-                    Export GST CSV
-                  </button>
-                  <button
-                    onClick={() => window.open(`/api/v1/expenses/gst-summary/export-pdf?month=${month}`, "_blank")}
-                    className="px-3 py-1.5 bg-[#14307a] hover:bg-[#0f245c] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5"
-                  >
-                    <FileText size={14} />
-                    Export P&amp;L / GST PDF
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                {/* Revenue Breakdown */}
-                <div className="border border-neutral-200 rounded-xl p-4 space-y-2.5">
-                  <b className="text-[#14307a] uppercase tracking-wider block">
-                    Revenue by Category ({pnl.revenue.invoicesCount} invoices
-                    {pnl.revenue.directPosOrdersCount ? ` + ${pnl.revenue.directPosOrdersCount} POS orders` : ""})
-                  </b>
-                  <div className="flex justify-between">
-                    <span>Accommodation (Taxable):</span>
-                    <b className="font-mono">{formatINR(pnl.revenue.accommodationPaise)}</b>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Restaurant &amp; F&amp;B (Taxable — Invoices + Direct POS):</span>
-                    <b className="font-mono">{formatINR(pnl.revenue.restaurantPaise)}</b>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Other / Extras:</span>
-                    <b className="font-mono">{formatINR(pnl.revenue.extrasPaise)}</b>
-                  </div>
-                  <div className="flex justify-between pt-2 border-t border-neutral-200 font-bold text-sm">
-                    <span>Total Revenue (Before GST):</span>
-                    <span className="font-mono text-[#14307a]">{formatINR(pnl.revenue.totalRevenuePaise)}</span>
-                  </div>
-                  <div className="flex justify-between text-[11px] text-neutral-600">
-                    <span>+ Output GST (Invoices + POS):</span>
-                    <span className="font-mono">{formatINR(pnl.gstSummary.outputGstPaise)}</span>
-                  </div>
-                  <div className="flex justify-between text-xs font-bold text-emerald-800 bg-emerald-50 px-2 py-1 rounded">
-                    <span>Gross Total Collected (With GST):</span>
-                    <span className="font-mono">
-                      {formatINR(pnl.revenue.totalRevenuePaise + pnl.gstSummary.outputGstPaise)}
-                    </span>
-                  </div>
-                </div>
-
-                {/* GST Input vs Output */}
-                <div className="border border-neutral-200 rounded-xl p-4 space-y-2.5">
-                  <b className="text-[#14307a] uppercase tracking-wider block">
-                    GST Summary (Output vs Input ITC)
-                  </b>
-                  <div className="flex justify-between">
-                    <span>Output GST (Invoices + Direct POS):</span>
-                    <b className="font-mono">{formatINR(pnl.gstSummary.outputGstPaise)}</b>
-                  </div>
-                  <div className="flex justify-between text-emerald-700">
-                    <span>Less: Input Tax Credit (Paid on Expenses):</span>
-                    <b className="font-mono">-{formatINR(pnl.gstSummary.inputGstPaise)}</b>
-                  </div>
-                  <div className="flex justify-between pt-2 border-t border-neutral-200 font-bold text-sm">
-                    <span>Net GST Payable:</span>
-                    <span className="font-mono text-amber-700">
-                      {formatINR(pnl.gstSummary.netGstPayablePaise)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Expenses by Category */}
-              <div className="border border-neutral-200 rounded-xl overflow-hidden">
-                <div className="bg-neutral-50 px-4 py-2.5 border-b border-neutral-200 text-xs font-bold text-neutral-800">
-                  Expenses by Category ({pnl.expenses.count} entries)
-                </div>
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-neutral-50 text-neutral-500 border-b border-neutral-200">
-                    <tr>
-                      <th className="py-2 px-4">Category</th>
-                      <th className="py-2 px-4 text-center">Entries</th>
-                      <th className="py-2 px-4 text-right">Input GST</th>
-                      <th className="py-2 px-4 text-right">Total Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-neutral-100">
-                    {pnl.expenses.byCategory.map(c => (
-                      <tr key={c.categoryId}>
-                        <td className="py-2.5 px-4 font-semibold">{c.categoryName}</td>
-                        <td className="py-2.5 px-4 text-center font-mono">{c.count}</td>
-                        <td className="py-2.5 px-4 text-right font-mono text-emerald-700">
-                          {formatINR(c.gstPaise)}
-                        </td>
-                        <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-700">
-                          {formatINR(c.amountPaise)}
-                        </td>
-                      </tr>
-                    ))}
-                    {pnl.expenses.byCategory.length === 0 && (
-                      <tr>
-                        <td colSpan={4} className="py-6 text-center text-neutral-400">
-                          No expenses recorded for {pnl.month}.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 2: EXPENSE LEDGER */}
+          {/* TAB 1: EXPENSE LEDGER */}
           {activeTab === "ledger" && (
             <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#f3ece0]/70 border border-[#e1d8c6] rounded-xl px-3.5 py-2.5 text-xs">
+                <div className="flex items-center gap-2 text-[#14307a] font-semibold">
+                  <Lock size={14} />
+                  <span>Profit &amp; Loss Statement and GST Summary are protected inside Reports.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate("/reports?tab=pnl")}
+                  className="text-xs font-bold text-[#14307a] hover:underline cursor-pointer"
+                >
+                  Open P&amp;L in Reports →
+                </button>
+              </div>
+
+              {summary && summary.byCategory.length > 0 && (
+                <div className="border border-neutral-200 rounded-xl overflow-hidden">
+                  <div className="bg-neutral-50 px-4 py-2 border-b border-neutral-200 text-xs font-bold text-neutral-800">
+                    Expenses by Category ({summary.count} entries)
+                  </div>
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-neutral-50 text-neutral-500 border-b border-neutral-200">
+                      <tr>
+                        <th className="py-2 px-4">Category</th>
+                        <th className="py-2 px-4 text-center">Entries</th>
+                        <th className="py-2 px-4 text-right">Total Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100">
+                      {summary.byCategory.map(c => (
+                        <tr key={c.categoryId}>
+                          <td className="py-2 px-4 font-semibold">{c.categoryName}</td>
+                          <td className="py-2 px-4 text-center font-mono">{c.count}</td>
+                          <td className="py-2 px-4 text-right font-mono font-bold text-rose-700">
+                            {formatINR(c.amountPaise)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <select
                   value={categoryFilter}
@@ -575,8 +474,8 @@ export default function ExpensesPage() {
                             {formatINR(exp.amount_paise)}
                           </div>
                           {exp.gst_paise > 0 && (
-                            <div className="text-[10px] font-mono text-emerald-700">
-                              ITC: {formatINR(exp.gst_paise)}
+                            <div className="text-[10px] font-mono text-neutral-400">
+                              GST: ₹ XXXXX
                             </div>
                           )}
                         </div>

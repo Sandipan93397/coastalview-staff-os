@@ -7,6 +7,11 @@ import { createEncryptedBackup, listBackups, restoreEncryptedBackup } from "../.
 import { logAudit } from "../audit/audit.service.js";
 import { generatePdfFromHtml } from "../printing/pdf-generator.service.js";
 import { buildAccountantTaxTreatmentReport } from "../printing/tax-treatment-bill.service.js";
+import {
+  buildMonthlyPnlCsv,
+  buildMonthlyPnlPdfBuffer,
+  resolvePnlMonth
+} from "./pnl-export.service.js";
 import { formatIstDateIso } from "../../utils/ist.js";
 import {
   getReportsLockSettings,
@@ -1401,4 +1406,29 @@ reportsRouter.get("/tax-treatment-summary/export-csv", (req: Request, res: Respo
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="Tax_Treatment_Summary_${fromDate || "all"}_to_${toDate || "all"}.csv"`);
   res.send(CSV_BOM + rows.join("\n"));
+});
+
+// Monthly Profit & Loss Statement & GST ITC Summary (protected by requireReportsUnlocked)
+reportsRouter.get("/pnl", requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const month = resolvePnlMonth(req.query.month);
+  const pnl = db.getMonthlyPnl(month);
+  res.json({ success: true, pnl });
+});
+
+reportsRouter.get("/pnl/export-csv", requireRole(["owner", "manager"]), (req: Request, res: Response) => {
+  const { filename, csv } = buildMonthlyPnlCsv(req.query.month);
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.status(200).send(csv);
+});
+
+reportsRouter.get("/pnl/export-pdf", requireRole(["owner", "manager"]), async (req: Request, res: Response) => {
+  try {
+    const { filename, buffer } = await buildMonthlyPnlPdfBuffer(req.query.month);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.status(200).send(buffer);
+  } catch (err: any) {
+    res.status(500).json({ error: `Failed to generate P&L PDF: ${err.message}` });
+  }
 });

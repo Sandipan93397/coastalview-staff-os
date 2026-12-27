@@ -200,8 +200,27 @@ describe("Reports Lock & Owner Gmail OTP Gate", () => {
       "/api/v1/reports/guest-register",
       "/api/v1/reports/hourly-stays/export-pdf",
       `/api/v1/reports/tax-treatment-summary?fromDate=${todayStr}&toDate=${todayStr}`,
-      "/api/v1/reports/backups"
+      "/api/v1/reports/backups",
+      "/api/v1/reports/pnl",
+      "/api/v1/reports/pnl/export-csv",
+      "/api/v1/reports/pnl/export-pdf",
+      "/api/v1/expenses/pnl",
+      "/api/v1/expenses/gst-summary/export-csv",
+      "/api/v1/expenses/gst-summary/export-pdf"
     ];
+
+    // Expense-only summary remains accessible when Reports is locked, with sales/GST/profit masked
+    const expSummaryRes = await request(app)
+      .get("/api/v1/expenses/summary")
+      .set("Cookie", managerCookie);
+    expect(expSummaryRes.status).toBe(200);
+    expect(expSummaryRes.body.summary.masked).toEqual({
+      monthlyRevenue: "XXXXX",
+      netProfitLoss: "XXXXX",
+      netGstPayable: "XXXXX"
+    });
+    expect(expSummaryRes.body.summary.revenue).toBeUndefined();
+    expect(expSummaryRes.body.summary.gstSummary).toBeUndefined();
 
     for (const endpoint of lockedEndpoints) {
       const res = await request(app).get(endpoint).set("Cookie", managerCookie);

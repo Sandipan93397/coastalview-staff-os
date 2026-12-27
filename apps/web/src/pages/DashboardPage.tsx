@@ -912,7 +912,7 @@ export const DashboardPage: React.FC = () => {
             <ColourTile title="Reports" icon="📊" colorHex="#e2b030" onClick={() => navigate("/reports")} />
             <ColourTile title="Settings" icon="⚙️" colorHex="#8a8a8a" onClick={() => navigate("/settings")} />
             <ColourTile
-              title="Expenses & P&L"
+              title="Expenses"
               icon="💲"
               colorHex="#e0607a"
               onClick={() => navigate("/expenses")}

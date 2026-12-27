@@ -111,7 +111,31 @@ describe("Tile 10: Expenses, Vendors, Monthly P&L & GST Summary Tests", () => {
       expect(audits.length).toBeGreaterThanOrEqual(1);
     });
 
-    it("computes Monthly P&L (Revenue - Expenses = Net Profit) and GST Input vs Output", async () => {
+    it("returns masked expense-only summary (total expenses real; sales/profit/GST hidden as XXXXX)", async () => {
+      const sumRes = await request(app)
+        .get(`/api/v1/expenses/summary?month=${currentMonth}`)
+        .set("Cookie", managerCookie);
+
+      expect(sumRes.status).toBe(200);
+      expect(sumRes.body.summary.totalExpensesPaise).toBe(450000);
+      expect(sumRes.body.summary.count).toBeGreaterThanOrEqual(1);
+      expect(sumRes.body.summary.masked).toEqual({
+        monthlyRevenue: "XXXXX",
+        netProfitLoss: "XXXXX",
+        netGstPayable: "XXXXX"
+      });
+      expect(sumRes.body.summary.revenue).toBeUndefined();
+      expect(sumRes.body.summary.netProfitPaise).toBeUndefined();
+      expect(sumRes.body.summary.gstSummary).toBeUndefined();
+    });
+
+    it("computes Monthly P&L (Revenue - Expenses = Net Profit) and GST Input vs Output in Reports & legacy route", async () => {
+      const repRes = await request(app)
+        .get(`/api/v1/reports/pnl?month=${currentMonth}`)
+        .set("Cookie", managerCookie);
+      expect(repRes.status).toBe(200);
+      expect(repRes.body.pnl.expenses.totalExpensesPaise).toBe(450000);
+
       const res = await request(app)
         .get(`/api/v1/expenses/pnl?month=${currentMonth}`)
         .set("Cookie", managerCookie);
@@ -125,7 +149,14 @@ describe("Tile 10: Expenses, Vendors, Monthly P&L & GST Summary Tests", () => {
       expect(pnl.gstSummary.netGstPayablePaise).toBe(pnl.gstSummary.outputGstPaise - pnl.gstSummary.inputGstPaise);
     });
 
-    it("exports GST Summary CSV and PDF", async () => {
+    it("exports P&L & GST Summary CSV and PDF via Reports and legacy route", async () => {
+      const repCsv = await request(app)
+        .get(`/api/v1/reports/pnl/export-csv?month=${currentMonth}`)
+        .set("Cookie", managerCookie);
+      expect(repCsv.status).toBe(200);
+      expect(repCsv.headers["content-type"]).toContain("text/csv");
+      expect(repCsv.text).toContain("Digha Fuel Station");
+
       const csvRes = await request(app)
         .get(`/api/v1/expenses/gst-summary/export-csv?month=${currentMonth}`)
         .set("Cookie", managerCookie);
@@ -133,6 +164,12 @@ describe("Tile 10: Expenses, Vendors, Monthly P&L & GST Summary Tests", () => {
       expect(csvRes.headers["content-type"]).toContain("text/csv");
       expect(csvRes.text).toContain("Digha Fuel Station");
       expect(csvRes.text).toContain("4500.00");
+
+      const repPdf = await request(app)
+        .get(`/api/v1/reports/pnl/export-pdf?month=${currentMonth}`)
+        .set("Cookie", managerCookie);
+      expect(repPdf.status).toBe(200);
+      expect(repPdf.headers["content-type"]).toContain("application/pdf");
 
       const pdfRes = await request(app)
         .get(`/api/v1/expenses/gst-summary/export-pdf?month=${currentMonth}`)

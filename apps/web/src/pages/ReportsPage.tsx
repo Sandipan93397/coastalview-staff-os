@@ -23,6 +23,7 @@ type ReportTab =
   | "daily"
   | "closing"
   | "total_sales"
+  | "pnl"
   | "checkout_invoices"
   | "gst"
   | "pos"
@@ -35,6 +36,7 @@ const VALID_TABS: ReportTab[] = [
   "daily",
   "closing",
   "total_sales",
+  "pnl",
   "checkout_invoices",
   "gst",
   "pos",
@@ -48,6 +50,7 @@ const TAB_CONFIG: { id: ReportTab; label: string; icon: string }[] = [
   { id: "daily", label: "Daily Flash", icon: "☀️" },
   { id: "closing", label: "Daily Closing", icon: "📑" },
   { id: "total_sales", label: "Total Sales", icon: "💰" },
+  { id: "pnl", label: "Profit & Loss (P&L)", icon: "💹" },
   { id: "checkout_invoices", label: "Checkout Invoices", icon: "🧾" },
   { id: "gst", label: "GST Return (CA Slabs)", icon: "🏛️" },
   { id: "pos", label: "Restaurant & POS", icon: "🍽️" },
@@ -335,6 +338,8 @@ export const ReportsPage: React.FC = () => {
   const [closingReport, setClosingReport] = useState<any | null>(null);
   const [hourlyReport, setHourlyReport] = useState<any>(null);
   const [totalSalesReport, setTotalSalesReport] = useState<any | null>(null);
+  const [pnlMonth, setPnlMonth] = useState<string>(() => getTodayIso().slice(0, 7));
+  const [pnlReport, setPnlReport] = useState<any | null>(null);
   const [checkoutInvoicesReport, setCheckoutInvoicesReport] = useState<any | null>(null);
   const [previewInvoice, setPreviewInvoice] = useState<InvoiceDTO | null>(null);
   const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
@@ -384,6 +389,7 @@ export const ReportsPage: React.FC = () => {
     setClosingReport(null);
     setHourlyReport(null);
     setTotalSalesReport(null);
+    setPnlReport(null);
     setCheckoutInvoicesReport(null);
     setPreviewInvoice(null);
     setSelectedVaultModal(null);
@@ -648,6 +654,14 @@ export const ReportsPage: React.FC = () => {
     if (data) setTotalSalesReport(data.report);
   };
 
+  const fetchPnlReport = async () => {
+    const data = await fetchJson(
+      `/api/v1/reports/pnl?month=${encodeURIComponent(pnlMonth)}`,
+      "Monthly Profit & Loss Statement"
+    );
+    if (data) setPnlReport(data.pnl);
+  };
+
   const fetchCheckoutInvoices = async () => {
     const data = await fetchJson(
       `/api/v1/reports/checkout-invoices?startDate=${startDate}&endDate=${endDate}`,
@@ -677,6 +691,7 @@ export const ReportsPage: React.FC = () => {
     if (activeTab === "daily") fetchFlashReport();
     else if (activeTab === "closing") fetchDailyClosing();
     else if (activeTab === "total_sales") fetchTotalSalesReport();
+    else if (activeTab === "pnl") fetchPnlReport();
     else if (activeTab === "checkout_invoices") fetchCheckoutInvoices();
     else if (activeTab === "gst") fetchGstReport();
     else if (activeTab === "pos") fetchPosReport();
@@ -689,7 +704,7 @@ export const ReportsPage: React.FC = () => {
   useEffect(() => {
     if (lockLoading || lockStatus?.locked !== false) return;
     refreshActiveTab();
-  }, [lockLoading, lockStatus?.locked, activeTab, flashDate, startDate, endDate, registerSearch]);
+  }, [lockLoading, lockStatus?.locked, activeTab, flashDate, startDate, endDate, registerSearch, pnlMonth]);
 
   const filteredCheckoutInvoices = useMemo(() => {
     if (!checkoutInvoicesReport?.invoices) return [];
@@ -1385,6 +1400,186 @@ export const ReportsPage: React.FC = () => {
               </div>
             ) : (
               !loading && <p className="text-xs text-[#6b7468] py-4 text-center">No sales data loaded.</p>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* TAB: MONTHLY PROFIT & LOSS STATEMENT (MOVED FROM EXPENSES BEHIND OTP LOCK) */}
+      {activeTab === "pnl" && (
+        <div className="space-y-4">
+          <Card>
+            <div className="flex justify-between items-center flex-wrap gap-3 mb-4 print:hidden">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-bold text-[#14307a]">Statement Month:</span>
+                <input
+                  type="month"
+                  value={pnlMonth}
+                  onChange={(e) => setPnlMonth(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#d6cbb6] bg-white text-xs font-bold text-[#14307a]"
+                />
+                <Button size="sm" variant="secondary" onClick={fetchPnlReport}>
+                  Refresh
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#2fa36b] hover:bg-[#258255] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/pnl/export-csv?month=${encodeURIComponent(pnlMonth)}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  📥 Export P&amp;L / GST CSV
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className="bg-[#14307a] text-white"
+                  onClick={() =>
+                    window.open(
+                      `/api/v1/reports/pnl/export-pdf?month=${encodeURIComponent(pnlMonth)}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  📄 Export P&amp;L / GST PDF
+                </Button>
+              </div>
+            </div>
+
+            {pnlReport ? (
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <StatTile
+                    label="Monthly Revenue (Excl. GST)"
+                    value={formatPaiseToINR(pnlReport.revenue.totalRevenuePaise)}
+                    subtext={`${pnlReport.revenue.invoicesCount} invoices`}
+                  />
+                  <StatTile
+                    label="Total Operating Expenses"
+                    value={formatPaiseToINR(pnlReport.expenses.totalExpensesPaise)}
+                    subtext={`${pnlReport.expenses.count} expense entries`}
+                  />
+                  <StatTile
+                    label="Net Profit / Loss"
+                    value={formatPaiseToINR(pnlReport.netProfitPaise)}
+                    subtext={pnlReport.netProfitPaise >= 0 ? "Net surplus" : "Net deficit"}
+                    highlight
+                  />
+                  <StatTile
+                    label="Net GST Payable"
+                    value={formatPaiseToINR(pnlReport.gstSummary.netGstPayablePaise)}
+                    subtext={`Output ${formatPaiseToINR(pnlReport.gstSummary.outputGstPaise)} − ITC ${formatPaiseToINR(pnlReport.gstSummary.inputGstPaise)}`}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                  <div className="border border-[#e1d8c6] rounded-xl p-4 space-y-2.5 bg-white">
+                    <b className="text-[#14307a] uppercase tracking-wider block">
+                      Revenue by Category ({pnlReport.revenue.invoicesCount} invoices
+                      {pnlReport.revenue.directPosOrdersCount
+                        ? ` + ${pnlReport.revenue.directPosOrdersCount} POS orders`
+                        : ""}
+                      )
+                    </b>
+                    <div className="flex justify-between">
+                      <span>Accommodation (Taxable):</span>
+                      <b className="font-mono">{formatPaiseToINR(pnlReport.revenue.accommodationPaise)}</b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Restaurant &amp; F&amp;B (Taxable — Invoices + Direct POS):</span>
+                      <b className="font-mono">{formatPaiseToINR(pnlReport.revenue.restaurantPaise)}</b>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Other / Extras:</span>
+                      <b className="font-mono">{formatPaiseToINR(pnlReport.revenue.extrasPaise)}</b>
+                    </div>
+                    <div className="flex justify-between pt-2 border-t border-[#e1d8c6] font-bold text-sm">
+                      <span>Total Revenue (Before GST):</span>
+                      <span className="font-mono text-[#14307a]">
+                        {formatPaiseToINR(pnlReport.revenue.totalRevenuePaise)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-[11px] text-[#6b7468]">
+                      <span>+ Output GST (Invoices + POS):</span>
+                      <span className="font-mono">{formatPaiseToINR(pnlReport.gstSummary.outputGstPaise)}</span>
+                    </div>
+                    <div className="flex justify-between text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1.5 rounded">
+                      <span>Gross Total Collected (With GST):</span>
+                      <span className="font-mono">
+                        {formatPaiseToINR(
+                          pnlReport.revenue.totalRevenuePaise + pnlReport.gstSummary.outputGstPaise
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="border border-[#e1d8c6] rounded-xl p-4 space-y-2.5 bg-white">
+                    <b className="text-[#14307a] uppercase tracking-wider block">
+                      GST Summary (Output vs Input ITC)
+                    </b>
+                    <div className="flex justify-between">
+                      <span>Output GST (Invoices + Direct POS):</span>
+                      <b className="font-mono">{formatPaiseToINR(pnlReport.gstSummary.outputGstPaise)}</b>
+                    </div>
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Less: Input Tax Credit (Paid on Expenses):</span>
+                      <b className="font-mono">-{formatPaiseToINR(pnlReport.gstSummary.inputGstPaise)}</b>
+                    </div>
+                    <div className="flex justify-between pt-2 border-t border-[#e1d8c6] font-bold text-sm">
+                      <span>Net GST Payable:</span>
+                      <span className="font-mono text-amber-700">
+                        {formatPaiseToINR(pnlReport.gstSummary.netGstPayablePaise)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="border border-[#e1d8c6] rounded-xl overflow-hidden">
+                  <div className="bg-[#f3ece0] px-4 py-2.5 border-b border-[#e1d8c6] text-xs font-bold text-[#14307a]">
+                    Expenses by Category ({pnlReport.expenses.count} entries) — {pnlReport.month}
+                  </div>
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#14307a] text-white">
+                      <tr>
+                        <th className="py-2 px-4">Category</th>
+                        <th className="py-2 px-4 text-center">Entries</th>
+                        <th className="py-2 px-4 text-right">Input GST</th>
+                        <th className="py-2 px-4 text-right">Total Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-200 bg-white">
+                      {pnlReport.expenses.byCategory.map((c: any) => (
+                        <tr key={c.categoryId}>
+                          <td className="py-2.5 px-4 font-semibold">{c.categoryName}</td>
+                          <td className="py-2.5 px-4 text-center font-mono">{c.count}</td>
+                          <td className="py-2.5 px-4 text-right font-mono text-emerald-700">
+                            {formatPaiseToINR(c.gstPaise)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-700">
+                            {formatPaiseToINR(c.amountPaise)}
+                          </td>
+                        </tr>
+                      ))}
+                      {pnlReport.expenses.byCategory.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="py-6 text-center text-[#6b7468]">
+                            No expenses recorded for {pnlReport.month}.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              !loading && <p className="text-xs text-[#6b7468] py-4 text-center">No P&amp;L data loaded.</p>
             )}
           </Card>
         </div>
