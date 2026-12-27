@@ -135,6 +135,13 @@ settingsRouter.put("/", requireAuth, checkSettingsAccess, async (req: Request, r
     "gst_composition_disclaimer"
   ];
 
+  const reportsLockKeys = ["reports_lock_settings", "reports_unlock_sessions"];
+  if (Object.keys(settings).some(k => reportsLockKeys.includes(k))) {
+    return res.status(403).json({
+      error: "Forbidden. Reports security lock settings can only be changed by the Owner via /api/v1/reports/lock-settings."
+    });
+  }
+
   const hasRestrictedKeys = Object.keys(settings).some(k => restrictedKeys.includes(k));
   if (hasRestrictedKeys) {
     if (req.user?.role !== "owner") {

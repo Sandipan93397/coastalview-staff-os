@@ -185,6 +185,32 @@ export interface SettlementBillRecord {
   created_at: string;
 }
 
+export interface ReportsOtpChallengeRecord {
+  id: string;
+  session_id: string;
+  requested_by_user_id: string;
+  channel: string;
+  destination_masked: string;
+  code_hash: string;
+  salt: string;
+  attempts: number;
+  max_attempts: number;
+  expires_at: string;
+  resend_available_at: string;
+  consumed_at?: string | null;
+  invalidated_at?: string | null;
+  created_at: string;
+}
+
+export interface ReportsUnlockSessionRecord {
+  id: string;
+  session_id: string;
+  user_id: string;
+  unlocked_by_challenge_id: string;
+  unlocked_until: string;
+  created_at: string;
+}
+
 export interface CheckoutInvoiceRecord {
   id: string;
   invoice_id: string;
@@ -1285,6 +1311,8 @@ export interface DatabaseState {
   roomBlocks: RoomBlockRecord[];
   calendarAlerts: CalendarAlertRecord[];
   emailLogs: EmailLogRecord[];
+  reportsOtpChallenges?: ReportsOtpChallengeRecord[];
+  reportsUnlockSessions?: ReportsUnlockSessionRecord[];
   kots: any[];
   orderStatusHistory: any[];
   whatsappTemplates?: WhatsAppTemplateRecord[];
@@ -1511,6 +1539,8 @@ export class MemoryDbClient {
     roomBlocks: [],
     calendarAlerts: [],
     emailLogs: [],
+    reportsOtpChallenges: [],
+    reportsUnlockSessions: [],
     kots: [],
     orderStatusHistory: [],
     guestPortalSessions: [],
@@ -2368,6 +2398,7 @@ export class MemoryDbClient {
   revokeUserSessionsForDevice(userId: string, deviceKey: string): number {
     let count = 0;
     const rawId = deviceKey.startsWith("dev:") ? deviceKey.slice(4) : deviceKey;
+    const revokedIds = new Set<string>();
     for (const s of this.data.userSessions) {
       if (
         s.user_id === userId &&
@@ -2375,11 +2406,24 @@ export class MemoryDbClient {
         (s.device_key === deviceKey || s.device_id === rawId || s.device_id === deviceKey)
       ) {
         s.is_revoked = true;
+        revokedIds.add(s.id);
         count += 1;
       }
     }
-    if (count > 0) this.save();
+    if (revokedIds.size > 0) {
+      this.clearReportsUnlockForSessions(revokedIds);
+      this.save();
+    }
     return count;
+  }
+
+  private clearReportsUnlockForSessions(sessionIds: Set<string>): void {
+    if (this.data.reportsUnlockSessions) {
+      this.data.reportsUnlockSessions = this.data.reportsUnlockSessions.filter(r => !sessionIds.has(r.session_id));
+    }
+    if (this.data.reportsOtpChallenges) {
+      this.data.reportsOtpChallenges = this.data.reportsOtpChallenges.filter(c => !sessionIds.has(c.session_id));
+    }
   }
   getStaffPushDevices(): any[] {
     if (!(this.data as any).staffPushDevices) {
@@ -2403,15 +2447,21 @@ export class MemoryDbClient {
     const session = this.data.userSessions.find(s => s.id === sessionId);
     if (session) {
       session.is_revoked = true;
+      this.clearReportsUnlockForSessions(new Set([sessionId]));
       this.save();
     }
   }
   revokeUserSessions(userId: string) {
+    const revokedIds = new Set<string>();
     this.data.userSessions.forEach(s => {
       if (s.user_id === userId) {
         s.is_revoked = true;
+        revokedIds.add(s.id);
       }
     });
+    if (revokedIds.size > 0) {
+      this.clearReportsUnlockForSessions(revokedIds);
+    }
     this.save();
   }
 
@@ -4507,6 +4557,8 @@ export class MemoryDbClient {
       roomBlocks: [],
       calendarAlerts: [],
       emailLogs: [],
+      reportsOtpChallenges: [],
+      reportsUnlockSessions: [],
       kots: [],
       orderStatusHistory: [],
       guestPortalSessions: [],

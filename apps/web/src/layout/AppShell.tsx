@@ -211,13 +211,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <span>Invoice Gen</span>
             </Link>
           )}
-          <Link
-            to="/reports"
-            className="bg-white border border-[#14307a] text-[#14307a] hover:bg-[#14307a]/5 px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1 min-h-[36px]"
-          >
-            <span>📊</span>
-            <span>Reports</span>
-          </Link>
+          {user && ["owner", "manager"].includes(user.role) && (
+            <Link
+              to="/reports"
+              className="bg-white border border-[#14307a] text-[#14307a] hover:bg-[#14307a]/5 px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1 min-h-[36px]"
+            >
+              <span>📊</span>
+              <span>Reports</span>
+            </Link>
+          )}
           {user && ["owner", "manager"].includes(user.role) && (
             <Link
               to="/alarm-log"

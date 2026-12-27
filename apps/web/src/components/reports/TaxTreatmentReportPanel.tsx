@@ -5,12 +5,13 @@ import { Download } from "lucide-react";
 interface Props {
   fromDate: string;
   toDate: string;
+  onLocked?: () => void;
 }
 
 const fmtINR = (paise: number) =>
   `₹${(Number(paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export const TaxTreatmentReportPanel: React.FC<Props> = ({ fromDate, toDate }) => {
+export const TaxTreatmentReportPanel: React.FC<Props> = ({ fromDate, toDate, onLocked }) => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
@@ -18,6 +19,11 @@ export const TaxTreatmentReportPanel: React.FC<Props> = ({ fromDate, toDate }) =
     setLoading(true);
     try {
       const res = await fetch(`/api/v1/reports/tax-treatment-summary?fromDate=${fromDate}&toDate=${toDate}`);
+      if (res.status === 423) {
+        setData(null);
+        onLocked?.();
+        return;
+      }
       if (res.ok) setData(await res.json());
     } finally {
       setLoading(false);

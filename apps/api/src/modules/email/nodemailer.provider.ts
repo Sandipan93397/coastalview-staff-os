@@ -90,8 +90,8 @@ export class NodemailerProvider implements MailProvider {
       };
     }
 
-    // Dry Run Mode
-    if (config.EMAIL_DRY_RUN) {
+    // Dry Run Mode (or automated test suite — never send real SMTP emails to test fixtures)
+    if (config.EMAIL_DRY_RUN || config.NODE_ENV === "test") {
       console.log(`[EMAIL DRY-RUN] Dispatched to ${maskEmail(options.to)} | Subject: ${options.subject}`);
       this.lastSuccessAt = new Date().toISOString();
       return {

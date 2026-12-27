@@ -23,6 +23,7 @@ All production secrets live exclusively in `/etc/coastalview/*.env` (`chown root
 | `DATA_FILE` | No | **Must be unset in production** (startup fails if set) | *(unset)* |
 | `SMTP_HOST` / `PORT` / `SECURE` | No | Outbound mail server (catchers rejected in production) | `smtp.gmail.com` / `465` / `true` |
 | `SMTP_USER` / `SMTP_PASS` | **Yes** | Outbound SMTP credentials | `bookings@hotelcoastalview.online` / `<APP_PASS>` |
+| `REPORTS_OWNER_EMAIL` | No | Owner Gmail address receiving Reports unlock OTPs | `owner@gmail.com` |
 | `FIREBASE_SERVICE_ACCOUNT_PATH` | **Yes** | Path to Firebase Admin JSON (`/etc/coastalview/...`, `chmod 600`) | `/etc/coastalview/firebase-service-account.json` |
 | `RAZORPAY_KEY_ID` / `SECRET` / `WEBHOOK_SECRET` | **Yes** | Payment gateway & webhook signature verification | `<RAZORPAY_LIVE_*>` |
 | `SENTRY_DSN` | **Yes** | Error & performance monitoring DSN | `https://<key>@sentry.io/<id>` |

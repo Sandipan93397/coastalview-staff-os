@@ -53,7 +53,8 @@ const EnvSchema = z.object({
   MAIL_REPLY_TO: z.string().default("bookings@hotelcoastalview.online"),
   EMAIL_DAILY_CAP: z.coerce.number().default(500),
   EMAIL_RATE_PER_SECOND: z.coerce.number().default(2),
-  EMAIL_DRY_RUN: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false)
+  EMAIL_DRY_RUN: z.preprocess(val => val === "true" || val === true, z.boolean()).default(false),
+  REPORTS_OWNER_EMAIL: z.string().optional()
 });
 
 const parsed = EnvSchema.parse(process.env);

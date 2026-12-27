@@ -8,6 +8,16 @@ import { logAudit } from "../audit/audit.service.js";
 import { generatePdfFromHtml } from "../printing/pdf-generator.service.js";
 import { buildAccountantTaxTreatmentReport } from "../printing/tax-treatment-bill.service.js";
 import { formatIstDateIso } from "../../utils/ist.js";
+import {
+  getReportsLockSettings,
+  getReportsLockStatus,
+  lockReportsForSession,
+  requestReportsUnlockOtp,
+  requireReportsUnlocked,
+  updateReportsLockSettings,
+  verifyOwnerAuthForLockSettings,
+  verifyReportsUnlockOtp
+} from "./reports-lock.service.js";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
@@ -51,6 +61,52 @@ export const reportsRouter = Router();
 // Require authenticated user with REPORTS_VIEW permission
 reportsRouter.use(requireAuth);
 reportsRouter.use(requirePermission(PermissionCode.REPORTS_VIEW));
+
+// 0. Reports OTP Lock Status, Unlock, Lock & Owner Settings
+reportsRouter.get("/lock-status", (req: Request, res: Response) => {
+  res.json({ success: true, ...getReportsLockStatus(req, db, Date.now()) });
+});
+
+reportsRouter.post("/unlock/request-otp", async (req: Request, res: Response) => {
+  const result = await requestReportsUnlockOtp(req);
+  res.status(result.statusCode).json(result.body);
+});
+
+reportsRouter.post("/unlock/verify-otp", async (req: Request, res: Response) => {
+  const result = await verifyReportsUnlockOtp(req, req.body?.otp);
+  res.status(result.statusCode).json(result.body);
+});
+
+reportsRouter.post("/lock", async (req: Request, res: Response) => {
+  await lockReportsForSession(req, db);
+  res.json({ success: true, ...getReportsLockStatus(req, db, Date.now()) });
+});
+
+reportsRouter.get("/lock-settings", requireRole(["owner"]), (_req: Request, res: Response) => {
+  res.json({ success: true, settings: getReportsLockSettings(db) });
+});
+
+reportsRouter.put("/lock-settings", requireRole(["owner"]), async (req: Request, res: Response) => {
+  const { currentPassword, totpCode, enabled, ownerEmail, unlockDurationMinutes, requireOtpForOwnerToo } = req.body || {};
+  const authCheck = await verifyOwnerAuthForLockSettings(req.user!.id, { currentPassword, totpCode }, db);
+  if (!authCheck.ok) {
+    return res.status(401).json({ error: authCheck.error });
+  }
+  const updated = updateReportsLockSettings(
+    { enabled, ownerEmail, unlockDurationMinutes, requireOtpForOwnerToo },
+    req.user!.id,
+    db
+  );
+  if (!updated.success) {
+    return res.status(400).json({ error: updated.error });
+  }
+  db.save();
+  await flushPostgresWrites(db, { timeoutMs: 2_000 }).catch(() => {});
+  res.json({ success: true, settings: updated.settings });
+});
+
+// Enforce Owner OTP unlock before ANY report data, CSV, PDF, vault image, or backup endpoint
+reportsRouter.use(requireReportsUnlocked);
 
 // 1. Daily Manager Flash Report
 reportsRouter.get("/daily-flash", (req: Request, res: Response) => {

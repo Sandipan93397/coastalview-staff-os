@@ -2063,6 +2063,27 @@ export * from "./group-bookings-v2.js";
 export * from "./tax/gst-rules.js";
 export * from "./calendar-2027.js";
 
+export type ReportsOtpChannel = "gmail";
+
+export interface ReportsLockSettingsDTO {
+  enabled: boolean;
+  channel: ReportsOtpChannel;
+  ownerEmail: string;
+  unlockDurationMinutes: number;
+  requireOtpForOwnerToo: boolean;
+}
+
+export interface ReportsLockStatusDTO {
+  enabled: boolean;
+  locked: boolean;
+  unlockedUntil: string | null;
+  channel: ReportsOtpChannel;
+  maskedDestination: string;
+  hasActiveChallenge: boolean;
+  challengeExpiresAt: string | null;
+  resendAvailableAt: string | null;
+}
+
 /**
  * Formats a restaurant table identifier for display.
  * Numeric identifiers ("1", "1A") get "Table " and "MC-*" becomes "Mocktail Counter *",

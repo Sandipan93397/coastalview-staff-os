@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { useAuth } from "../context/AuthContext";
@@ -10,7 +10,8 @@ import { RoutingSettingsTab } from "../components/settings/RoutingSettingsTab";
 import { TaxTreatmentWizardTab } from "../components/settings/TaxTreatmentWizardTab";
 import {
   GstTaxCategory,
-  AccommodationSlabRule
+  AccommodationSlabRule,
+  ReportsLockSettingsDTO
 } from "@coastal-view/shared";
 import {
   Building,
@@ -47,9 +48,85 @@ export const SettingsPage: React.FC = () => {
   const isManager = user?.role === "manager";
   const isReception = user?.role === "reception";
 
+  const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<string>("hotel_profile");
   const [hourlySettings, setHourlySettings] = useState<any>(null);
   const [hourlySaving, setHourlySaving] = useState(false);
+
+  // Owner-only Reports Lock & Gmail OTP Settings
+  const [reportsLockSettings, setReportsLockSettings] = useState<ReportsLockSettingsDTO | null>(null);
+  const [reportsLockLoading, setReportsLockLoading] = useState(false);
+  const [reportsLockSaving, setReportsLockSaving] = useState(false);
+  const [reportsLockPassword, setReportsLockPassword] = useState("");
+  const [reportsLockTotp, setReportsLockTotp] = useState("");
+  const [reportsLockMsg, setReportsLockMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!isOwner) {
+      setReportsLockSettings(null);
+      return;
+    }
+    setReportsLockLoading(true);
+    fetch("/api/v1/reports/lock-settings")
+      .then(async (r) => {
+        const d = await r.json().catch(() => null);
+        if (r.ok && d?.settings) {
+          setReportsLockSettings(d.settings);
+        }
+      })
+      .catch(() => {})
+      .finally(() => setReportsLockLoading(false));
+  }, [isOwner]);
+
+  const handleSaveReportsLockSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reportsLockSettings || !isOwner) return;
+    setReportsLockMsg(null);
+    if (!reportsLockPassword.trim() && !reportsLockTotp.trim()) {
+      setReportsLockMsg({
+        ok: false,
+        text: "Enter your Owner password or 6-digit 2FA TOTP code to confirm this security change."
+      });
+      return;
+    }
+    setReportsLockSaving(true);
+    try {
+      const res = await fetch("/api/v1/reports/lock-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: reportsLockSettings.enabled,
+          ownerEmail: reportsLockSettings.ownerEmail,
+          unlockDurationMinutes: reportsLockSettings.unlockDurationMinutes,
+          requireOtpForOwnerToo: reportsLockSettings.requireOtpForOwnerToo,
+          currentPassword: reportsLockPassword.trim() || undefined,
+          totpCode: reportsLockTotp.trim() || undefined
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.settings) {
+        setReportsLockMsg({
+          ok: false,
+          text: data?.error || "Failed to update Reports Lock settings."
+        });
+        return;
+      }
+      setReportsLockSettings(data.settings);
+      setReportsLockPassword("");
+      setReportsLockTotp("");
+      setReportsLockMsg({
+        ok: true,
+        text: "Reports Security Lock settings updated successfully."
+      });
+    } catch {
+      setReportsLockMsg({
+        ok: false,
+        text: "Network error while saving Reports Security Lock settings."
+      });
+    } finally {
+      setReportsLockSaving(false);
+    }
+  };
 
   useEffect(() => {
     fetch("/api/v1/settings/hourly-stay")
@@ -388,6 +465,9 @@ export const SettingsPage: React.FC = () => {
     { id: "guest_portal", label: "Guest Portal", icon: Smartphone, badge: "" },
     { id: "compliance", label: "Compliance", icon: Scale, badge: "Legal" },
     { id: "notifications", label: "Notifications & Alarms", icon: Bell, badge: "" },
+    ...(isOwner
+      ? [{ id: "reports_security", label: "Reports Lock & OTP", icon: Lock, badge: "Owner" }]
+      : []),
     { id: "routing", label: "Routing", icon: Users, badge: "Smart" },
     { id: "staff_roles", label: "Staff & Roles", icon: Users, badge: "Link" },
     { id: "integrations", label: "Integrations", icon: Cable, badge: "Status" },
@@ -400,6 +480,13 @@ export const SettingsPage: React.FC = () => {
     const q = searchQuery.toLowerCase();
     return tabs.filter((t) => t.label.toLowerCase().includes(q));
   }, [searchQuery, tabs]);
+
+  useEffect(() => {
+    const requestedTab = searchParams.get("tab");
+    if (requestedTab && tabs.some((t) => t.id === requestedTab)) {
+      setActiveTab(requestedTab);
+    }
+  }, [searchParams, isOwner, isManager]);
 
   if (isReception && activeTab !== "hotel_profile" && activeTab !== "restaurant" && activeTab !== "hourly_stay") {
     setActiveTab("hotel_profile");
@@ -1589,6 +1676,181 @@ export const SettingsPage: React.FC = () => {
                         </div>
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* 11B. REPORTS LOCK & OWNER GMAIL OTP (OWNER ONLY) */}
+                {activeTab === "reports_security" && isOwner && (
+                  <div className="space-y-4">
+                    <div className="p-4 rounded-xl bg-[#f3ece0]/70 border border-[#e1d8c6] flex items-start gap-3">
+                      <div className="p-2.5 rounded-lg bg-[#14307a] text-white shrink-0">
+                        <Lock size={18} />
+                      </div>
+                      <div className="space-y-1">
+                        <h4 className="text-sm font-black text-[#14307a]">
+                          Reports Section Lock &amp; Owner Gmail OTP
+                        </h4>
+                        <p className="text-xs text-[#6b7468]">
+                          When enabled, nobody (including staff, or even Owner if required below) can view or export any financial report, GST return, guest register, or invoice backup until they verify a 6-digit One-Time Password sent to your Owner Gmail.
+                        </p>
+                      </div>
+                    </div>
+
+                    {reportsLockLoading || !reportsLockSettings ? (
+                      <div className="p-4 text-xs text-[#6b7468]">Loading Reports Security Lock configuration...</div>
+                    ) : (
+                      <form onSubmit={handleSaveReportsLockSettings} className="space-y-4">
+                        {reportsLockMsg && (
+                          <div
+                            className={`px-3.5 py-2.5 rounded-xl text-xs font-medium border ${
+                              reportsLockMsg.ok
+                                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                                : "bg-rose-50 border-rose-200 text-rose-800"
+                            }`}
+                          >
+                            {reportsLockMsg.text}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <label className="flex items-start gap-2.5 p-3.5 rounded-xl border border-[#e1d8c6] bg-white cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={reportsLockSettings.enabled}
+                              onChange={(e) =>
+                                setReportsLockSettings((prev) =>
+                                  prev ? { ...prev, enabled: e.target.checked } : prev
+                                )
+                              }
+                              className="mt-0.5 rounded border-gray-300 text-[#14307a]"
+                            />
+                            <div>
+                              <div className="text-xs font-bold text-[#14307a]">
+                                Lock Reports Section with OTP
+                              </div>
+                              <div className="text-[11px] text-[#6b7468]">
+                                Blocks all `/reports` tabs and report exports until OTP verification succeeds.
+                              </div>
+                            </div>
+                          </label>
+
+                          <label className="flex items-start gap-2.5 p-3.5 rounded-xl border border-[#e1d8c6] bg-white cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={reportsLockSettings.requireOtpForOwnerToo}
+                              onChange={(e) =>
+                                setReportsLockSettings((prev) =>
+                                  prev ? { ...prev, requireOtpForOwnerToo: e.target.checked } : prev
+                                )
+                              }
+                              className="mt-0.5 rounded border-gray-300 text-[#14307a]"
+                            />
+                            <div>
+                              <div className="text-xs font-bold text-[#14307a]">
+                                Require OTP for Owner Sessions Too
+                              </div>
+                              <div className="text-[11px] text-[#6b7468]">
+                                Recommended: protects financial data even if the Owner leaves a signed-in terminal unattended.
+                              </div>
+                            </div>
+                          </label>
+
+                          <div>
+                            <label className="block text-xs font-semibold text-gray-700 mb-1">
+                              Owner Gmail Address (OTP Recipient)
+                            </label>
+                            <input
+                              type="email"
+                              required
+                              value={reportsLockSettings.ownerEmail}
+                              onChange={(e) =>
+                                setReportsLockSettings((prev) =>
+                                  prev ? { ...prev, ownerEmail: e.target.value } : prev
+                                )
+                              }
+                              placeholder="owner@gmail.com"
+                              className="w-full text-xs p-2 border rounded-md"
+                            />
+                            <p className="text-[11px] text-gray-500 mt-1">
+                              Every 6-digit Reports OTP is emailed only to this Owner address.
+                            </p>
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-semibold text-gray-700 mb-1">
+                              Session Unlock Duration (Minutes)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={480}
+                              value={reportsLockSettings.unlockDurationMinutes}
+                              onChange={(e) =>
+                                setReportsLockSettings((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        unlockDurationMinutes: Math.max(
+                                          1,
+                                          Math.min(480, Number(e.target.value) || 15)
+                                        )
+                                      }
+                                    : prev
+                                )
+                              }
+                              className="w-full text-xs p-2 border rounded-md"
+                            />
+                            <p className="text-[11px] text-gray-500 mt-1">
+                              Reports automatically re-lock after this many minutes (1 to 480 min).
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-amber-950">
+                            <ShieldCheck size={15} className="text-amber-700" />
+                            <span>Owner Authorization Required to Save Changes</span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-gray-700 mb-1">
+                                Owner Password
+                              </label>
+                              <input
+                                type="password"
+                                autoComplete="current-password"
+                                placeholder="Enter current Owner password"
+                                value={reportsLockPassword}
+                                onChange={(e) => setReportsLockPassword(e.target.value)}
+                                className="w-full text-xs p-2 border rounded-md bg-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-gray-700 mb-1">
+                                Or 6-Digit 2FA TOTP Code (if 2FA enabled)
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={6}
+                                placeholder="Optional 6-digit 2FA code"
+                                value={reportsLockTotp}
+                                onChange={(e) =>
+                                  setReportsLockTotp(e.target.value.replace(/\D/g, "").slice(0, 6))
+                                }
+                                className="w-full text-xs p-2 border rounded-md bg-white font-mono"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex justify-end">
+                            <Button type="submit" disabled={reportsLockSaving}>
+                              <Save size={14} className="mr-1.5" />
+                              {reportsLockSaving ? "Saving..." : "Save Reports Lock Settings"}
+                            </Button>
+                          </div>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 )}
 

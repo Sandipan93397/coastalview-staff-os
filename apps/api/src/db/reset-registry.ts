@@ -77,6 +77,8 @@ export const RESET_REGISTRY: ResetRegistryEntry[] = [
 
   // ======================== SESSIONS & AUTH LOGS (CLEAR) ========================
   { jsonKey: "userSessions", pgTable: "user_sessions", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90, note: "End all sessions so everyone signs in again" },
+  { jsonKey: "reportsOtpChallenges", pgTable: null, defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90 },
+  { jsonKey: "reportsUnlockSessions", pgTable: null, defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90 },
   { jsonKey: "loginAttempts", pgTable: "login_attempts", defaultAction: "CLEAR", guestsPresetAction: "CLEAR", factoryPresetAction: "CLEAR", deleteOrder: 90 },
 
   // ======================== GUESTS & ID DOCUMENTS (CLEAR in keep-setup, KEEP in keep-setup-and-guests) ========================

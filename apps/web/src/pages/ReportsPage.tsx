@@ -7,12 +7,14 @@ import { Dialog } from "../components/ui/Dialog";
 import { StatTile } from "../components/ui/Tiles";
 import { TaxTreatmentReportPanel } from "../components/reports/TaxTreatmentReportPanel";
 import { InvoicePreviewModal } from "../components/ui/InvoicePreviewModal";
+import { Lock, Mail, ShieldCheck, KeyRound, Clock } from "lucide-react";
 import {
   DailyCollectionEntryDTO,
   DailyFlashReportDTO,
   GstComplianceReportDTO,
   PosAnalyticsDTO,
   InvoiceDTO,
+  ReportsLockStatusDTO,
   formatPaiseToINR,
   formatTableLabel
 } from "@coastal-view/shared";
@@ -361,11 +363,214 @@ export const ReportsPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Reports Lock (Owner Gmail OTP Gate)
+  const [lockStatus, setLockStatus] = useState<ReportsLockStatusDTO | null>(null);
+  const [lockLoading, setLockLoading] = useState<boolean>(true);
+  const [otpSending, setOtpSending] = useState<boolean>(false);
+  const [otpVerifying, setOtpVerifying] = useState<boolean>(false);
+  const [lockBusy, setLockBusy] = useState<boolean>(false);
+  const [otpCode, setOtpCode] = useState<string>("");
+  const [otpFeedback, setOtpFeedback] = useState<string | null>(null);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  const clearCachedReports = () => {
+    setFlashReport(null);
+    setGstReport(null);
+    setPosReport(null);
+    setGuestRegister([]);
+    setOutstandingReport(null);
+    setVoidsReport(null);
+    setClosingReport(null);
+    setHourlyReport(null);
+    setTotalSalesReport(null);
+    setCheckoutInvoicesReport(null);
+    setPreviewInvoice(null);
+    setSelectedVaultModal(null);
+    setErrorMsg(null);
+  };
+
+  const fetchLockStatus = async () => {
+    setLockLoading(true);
+    try {
+      const res = await fetch("/api/v1/reports/lock-status");
+      const data = await res.json().catch(() => null);
+      if (res.ok && data) {
+        setLockStatus(data);
+        if (data.locked) {
+          clearCachedReports();
+        }
+      } else {
+        setLockStatus({
+          enabled: true,
+          locked: true,
+          unlockedUntil: null,
+          channel: "gmail",
+          maskedDestination: "Owner Gmail",
+          hasActiveChallenge: false,
+          challengeExpiresAt: null,
+          resendAvailableAt: null
+        });
+        setOtpError(data?.error || "Unable to verify Reports security lock status.");
+      }
+    } catch {
+      setLockStatus({
+        enabled: true,
+        locked: true,
+        unlockedUntil: null,
+        channel: "gmail",
+        maskedDestination: "Owner Gmail",
+        hasActiveChallenge: false,
+        challengeExpiresAt: null,
+        resendAvailableAt: null
+      });
+      setOtpError("Network error while checking Reports security lock.");
+    } finally {
+      setLockLoading(false);
+    }
+  };
+
+  const handleSessionLocked = (nextStatus?: ReportsLockStatusDTO) => {
+    clearCachedReports();
+    setOtpCode("");
+    if (nextStatus) {
+      setLockStatus(nextStatus);
+    } else {
+      void fetchLockStatus();
+    }
+  };
+
+  useEffect(() => {
+    void fetchLockStatus();
+  }, []);
+
+  useEffect(() => {
+    const needsTicker =
+      Boolean(lockStatus?.hasActiveChallenge) ||
+      Boolean(lockStatus && !lockStatus.locked && lockStatus.unlockedUntil);
+    if (!needsTicker) return;
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [lockStatus?.hasActiveChallenge, lockStatus?.locked, lockStatus?.unlockedUntil]);
+
+  useEffect(() => {
+    if (
+      lockStatus &&
+      !lockStatus.locked &&
+      lockStatus.unlockedUntil &&
+      nowTick >= new Date(lockStatus.unlockedUntil).getTime()
+    ) {
+      handleSessionLocked({
+        ...lockStatus,
+        locked: true,
+        unlockedUntil: null
+      });
+      setOtpFeedback(null);
+      setOtpError("Your Reports unlock session expired. Request a new OTP to continue.");
+      void fetchLockStatus();
+    }
+  }, [nowTick, lockStatus]);
+
+  const handleRequestOtp = async () => {
+    setOtpSending(true);
+    setOtpError(null);
+    setOtpFeedback(null);
+    try {
+      const res = await fetch("/api/v1/reports/unlock/request-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setOtpError(data?.error || "Failed to send OTP to Owner Gmail.");
+        if (res.status === 429) {
+          void fetchLockStatus();
+        }
+        return;
+      }
+      if (data.alreadyUnlocked && data.lockStatus) {
+        setLockStatus(data.lockStatus);
+        return;
+      }
+      setOtpFeedback(data.message || `One-time password sent to ${data.maskedDestination || "Owner Gmail"}.`);
+      setLockStatus((prev) => ({
+        enabled: prev?.enabled ?? true,
+        locked: true,
+        unlockedUntil: null,
+        channel: "gmail",
+        maskedDestination: data.maskedDestination || prev?.maskedDestination || "Owner Gmail",
+        hasActiveChallenge: true,
+        challengeExpiresAt: data.expiresAt || prev?.challengeExpiresAt || null,
+        resendAvailableAt: data.resendAvailableAt || prev?.resendAvailableAt || null
+      }));
+    } catch {
+      setOtpError("Network error while requesting OTP.");
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = otpCode.replace(/\s+/g, "");
+    if (!/^\d{6}$/.test(cleaned)) {
+      setOtpError("Enter the 6-digit OTP sent to the Owner's Gmail.");
+      return;
+    }
+    setOtpVerifying(true);
+    setOtpError(null);
+    try {
+      const res = await fetch("/api/v1/reports/unlock/verify-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ otp: cleaned })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.lockStatus) {
+        setOtpError(data?.error || "Invalid or expired OTP.");
+        return;
+      }
+      setOtpCode("");
+      setOtpFeedback(null);
+      setLockStatus(data.lockStatus);
+    } catch {
+      setOtpError("Network error while verifying OTP.");
+    } finally {
+      setOtpVerifying(false);
+    }
+  };
+
+  const handleLockNow = async () => {
+    setLockBusy(true);
+    try {
+      const res = await fetch("/api/v1/reports/lock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      });
+      const data = await res.json().catch(() => null);
+      setOtpFeedback(null);
+      setOtpError(null);
+      handleSessionLocked(data?.locked !== undefined ? data : undefined);
+    } catch {
+      handleSessionLocked();
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
   const fetchJson = async (url: string, label: string) => {
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await fetch(url);
+      if (res.status === 423) {
+        const lockBody = await res.json().catch(() => ({}));
+        setOtpError(lockBody?.error || "Reports section locked. Verify with Owner Gmail OTP.");
+        handleSessionLocked(lockBody?.lockStatus);
+        return null;
+      }
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         throw new Error(errBody.error || `Failed to load ${label} (HTTP ${res.status})`);
@@ -482,8 +687,9 @@ export const ReportsPage: React.FC = () => {
   };
 
   useEffect(() => {
+    if (lockLoading || lockStatus?.locked !== false) return;
     refreshActiveTab();
-  }, [activeTab, flashDate, startDate, endDate, registerSearch]);
+  }, [lockLoading, lockStatus?.locked, activeTab, flashDate, startDate, endDate, registerSearch]);
 
   const filteredCheckoutInvoices = useMemo(() => {
     if (!checkoutInvoicesReport?.invoices) return [];
@@ -569,29 +775,215 @@ export const ReportsPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Responsive Tab Bar */}
-        <div className="flex items-center flex-wrap gap-1.5 bg-[#f3ece0] p-1.5 rounded-xl border border-[#e1d8c6] max-w-full">
-          {loading && (
-            <span className="text-[11px] text-[#14307a] font-semibold px-2 animate-pulse">
-              Refreshing...
-            </span>
-          )}
-          {TAB_CONFIG.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-                activeTab === tab.id
-                  ? "bg-[#14307a] text-white shadow-xs"
-                  : "text-[#14307a] hover:bg-white/70"
-              }`}
-            >
-              {tab.icon} {tab.label}
-            </button>
-          ))}
-        </div>
+        {/* Reports Lock Status Pill & Tab Bar (only shown once unlocked) */}
+        {!lockLoading && lockStatus && !lockStatus.locked && (
+          <div className="flex flex-col items-end gap-2 max-w-full">
+            {lockStatus.enabled ? (
+              <div className="flex items-center flex-wrap gap-2 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-xl text-[11px] font-bold text-emerald-900">
+                <ShieldCheck size={14} className="text-emerald-700" />
+                <span>
+                  Unlocked
+                  {lockStatus.unlockedUntil
+                    ? ` · ${(() => {
+                        const remSec = Math.max(
+                          0,
+                          Math.ceil((new Date(lockStatus.unlockedUntil).getTime() - nowTick) / 1000)
+                        );
+                        const mins = Math.floor(remSec / 60);
+                        const secs = remSec % 60;
+                        return `${mins}m ${String(secs).padStart(2, "0")}s remaining`;
+                      })()}`
+                    : " (Owner bypass)"}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLockNow}
+                  disabled={lockBusy}
+                  className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Lock size={11} />
+                  {lockBusy ? "Locking..." : "Lock Now"}
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 bg-amber-50 border border-amber-200 px-3 py-1 rounded-xl text-[11px] font-semibold text-amber-900">
+                <span>Reports Lock Off</span>
+                {isOwner && (
+                  <button
+                    type="button"
+                    onClick={() => navigate("/settings?tab=reports_security")}
+                    className="underline font-bold text-[#14307a] cursor-pointer"
+                  >
+                    Configure
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Responsive Tab Bar */}
+            <div className="flex items-center flex-wrap gap-1.5 bg-[#f3ece0] p-1.5 rounded-xl border border-[#e1d8c6] max-w-full">
+              {loading && (
+                <span className="text-[11px] text-[#14307a] font-semibold px-2 animate-pulse">
+                  Refreshing...
+                </span>
+              )}
+              {TAB_CONFIG.map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                    activeTab === tab.id
+                      ? "bg-[#14307a] text-white shadow-xs"
+                      : "text-[#14307a] hover:bg-white/70"
+                  }`}
+                >
+                  {tab.icon} {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
+      {lockLoading ? (
+        <Card className="p-8 text-center border-[#e1d8c6]">
+          <div className="flex flex-col items-center gap-2 text-sm text-[#14307a] font-semibold">
+            <Clock size={22} className="animate-spin text-[#14307a]" />
+            <span>Checking Reports security lock status...</span>
+          </div>
+        </Card>
+      ) : lockStatus?.locked ? (
+        <Card className="max-w-xl mx-auto p-6 border-2 border-[#14307a]/20 shadow-sm space-y-5">
+          <div className="flex items-start gap-3">
+            <div className="p-3 rounded-xl bg-[#14307a] text-white shrink-0">
+              <Lock size={22} />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-lg font-black text-[#14307a]">
+                Reports Section Locked
+              </h2>
+              <p className="text-xs text-[#6b7468] leading-relaxed">
+                Financial analytics, GST returns, guest registers, and invoices are protected. Request a 6-digit One-Time Password (OTP) sent to the Owner&apos;s Gmail to unlock Reports for this session.
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-[#f3ece0]/70 border border-[#e1d8c6] rounded-xl px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2 text-xs">
+              <Mail size={15} className="text-[#14307a]" />
+              <span className="font-semibold text-[#6b7468]">Owner Gmail:</span>
+              <span className="font-black text-[#14307a] font-mono">
+                {lockStatus.maskedDestination}
+              </span>
+            </div>
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => navigate("/settings?tab=reports_security")}
+                className="text-[11px] font-bold text-[#14307a] hover:underline cursor-pointer"
+              >
+                Manage Lock Settings →
+              </button>
+            )}
+          </div>
+
+          {lockStatus.maskedDestination === "Not configured" && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-900 px-3.5 py-2.5 rounded-xl text-xs">
+              Owner Gmail address is not configured yet. Ask the Owner to set the verified Gmail in Settings → Reports Lock &amp; OTP.
+            </div>
+          )}
+
+          {otpError && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-800 px-3.5 py-2.5 rounded-xl text-xs font-medium">
+              {otpError}
+            </div>
+          )}
+
+          {otpFeedback && (
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 px-3.5 py-2.5 rounded-xl text-xs font-medium">
+              {otpFeedback}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            {(() => {
+              const resendAtMs = lockStatus.resendAvailableAt
+                ? new Date(lockStatus.resendAvailableAt).getTime()
+                : 0;
+              const waitSec = resendAtMs > nowTick ? Math.ceil((resendAtMs - nowTick) / 1000) : 0;
+              return (
+                <Button
+                  type="button"
+                  onClick={handleRequestOtp}
+                  disabled={
+                    otpSending ||
+                    waitSec > 0 ||
+                    lockStatus.maskedDestination === "Not configured"
+                  }
+                >
+                  <Mail size={14} className="mr-1.5" />
+                  {otpSending
+                    ? "Sending OTP..."
+                    : waitSec > 0
+                    ? `Resend OTP in ${waitSec}s`
+                    : lockStatus.hasActiveChallenge
+                    ? "Resend OTP to Owner Gmail"
+                    : "Send OTP to Owner Gmail"}
+                </Button>
+              );
+            })()}
+
+            {lockStatus.hasActiveChallenge && lockStatus.challengeExpiresAt && (
+              <span className="text-[11px] font-semibold text-[#6b7468]">
+                {(() => {
+                  const expSec = Math.max(
+                    0,
+                    Math.ceil((new Date(lockStatus.challengeExpiresAt).getTime() - nowTick) / 1000)
+                  );
+                  if (expSec <= 0) return "Current OTP expired — request a new one.";
+                  const m = Math.floor(expSec / 60);
+                  const s = expSec % 60;
+                  return `OTP expires in ${m}m ${String(s).padStart(2, "0")}s`;
+                })()}
+              </span>
+            )}
+          </div>
+
+          <form onSubmit={handleVerifyOtp} className="space-y-3 pt-2 border-t border-[#e1d8c6]">
+            <label className="block space-y-1.5">
+              <span className="text-xs font-bold text-[#14307a] flex items-center gap-1.5">
+                <KeyRound size={13} />
+                Enter 6-Digit Owner Gmail OTP
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={otpCode}
+                  onChange={(e) => {
+                    setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6));
+                    if (otpError) setOtpError(null);
+                  }}
+                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#d6cbb6] bg-white text-center font-mono text-lg tracking-[0.35em] font-black text-[#14307a] focus:outline-none focus:ring-2 focus:ring-[#14307a]"
+                />
+                <Button
+                  type="submit"
+                  disabled={otpVerifying || otpCode.length !== 6}
+                >
+                  {otpVerifying ? "Verifying..." : "Unlock Reports"}
+                </Button>
+              </div>
+            </label>
+            <p className="text-[11px] text-[#6b7468]">
+              Unlocks only your current browser session and automatically re-locks when the timer expires, when you click &quot;Lock Now&quot;, or when you sign out.
+            </p>
+          </form>
+        </Card>
+      ) : (
+        <>
       {/* Error Alert Banner */}
       {errorMsg && (
         <div className="bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-xl flex items-center justify-between gap-3 text-xs print:hidden">
@@ -1162,7 +1554,11 @@ export const ReportsPage: React.FC = () => {
               </div>
             )}
           </Card>
-          <TaxTreatmentReportPanel fromDate={startDate} toDate={endDate} />
+          <TaxTreatmentReportPanel
+            fromDate={startDate}
+            toDate={endDate}
+            onLocked={() => handleSessionLocked()}
+          />
         </div>
       )}
 
@@ -2574,6 +2970,8 @@ export const ReportsPage: React.FC = () => {
           </form>
         )}
       </Dialog>
+        </>
+      )}
     </div>
   );
 };
