@@ -7,6 +7,7 @@ import { seedDatabase } from "../src/db/seed.js";
 import { mailProvider } from "../src/modules/email/nodemailer.provider.js";
 import { SendMailOptions } from "../src/modules/email/email.types.js";
 import { encryptTotpSecret } from "../src/utils/password.js";
+import { parseBashEnvFile } from "../src/config/env.js";
 import {
   getDefaultReportsLockEnabled,
   getReportsLockSettings,
@@ -496,5 +497,24 @@ describe("Reports Lock & Owner Gmail OTP Gate", () => {
       .get("/api/v1/reports/daily-flash")
       .set("Cookie", managerCookie);
     expect(mgrFlash.status).toBe(423);
+  });
+
+  it("9. Parses Hostinger bash single-quoted .env entries accurately without leaking or truncating", () => {
+    const sample = [
+      "# comment",
+      "MAIL_FROM_NAME='Hotel Coastal View Manage by Ani'\\''s'",
+      "SMTP_HOST='smtp.gmail.com'",
+      "SMTP_PORT='465'",
+      "EMAIL_DRY_RUN='false'",
+      "REPORTS_OWNER_EMAIL='anirbandas280@gmail.com'",
+      "MULTI='line1\nline2'"
+    ].join("\n");
+    const parsed = parseBashEnvFile(sample);
+    expect(parsed.MAIL_FROM_NAME).toBe("Hotel Coastal View Manage by Ani's");
+    expect(parsed.SMTP_HOST).toBe("smtp.gmail.com");
+    expect(parsed.SMTP_PORT).toBe("465");
+    expect(parsed.EMAIL_DRY_RUN).toBe("false");
+    expect(parsed.REPORTS_OWNER_EMAIL).toBe("anirbandas280@gmail.com");
+    expect(parsed.MULTI).toBe("line1\nline2");
   });
 });

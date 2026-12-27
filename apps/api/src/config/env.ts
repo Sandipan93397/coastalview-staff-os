@@ -3,6 +3,66 @@ import dotenv from "dotenv";
 import fs from "fs";
 import path from "path";
 
+export function parseBashEnvFile(raw: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  let i = 0;
+  const n = raw.length;
+  while (i < n) {
+    while (i < n && (raw[i] === " " || raw[i] === "\t" || raw[i] === "\r" || raw[i] === "\n")) i++;
+    if (i >= n) break;
+    if (raw[i] === "#") {
+      while (i < n && raw[i] !== "\n") i++;
+      continue;
+    }
+    const eq = raw.indexOf("=", i);
+    const nl = raw.indexOf("\n", i);
+    if (eq < 0 || (nl >= 0 && nl < eq)) {
+      i = nl >= 0 ? nl + 1 : n;
+      continue;
+    }
+    const key = raw.slice(i, eq).trim();
+    i = eq + 1;
+    while (i < n && (raw[i] === " " || raw[i] === "\t")) i++;
+    let val = "";
+    if (i < n && raw[i] === "'") {
+      i++;
+      while (i < n) {
+        if (raw.slice(i, i + 4) === "'\\''") {
+          val += "'";
+          i += 4;
+        } else if (raw[i] === "'") {
+          i++;
+          while (i < n && raw[i] !== "\n") i++;
+          break;
+        } else {
+          val += raw[i++];
+        }
+      }
+    } else if (i < n && raw[i] === "\"") {
+      i++;
+      while (i < n) {
+        if (raw[i] === "\\" && i + 1 < n) {
+          const next = raw[i + 1];
+          val += next === "n" ? "\n" : next === "r" ? "\r" : next === "t" ? "\t" : next;
+          i += 2;
+        } else if (raw[i] === "\"") {
+          i++;
+          while (i < n && raw[i] !== "\n") i++;
+          break;
+        } else {
+          val += raw[i++];
+        }
+      }
+    } else {
+      const end = raw.indexOf("\n", i);
+      val = (end >= 0 ? raw.slice(i, end) : raw.slice(i)).trim();
+      i = end >= 0 ? end + 1 : n;
+    }
+    if (key) result[key] = val;
+  }
+  return result;
+}
+
 // Load local .env first, then workspace root .env (e.g. when launched via `npm --prefix apps/api`)
 for (const candidate of [
   path.resolve(process.cwd(), ".env"),
@@ -10,6 +70,27 @@ for (const candidate of [
 ]) {
   if (fs.existsSync(candidate)) {
     dotenv.config({ path: candidate });
+  }
+}
+
+// On Hostinger Node.js hosting (LSNODE_SOCKET), runtime environment configuration lives in hbuilds/config/.env
+// using bash single-quote escaping (`'\''`). Load it directly so restarts immediately pick up changes.
+if (process.env.LSNODE_SOCKET) {
+  let realCwd = process.cwd();
+  try {
+    realCwd = fs.realpathSync(realCwd);
+  } catch {}
+  for (const candidate of [
+    path.resolve(realCwd, "../../../config/.env"),
+    path.resolve(process.cwd(), "../../config/.env")
+  ]) {
+    if (fs.existsSync(candidate)) {
+      const parsedHostinger = parseBashEnvFile(fs.readFileSync(candidate, "utf8"));
+      for (const [k, v] of Object.entries(parsedHostinger)) {
+        process.env[k] = v;
+      }
+      break;
+    }
   }
 }
 

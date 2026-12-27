@@ -6,6 +6,9 @@ import { recoverDispatcherOnStartup, tickDispatcher } from "./modules/routing/ro
 import { db } from "./db/client.js";
 import { closePostgresRuntimeStore, flushPostgresWrites, initPostgresRuntimeStore } from "./db/pg-store.js";
 import { assertProductionSafeStartup } from "./utils/demo-users.js";
+import { getReportsLockSettings } from "./modules/reports/reports-lock.service.js";
+import { mailProvider } from "./modules/email/nodemailer.provider.js";
+import { maskEmail } from "./modules/email/masking.util.js";
 import {
   getRuntimeMetrics,
   recordIncident,
@@ -61,6 +64,11 @@ async function main() {
   await seedDatabase(undefined);
   await flushPostgresWrites(db);
   assertProductionSafeStartup(db, { devRoleSwitcherEnabled: config.ENABLE_DEV_ROLE_SWITCHER });
+
+  const lockCfg = getReportsLockSettings(db);
+  console.log(
+    `[ReportsLock] enabled=${lockCfg.enabled} ownerEmail=${lockCfg.ownerEmail ? maskEmail(lockCfg.ownerEmail) : "unset"} smtpConfigured=${mailProvider.isConfigured()} emailDryRun=${config.EMAIL_DRY_RUN}`
+  );
 
   if (process.env.DISABLE_IN_PROCESS_WORKER !== "true") {
     await recoverDispatcherOnStartup(db);
