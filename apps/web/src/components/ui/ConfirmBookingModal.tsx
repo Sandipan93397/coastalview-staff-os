@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from "react";
 import { Dialog } from "./Dialog";
 import { Button } from "./Button";
-import { formatPaiseToINR } from "@coastal-view/shared";
+import { GstToggleControl } from "./GstToggleControl";
+import {
+  formatPaiseToINR,
+  GstRateMode,
+  parseGstOverridePercent,
+  resolveAccommodationGstRateFromTariff
+} from "@coastal-view/shared";
 import { CheckCircle2, Sparkles, AlertTriangle, BedDouble } from "lucide-react";
 
 export interface PendingBookingForConfirm {
@@ -49,6 +55,7 @@ export const ConfirmBookingModal: React.FC<ConfirmBookingModalProps> = ({
   const [selectedRoomId, setSelectedRoomId] = useState<string>("");
   const [roomChangeReason, setRoomChangeReason] = useState<string>("");
   const [note, setNote] = useState<string>("");
+  const [gstRateMode, setGstRateMode] = useState<GstRateMode>("auto");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -83,6 +90,7 @@ export const ConfirmBookingModal: React.FC<ConfirmBookingModalProps> = ({
       setSelectedRoomId("");
       setRoomChangeReason("");
       setNote("");
+      setGstRateMode("auto");
       setError(null);
       loadRooms();
     }
@@ -93,14 +101,23 @@ export const ConfirmBookingModal: React.FC<ConfirmBookingModalProps> = ({
   const selectedRoom = rooms.find(r => r.id === selectedRoomId);
   const isDifferentRoomType = selectedRoom && selectedRoom.roomTypeId !== booking.requestedRoomTypeId;
 
-  // Recalculate price with GST (5% if <= 7000/night, 18% if > 7000/night) when room type changes
+  // Recalculate price with GST toggle (With GST / Without GST)
   const computeRecalculatedTotal = (room: PickerRoom | undefined): number => {
-    if (!room || room.roomTypeId === booking.requestedRoomTypeId) {
-      return booking.quotedTotalPaise;
+    const nights = Math.max(1, booking.nights);
+    if (room) {
+      const subtotal = room.baseRatePaise * nights;
+      if (gstRateMode === "0") {
+        return room.roomTypeId === booking.requestedRoomTypeId
+          ? Math.round(subtotal)
+          : subtotal;
+      }
+      const gstRate = resolveAccommodationGstRateFromTariff(room.baseRatePaise, gstRateMode) / 100;
+      if (room.roomTypeId === booking.requestedRoomTypeId && gstRateMode === "auto") {
+        return booking.quotedTotalPaise;
+      }
+      return Math.round(subtotal * (1 + gstRate));
     }
-    const subtotal = room.baseRatePaise * Math.max(1, booking.nights);
-    const gstRate = room.baseRatePaise > 700000 ? 0.18 : 0.05;
-    return Math.round(subtotal * (1 + gstRate));
+    return gstRateMode === "0" ? Math.round(booking.quotedTotalPaise / 1.05) : booking.quotedTotalPaise;
   };
 
   const finalPricePaise = computeRecalculatedTotal(selectedRoom);
@@ -137,6 +154,8 @@ export const ConfirmBookingModal: React.FC<ConfirmBookingModalProps> = ({
           roomId: selectedRoomId,
           roomChangeReason: isDifferentRoomType ? roomChangeReason.trim() : undefined,
           finalPricePaise,
+          gstRateMode,
+          gstOverridePercent: parseGstOverridePercent(gstRateMode),
           note: note.trim() || undefined
         })
       });
@@ -176,7 +195,9 @@ export const ConfirmBookingModal: React.FC<ConfirmBookingModalProps> = ({
             <div className="text-[11px] text-[#6b7468]">{booking.nights} night(s) · {booking.requestedRoomTypeName}</div>
           </div>
           <div>
-            <div className="text-[10px] uppercase font-bold text-[#6b7468]">Total (incl. GST)</div>
+            <div className="text-[10px] uppercase font-bold text-[#6b7468]">
+              {gstRateMode === "0" ? "Total (Without GST)" : "Total (With GST)"}
+            </div>
             <div className="font-black text-sm text-emerald-800">{formatPaiseToINR(finalPricePaise)}</div>
             {isDifferentRoomType && (
               <div className="text-[10px] text-amber-700 font-semibold">
@@ -266,6 +287,14 @@ export const ConfirmBookingModal: React.FC<ConfirmBookingModalProps> = ({
             />
           </div>
         )}
+
+        <GstToggleControl
+          value={gstRateMode}
+          onChange={setGstRateMode}
+          perNightPaise={selectedRoom?.baseRatePaise}
+          label="Booking GST Option"
+          compact
+        />
 
         <div>
           <label className="block font-semibold text-[#6b7468] mb-1">Confirmation Note (optional)</label>

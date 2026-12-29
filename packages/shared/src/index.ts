@@ -11,6 +11,7 @@ export * from "./ocr/mrz-parser.js";
 export * from "./ocr/id-parsers.js";
 export * from "./inventory.js";
 import type { GstRegistrationType } from "./tax/gst-engine.js";
+import type { GstRateMode } from "./tax/gst-rules.js";
 
 // Role definitions
 export const RoleNameEnum = z.enum([
@@ -1562,6 +1563,8 @@ export interface ConfirmWebsiteBookingPayload {
   roomId: string;
   upgradeDowngradeReason?: string;
   note?: string;
+  gstRateMode?: GstRateMode;
+  gstOverridePercent?: number | null;
 }
 
 export interface CancelWebsiteBookingPayload {

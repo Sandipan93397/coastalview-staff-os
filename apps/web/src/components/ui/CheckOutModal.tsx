@@ -9,6 +9,7 @@ import {
 } from "@coastal-view/shared";
 import { X, Receipt, Plus, Trash2, CheckCircle2, AlertCircle } from "lucide-react";
 import { Button } from "./Button";
+import { GstToggleControl } from "./GstToggleControl";
 
 interface CheckOutModalProps {
   isOpen: boolean;
@@ -168,13 +169,19 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
 
   const perNightRatePaise = folio?.perNightRatePaise ??
     Math.round((folio?.roomChargesPaise || 0) / Math.max(1, folio?.nights || 1));
+  const isWithoutGst = gstMode === "0";
   const roomGstPercent = resolveAccommodationGstRateFromTariff(perNightRatePaise, gstMode);
-  const foodGstPercent = folio?.foodGstPercent ?? 5;
+  const foodGstPercent = isWithoutGst ? 0 : (folio?.foodGstPercent ?? 5);
   const foodSubtotalPaise = folio?.foodTotalPaise || 0;
   const accommodationSubtotalPaise = Math.max(0, (folio?.subtotalPaise || 0) - foodSubtotalPaise) + extraSubtotalPaise;
 
   const totalSubtotalPaise = (folio?.subtotalPaise || 0) + extraSubtotalPaise;
-  const taxGroups = roomGstPercent === foodGstPercent || foodSubtotalPaise === 0
+  const taxGroups = isWithoutGst
+    ? {
+        room: { cgstPaise: 0, sgstPaise: 0 },
+        food: { cgstPaise: 0, sgstPaise: 0 }
+      }
+    : roomGstPercent === foodGstPercent || foodSubtotalPaise === 0
     ? {
         room: splitGstAmount(totalSubtotalPaise, roomGstPercent),
         food: { cgstPaise: 0, sgstPaise: 0 }
@@ -185,10 +192,14 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
       };
   const calculatedCgstPaise = taxGroups.room.cgstPaise + taxGroups.food.cgstPaise;
   const calculatedSgstPaise = taxGroups.room.sgstPaise + taxGroups.food.sgstPaise;
-  const cgstLabel = foodSubtotalPaise > 0 && roomGstPercent !== foodGstPercent
+  const cgstLabel = isWithoutGst
+    ? "CGST @ 0% (Without GST):"
+    : foodSubtotalPaise > 0 && roomGstPercent !== foodGstPercent
     ? `CGST (${roomGstPercent / 2}% Room + ${foodGstPercent / 2}% Food):`
     : `CGST @ ${roomGstPercent / 2}%:`;
-  const sgstLabel = foodSubtotalPaise > 0 && roomGstPercent !== foodGstPercent
+  const sgstLabel = isWithoutGst
+    ? "SGST @ 0% (Without GST):"
+    : foodSubtotalPaise > 0 && roomGstPercent !== foodGstPercent
     ? `SGST (${roomGstPercent / 2}% Room + ${foodGstPercent / 2}% Food):`
     : `SGST @ ${roomGstPercent / 2}%:`;
   const totalWithGstPaise = totalSubtotalPaise + calculatedCgstPaise + calculatedSgstPaise;
@@ -542,26 +553,14 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
               </div>
             </div>
 
-            {/* GST Rule Override */}
-            <div className="text-xs bg-blue-50/50 border border-blue-200 rounded-lg p-2.5 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="font-semibold text-[#004b87] block">Accommodation GST Rate</span>
-                <span className="text-[11px] text-gray-600">
-                  Tariff: {formatPaiseToINR(perNightRatePaise)}/night (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)
-                </span>
-              </div>
-              <select
-                value={gstMode}
-                onChange={(e) => setGstMode(e.target.value as GstRateMode)}
-                className="px-2.5 py-1.5 border border-gray-300 rounded font-semibold bg-white focus:ring-1 focus:ring-[#004b87]"
-              >
-                <option value="auto">Auto ({perNightRatePaise > 700000 ? "18%" : "5%"})</option>
-                <option value="5">5% GST (2.5% + 2.5%)</option>
-                <option value="18">18% GST (9% + 9%)</option>
-                <option value="12">12% GST (6% + 6%)</option>
-                <option value="0">0% Exempt</option>
-              </select>
-            </div>
+            {/* With GST / Without GST Option */}
+            <GstToggleControl
+              value={gstMode}
+              onChange={setGstMode}
+              perNightPaise={perNightRatePaise}
+              label={`Final Invoice GST (Tariff ${formatPaiseToINR(perNightRatePaise)}/night)`}
+              compact
+            />
 
             {/* Payment Details */}
             <div className="grid grid-cols-2 gap-3 text-xs">
@@ -598,7 +597,11 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
                 className="w-full py-3 bg-[#004b87] hover:bg-blue-800 text-white font-bold text-sm rounded-lg shadow-md flex items-center justify-center gap-2"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                {settling ? "Settling Folio & Printing Invoice..." : `Settle Folio & Generate Tax Invoice (${formatPaiseToINR(finalBalanceDuePaise)})`}
+                {settling
+                  ? "Settling Folio & Printing Invoice..."
+                  : isWithoutGst
+                  ? `Settle Folio & Generate Final Bill (Without GST) (${formatPaiseToINR(finalBalanceDuePaise)})`
+                  : `Settle Folio & Generate Tax Invoice (${formatPaiseToINR(finalBalanceDuePaise)})`}
               </Button>
             </div>
           </div>

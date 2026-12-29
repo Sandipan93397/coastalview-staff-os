@@ -7,6 +7,7 @@ import { CameraScanner, ScanResult } from "../components/ui/CameraScanner";
 import { Under18Modal } from "../components/ui/Under18Modal";
 import { BillPreviewModal } from "../components/ui/BillPreviewModal";
 import { RoomPickerModal } from "../components/ui/RoomPickerModal";
+import { GstToggleControl } from "../components/ui/GstToggleControl";
 import {
   RoomDTO,
   CheckinRoomAllocation,
@@ -190,6 +191,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
       checkOutTime?: string;
       ratePerNightPaise?: number;
       gstPercent?: number;
+      gstRateMode?: GstRateMode;
     }
   ) => {
     setAllocations(prev => {
@@ -211,6 +213,10 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
           ? leadGuestData.ratePerNightPaise
           : room.baseRatePaise;
 
+      const resolvedGstMode: GstRateMode =
+        leadGuestData?.gstRateMode ||
+        (leadGuestData?.gstPercent === 0 ? "0" : "auto");
+
       const newAlloc: CheckinRoomAllocation = {
         roomId: room.id,
         roomNumber: room.roomNumber,
@@ -221,8 +227,9 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
         gstPercent:
           leadGuestData?.gstPercent !== undefined
             ? leadGuestData.gstPercent
-            : resolveAccommodationGstRateFromTariff(effectiveRatePaise),
-        gstRateMode: "auto",
+            : resolveAccommodationGstRateFromTariff(effectiveRatePaise, resolvedGstMode),
+        gstRateMode: resolvedGstMode,
+        gstOverridePercent: parseGstOverridePercent(resolvedGstMode),
         checkInDate: leadGuestData?.inDate || today,
         checkOutDate: leadGuestData?.outDate || tomorrow,
         ...(leadGuestData?.checkInTime ? { checkInTime: leadGuestData.checkInTime } : {}),
@@ -416,7 +423,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                   checkInTime: r.checkInTime,
                   checkOutTime: r.checkOutTime,
                   ratePerNightPaise: r.ratePerNightPaise ?? ob?.quotedBaseRatePaise,
-                  gstPercent: r.gstRatePercent ?? ob?.quotedGstPercent
+                  gstPercent: r.gstRatePercent ?? ob?.quotedGstPercent,
+                  gstRateMode: r.gstRateMode || (r.gstRatePercent === 0 ? "0" : "auto")
                 });
 
                 if (ob?.guests && ob.guests.length > 0) {
@@ -818,7 +826,7 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
               ...a,
               rentPerNightPaise: newPaise,
               gstPercent: (a as any).gstRateMode && (a as any).gstRateMode !== "auto"
-                ? a.gstPercent
+                ? resolveAccommodationGstRateFromTariff(newPaise, (a as any).gstRateMode)
                 : resolveAccommodationGstRateFromTariff(newPaise)
             }
           : a
@@ -1400,26 +1408,24 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                   <option value="%">%</option>
                 </select>
               </div>
-              <div className="flex items-center gap-2">
-                <label className="font-semibold text-neutral-700">GST Mode:</label>
-                <button
-                  type="button"
-                  onClick={() => setHourlyGstInclusive(v => !v)}
-                  className="px-2.5 py-1 rounded border border-[#bfd2ff] bg-white font-semibold text-[#14307a]"
-                >
-                  {hourlyGstInclusive ? "Inclusive" : "Exclusive"}
-                </button>
-                <select
+              <div className="space-y-2 md:col-span-2">
+                <div className="flex items-center gap-2">
+                  <label className="font-semibold text-neutral-700">Price Basis:</label>
+                  <button
+                    type="button"
+                    onClick={() => setHourlyGstInclusive(v => !v)}
+                    className="px-2.5 py-1 rounded border border-[#bfd2ff] bg-white font-semibold text-[#14307a]"
+                  >
+                    {hourlyGstInclusive ? "Inclusive of GST" : "Exclusive of GST"}
+                  </button>
+                </div>
+                <GstToggleControl
                   value={hourlyGstRateMode}
-                  onChange={(e) => setHourlyGstRateMode(e.target.value as GstRateMode)}
-                  className="px-2 py-1 rounded border border-[#bfd2ff] bg-white font-semibold text-[#14307a]"
-                >
-                  <option value="auto">Auto (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)</option>
-                  <option value="5">5% GST</option>
-                  <option value="18">18% GST</option>
-                  <option value="12">12% GST</option>
-                  <option value="0">0% Exempt</option>
-                </select>
+                  onChange={setHourlyGstRateMode}
+                  perNightPaise={hourlyManualRupees * 100}
+                  label="Hourly Stay GST (With GST / Without GST)"
+                  compact
+                />
               </div>
               <div>
                 <input
@@ -1434,41 +1440,19 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
           </div>
         ) : (
           allocations.length > 0 && (
-            <div className="bg-[#f9f7f2] p-3 rounded-xl border border-[#e1d8c6] flex items-center justify-between flex-wrap gap-3 text-xs">
-              <div className="flex items-center gap-3">
-                <span className="font-semibold text-neutral-700">
-                  Tariff per Night: <b className="text-sm font-mono text-[#14307a]">
-                    {formatPaiseToINR(allocations[0].rentPerNightPaise)}
-                  </b>
-                </span>
-                <span className="text-[11px] bg-neutral-200/80 px-2.5 py-0.5 rounded-full text-neutral-600 font-medium">
-                  Standard Room Rate: ₹2,500 / night
-                </span>
-              </div>
+            <div className="bg-[#f9f7f2] p-3 rounded-xl border border-[#e1d8c6] space-y-2.5 text-xs">
+              <div className="flex items-center justify-between flex-wrap gap-3">
+                <div className="flex items-center gap-3">
+                  <span className="font-semibold text-neutral-700">
+                    Tariff per Night: <b className="text-sm font-mono text-[#14307a]">
+                      {formatPaiseToINR(allocations[0].rentPerNightPaise)}
+                    </b>
+                  </span>
+                  <span className="text-[11px] bg-neutral-200/80 px-2.5 py-0.5 rounded-full text-neutral-600 font-medium">
+                    Standard Room Rate: ₹2,500 / night
+                  </span>
+                </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
-                <select
-                  value={(allocations[0] as any).gstRateMode || "auto"}
-                  onChange={(e) => {
-                    const mode = e.target.value as GstRateMode;
-                    const overridePct = parseGstOverridePercent(mode);
-                    setAllocations(prev =>
-                      prev.map(a => ({
-                        ...a,
-                        gstRateMode: mode,
-                        gstOverridePercent: overridePct,
-                        gstPercent: resolveAccommodationGstRateFromTariff(a.rentPerNightPaise, mode)
-                      }))
-                    );
-                  }}
-                  className="text-xs px-2.5 py-1.5 rounded-lg border border-[#e1d8c6] bg-white font-semibold text-[#14307a]"
-                >
-                  <option value="auto">GST: Auto (&lt;=₹7,000: 5% | &gt;₹7,000: 18%)</option>
-                  <option value="5">GST: 5%</option>
-                  <option value="18">GST: 18%</option>
-                  <option value="12">GST: 12%</option>
-                  <option value="0">GST: 0% Exempt</option>
-                </select>
                 <Button
                   variant="muted"
                   size="sm"
@@ -1478,6 +1462,24 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
                   <Lock size={12} /> Override Tariff (Manager Reason Required)
                 </Button>
               </div>
+
+              <GstToggleControl
+                value={(allocations[0] as any).gstRateMode || "auto"}
+                onChange={(mode) => {
+                  const overridePct = parseGstOverridePercent(mode);
+                  setAllocations(prev =>
+                    prev.map(a => ({
+                      ...a,
+                      gstRateMode: mode,
+                      gstOverridePercent: overridePct,
+                      gstPercent: resolveAccommodationGstRateFromTariff(a.rentPerNightPaise, mode)
+                    }))
+                  );
+                }}
+                perNightPaise={allocations[0].rentPerNightPaise}
+                label="Check-In & Checkout GST Option (With GST / Without GST)"
+                compact
+              />
             </div>
           )
         )}

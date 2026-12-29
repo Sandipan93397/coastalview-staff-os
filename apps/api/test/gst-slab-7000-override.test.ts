@@ -249,3 +249,432 @@ describe("GST ₹7,000 Slab Threshold (<=7000: 5%, >7000: 18%) & Manual Override
     expect(coRes.body.invoice.items[0].taxRatePercent).toBe(5);
   });
 });
+
+describe("With GST / Without GST Universal Toggle & Billing Parity", () => {
+  let ownerCookie: string[];
+  let managerCookie: string[];
+  let receptionCookie: string[];
+  let waiterCookie: string[];
+
+  beforeAll(async () => {
+    db.reset();
+    await seedDatabase(db, { forceSeedUsers: true });
+
+    const login = async (email: string, password: string) => {
+      const res = await request(app).post("/api/v1/auth/login").send({ email, password });
+      expect(res.status).toBe(200);
+      return res.headers["set-cookie"];
+    };
+
+    ownerCookie = await login("owner@coastalview.local", "Owner@123456");
+    managerCookie = await login("manager@coastalview.local", "Manager@123456");
+    receptionCookie = await login("reception@coastalview.local", "Staff@123456");
+    waiterCookie = await login("waiter@coastalview.local", "Staff@123456");
+
+    const hsRes = await request(app)
+      .put("/api/v1/settings/hourly-stay")
+      .set("Cookie", ownerCookie)
+      .send({ enabled: true });
+    expect(hsRes.status).toBe(200);
+  });
+
+  it("1. Individual reservation preserves Without GST ('0') across quote, create, list, calendar & edit toggle", async () => {
+    const quoteZero = await request(app)
+      .post("/api/v1/reservations/quote")
+      .set("Cookie", receptionCookie)
+      .send({
+        roomId: "rm_104",
+        checkInDate: "2027-01-10",
+        checkOutDate: "2027-01-12",
+        ratePerNightPaise: 300000,
+        gstRateMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(quoteZero.status).toBe(200);
+    expect(quoteZero.body.quote.gstPaise).toBe(0);
+    expect(quoteZero.body.quote.gstPercent).toBe(0);
+
+    const createRes = await request(app)
+      .post("/api/v1/reservations")
+      .set("Cookie", receptionCookie)
+      .send({
+        roomId: "rm_104",
+        checkInDate: "2027-01-10",
+        checkOutDate: "2027-01-12",
+        guestName: "Exempt Reservation Guest",
+        mobile: "9830011104",
+        ratePerNightPaise: 300000,
+        gstRateMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(createRes.status).toBe(201);
+    const resId = createRes.body.reservationId;
+
+    const listRes = await request(app)
+      .get("/api/v1/reservations")
+      .set("Cookie", receptionCookie);
+    expect(listRes.status).toBe(200);
+    const createdItem = listRes.body.reservations.find((r: any) => r.id === resId);
+    expect(createdItem.gstRateMode).toBe("0");
+    expect(createdItem.gstRatePercent).toBe(0);
+
+    const calRes = await request(app)
+      .get("/api/v1/reservations/calendar?from=2027-01-10&to=2027-01-12")
+      .set("Cookie", receptionCookie);
+    expect(calRes.status).toBe(200);
+    const room104 = calRes.body.rooms.find((r: any) => r.roomNumber === "104");
+    expect(room104.dayStatuses["2027-01-10"].status).toBe("reserved");
+    expect(room104.dayStatuses["2027-01-10"].gstRateMode).toBe("0");
+    expect(room104.dayStatuses["2027-01-10"].gstRatePercent).toBe(0);
+
+    // Edit toggle to With GST (5%)
+    const patchWithGst = await request(app)
+      .patch(`/api/v1/reservations/${resId}`)
+      .set("Cookie", receptionCookie)
+      .send({
+        gstRateMode: "5",
+        gstOverridePercent: 5
+      });
+    expect(patchWithGst.status).toBe(200);
+
+    const listAfterWith = await request(app).get("/api/v1/reservations").set("Cookie", receptionCookie);
+    const afterWithItem = listAfterWith.body.reservations.find((r: any) => r.id === resId);
+    expect(afterWithItem.gstRateMode).toBe("5");
+    expect(afterWithItem.gstRatePercent).toBe(5);
+
+    // Edit toggle back to Without GST ('0')
+    const patchWithoutGst = await request(app)
+      .patch(`/api/v1/reservations/${resId}`)
+      .set("Cookie", receptionCookie)
+      .send({
+        gstRateMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(patchWithoutGst.status).toBe(200);
+
+    const listAfterZero = await request(app).get("/api/v1/reservations").set("Cookie", receptionCookie);
+    const afterZeroItem = listAfterZero.body.reservations.find((r: any) => r.id === resId);
+    expect(afterZeroItem.gstRateMode).toBe("0");
+    expect(afterZeroItem.gstRatePercent).toBe(0);
+  });
+
+  it("2. Website booking confirm stores chosen Without GST ('0') on confirmed reservation", async () => {
+    const cryptoMod = await import("crypto");
+    const payload = {
+      externalReference: "WEB-GST-TOGGLE-1",
+      roomTypeId: "rt_deluxe",
+      checkInDate: "2027-02-01",
+      checkOutDate: "2027-02-03",
+      guestName: "Website Zero GST Guest",
+      guestPhone: "9830022105",
+      guestEmail: "web.zero@example.com",
+      adults: 2,
+      children: 0,
+      roomsCount: 1,
+      payment: { gatewayReference: "PAY-GST-1", amountPaise: 200000, paymentMode: "UPI", verified: true }
+    };
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = cryptoMod
+      .createHmac("sha256", "sec_coastal_view_hmac_secret_mandarmani_991823")
+      .update(`${ts}.${JSON.stringify(payload)}`)
+      .digest("hex");
+
+    const wbRes = await request(app)
+      .post("/api/v1/integrations/website/bookings")
+      .set("X-Api-Key", "cv_live_sk_mandarmani_website_2026")
+      .set("X-Timestamp", ts)
+      .set("X-Signature", sig)
+      .send(payload);
+    expect(wbRes.status).toBe(201);
+
+    const confirmRes = await request(app)
+      .post("/api/v1/calendar/confirm")
+      .set("Cookie", managerCookie)
+      .send({
+        bookingId: wbRes.body.id,
+        roomId: "rm_105",
+        gstRateMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(confirmRes.status).toBe(200);
+    expect(confirmRes.body.success).toBe(true);
+
+    const listRes = await request(app).get("/api/v1/reservations").set("Cookie", managerCookie);
+    const confirmedRes = listRes.body.reservations.find((r: any) => r.id === confirmRes.body.reservationId);
+    expect(confirmedRes).toBeDefined();
+    expect(confirmedRes.gstRateMode).toBe("0");
+    expect(confirmedRes.gstRatePercent).toBe(0);
+  });
+
+  it("3. Check-in Without GST ('0') + POS room food order produces ₹0 GST at folio preview & settle, or previews With GST cleanly", async () => {
+    const today = new Date().toISOString().split("T")[0];
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
+
+    const ciRes = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayType: "overnight",
+        advancePaidPaise: 0,
+        paymentMode: "Cash",
+        allocations: [{
+          roomId: "rm_103",
+          roomNumber: "103",
+          rentPerNightPaise: 250000,
+          discount: 0,
+          discountType: "₹",
+          gstInclusive: false,
+          gstPercent: 0,
+          gstRateMode: "0",
+          gstOverridePercent: 0,
+          checkInDate: today,
+          checkOutDate: tomorrow,
+          bedChargePaise: 0,
+          bedChargeMode: "fixed",
+          otherChargePaise: 0,
+          otherChargeMode: "fixed",
+          guests: [{ role: "Lead", name: "Exempt Checkin Guest", mobile: "9830033103", dob: "01/01/1990", nationality: "Indian", idType: "Aadhaar" }]
+        }]
+      });
+    expect(ciRes.status).toBe(201);
+    const stayId = ciRes.body.stayIds[0];
+
+    const ordRes = await request(app)
+      .post("/api/v1/orders")
+      .set("Cookie", waiterCookie)
+      .send({
+        targetType: "room",
+        roomNumber: "103",
+        items: [{ menuItemId: "item_tea", quantity: 2 }],
+        paymentMethod: "room_bill"
+      });
+    expect(ordRes.status).toBe(201);
+
+    // Folio inherits Without GST ('0') and zeroes BOTH room and food GST
+    const folioZero = await request(app)
+      .get("/api/v1/checkout/folio/103")
+      .set("Cookie", receptionCookie);
+    expect(folioZero.status).toBe(200);
+    expect(folioZero.body.gstMode).toBe("0");
+    expect(folioZero.body.cgstPaise).toBe(0);
+    expect(folioZero.body.sgstPaise).toBe(0);
+    expect(folioZero.body.totalGstPaise).toBe(0);
+
+    // Settle with Without GST ('0') -> final invoice has ₹0 GST on ALL items including food
+    const settleRes = await request(app)
+      .post("/api/v1/checkout/settle")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayId,
+        paymentMode: "upi",
+        gstMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(settleRes.status).toBe(201);
+    expect(settleRes.body.invoice.cgstPaise).toBe(0);
+    expect(settleRes.body.invoice.sgstPaise).toBe(0);
+    for (const item of settleRes.body.invoice.items) {
+      expect(item.taxRatePercent).toBe(0);
+      expect(item.cgstPaise).toBe(0);
+      expect(item.sgstPaise).toBe(0);
+    }
+  });
+
+  it("4. Stay checked in Without GST ('0') can be switched to With GST ('5') right at Checkout", async () => {
+    const today = new Date().toISOString().split("T")[0];
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().split("T")[0];
+
+    const ciRes = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayType: "overnight",
+        advancePaidPaise: 0,
+        paymentMode: "Cash",
+        allocations: [{
+          roomId: "rm_106",
+          roomNumber: "106",
+          rentPerNightPaise: 300000,
+          discount: 0,
+          discountType: "₹",
+          gstInclusive: false,
+          gstPercent: 0,
+          gstRateMode: "0",
+          gstOverridePercent: 0,
+          checkInDate: today,
+          checkOutDate: tomorrow,
+          bedChargePaise: 0,
+          bedChargeMode: "fixed",
+          otherChargePaise: 0,
+          otherChargeMode: "fixed",
+          guests: [{ role: "Lead", name: "Switch To GST Guest", mobile: "9830066106", dob: "01/01/1991", nationality: "Indian", idType: "Aadhaar" }]
+        }]
+      });
+    expect(ciRes.status).toBe(201);
+    const stayId = ciRes.body.stayIds[0];
+
+    const ordRes = await request(app)
+      .post("/api/v1/orders")
+      .set("Cookie", waiterCookie)
+      .send({
+        targetType: "room",
+        roomNumber: "106",
+        items: [{ menuItemId: "item_tea", quantity: 2 }],
+        paymentMethod: "room_bill"
+      });
+    expect(ordRes.status).toBe(201);
+
+    const settleRes = await request(app)
+      .post("/api/v1/checkout/settle")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayId,
+        paymentMode: "cash",
+        gstMode: "5",
+        gstOverridePercent: 5
+      });
+    expect(settleRes.status).toBe(201);
+    expect(settleRes.body.invoice.cgstPaise).toBeGreaterThan(0);
+    expect(settleRes.body.invoice.sgstPaise).toBeGreaterThan(0);
+    for (const item of settleRes.body.invoice.items) {
+      expect(item.taxRatePercent).toBeGreaterThan(0);
+    }
+  });
+
+  it("5. Hourly stay Without GST ('0') produces ₹0 GST at folio preview and Checkout settlement", async () => {
+    const startAt = "2027-02-15T08:30:00.000Z";
+    const endAt = "2027-02-15T11:30:00.000Z";
+
+    const ciRes = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayType: "hourly",
+        advancePaidPaise: 0,
+        paymentMode: "Cash",
+        allocations: [{
+          roomId: "rm_107",
+          roomNumber: "107",
+          stayType: "hourly",
+          hoursBooked: 3,
+          expectedCheckInAt: startAt,
+          expectedCheckOutAt: endAt,
+          manualAmountPaise: 100000,
+          rentPerNightPaise: 100000,
+          discount: 0,
+          discountType: "₹",
+          gstInclusive: false,
+          gstPercent: 0,
+          gstRateMode: "0",
+          gstOverridePercent: 0,
+          checkInDate: "2027-02-15",
+          checkOutDate: "2027-02-15",
+          bedChargePaise: 0,
+          bedChargeMode: "fixed",
+          otherChargePaise: 0,
+          otherChargeMode: "fixed",
+          guests: [{ role: "Lead", name: "Hourly Exempt Guest", mobile: "9830077107", dob: "01/01/1992", nationality: "Indian", idType: "Aadhaar" }]
+        }]
+      });
+    expect(ciRes.status).toBe(201);
+    const stayId = ciRes.body.stayIds[0];
+
+    const folioZero = await request(app).get("/api/v1/checkout/folio/107").set("Cookie", receptionCookie);
+    expect(folioZero.status).toBe(200);
+    expect(folioZero.body.gstMode).toBe("0");
+    expect(folioZero.body.totalGstPaise).toBe(0);
+
+    const settleRes = await request(app)
+      .post("/api/v1/checkout/settle")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayId,
+        paymentMode: "cash",
+        gstMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(settleRes.status).toBe(201);
+    expect(settleRes.body.invoice.cgstPaise).toBe(0);
+    expect(settleRes.body.invoice.sgstPaise).toBe(0);
+    for (const item of settleRes.body.invoice.items) {
+      expect(item.taxRatePercent).toBe(0);
+      expect(item.cgstPaise).toBe(0);
+      expect(item.sgstPaise).toBe(0);
+    }
+  });
+
+  it("6. Group booking Without GST ('0') zeroes meal plans & extras, propagates to check-in stays, and settles ₹0 GST", async () => {
+    const grpCreate = await request(app)
+      .post("/api/v1/group-bookings")
+      .set("Cookie", managerCookie)
+      .send({
+        saveMode: "confirmed",
+        groupName: "Exempt Tour Group",
+        leadGuest: { fullName: "Group Exempt Leader", mobile: "9830088108" },
+        billToType: "lead_guest",
+        purpose: "tour",
+        source: "phone",
+        checkInAt: "2027-03-10T12:00:00+05:30",
+        checkOutAt: "2027-03-12T09:30:00+05:30",
+        gstRateMode: "0",
+        gstOverridePercent: 0,
+        rooms: [
+          {
+            roomId: "rm_201",
+            appliedRatePaise: 300000,
+            mealPlan: "MAP",
+            mealPlanChargePaise: 50000
+          }
+        ],
+        extras: [
+          {
+            description: "Bonfire & Music",
+            categoryId: "other_services",
+            unitPricePaise: 100000,
+            quantity: 1
+          }
+        ],
+        guests: [
+          {
+            roomId: "rm_201",
+            fullName: "Group Exempt Leader",
+            mobile: "9830088108",
+            age: 35,
+            guestCategory: "adult",
+            isLead: true
+          }
+        ]
+      });
+    expect(grpCreate.status).toBe(201);
+    const groupId = grpCreate.body.group.id;
+    const roomLineId = grpCreate.body.rooms[0].id;
+    expect(grpCreate.body.pricing.cgstPaise).toBe(0);
+    expect(grpCreate.body.pricing.sgstPaise).toBe(0);
+    expect(grpCreate.body.pricing.totalTaxPaise).toBe(0);
+
+    const ciRes = await request(app)
+      .post(`/api/v1/group-bookings/${groupId}/check-in`)
+      .set("Cookie", managerCookie)
+      .send({ roomLineIds: [roomLineId] });
+    expect(ciRes.status).toBe(200);
+    const groupStay = db.data.stays.find((s: any) => s.group_booking_id === groupId);
+    expect(groupStay).toBeDefined();
+    expect((groupStay as any).gst_rate_mode).toBe("0");
+    expect((groupStay as any).gst_override_percent).toBe(0);
+
+    const coRes = await request(app)
+      .post(`/api/v1/group-bookings/${groupId}/check-out`)
+      .set("Cookie", managerCookie)
+      .send({
+        paymentMode: "UPI",
+        gstRateMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(coRes.status).toBe(201);
+    expect(coRes.body.invoice.cgst_paise).toBe(0);
+    expect(coRes.body.invoice.sgst_paise).toBe(0);
+    for (const item of coRes.body.invoice.items) {
+      expect(item.taxRatePercent).toBe(0);
+    }
+  });
+});

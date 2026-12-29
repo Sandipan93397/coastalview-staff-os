@@ -2,7 +2,13 @@ import { Router, Request, Response } from "express";
 import { db, GuestRecord } from "../../db/client.js";
 import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requirePermission } from "../../middleware/auth.js";
-import { PermissionCode, QuoteResponse } from "@coastal-view/shared";
+import {
+  PermissionCode,
+  QuoteResponse,
+  normalizeGstRateMode,
+  parseGstOverridePercent,
+  isWithoutGstMode
+} from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
 import crypto from "crypto";
 
@@ -44,6 +50,8 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
         checkOutTime: (rr as any).check_out_time || null,
         ratePerNightPaise: rr.rate_per_night_paise,
         gstRatePercent: rr.gst_rate_percent,
+        gstRateMode: (rr as any).gst_rate_mode || (r as any).gst_rate_mode || "auto",
+        gstOverridePercent: (rr as any).gst_override_percent ?? (r as any).gst_override_percent ?? null,
         status: rr.status
       };
     });
@@ -66,6 +74,9 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
       childrenCount: Number((r as any).children_count || 0),
       notes: (r as any).notes || "",
       specialRequests: (r as any).special_requests || "",
+      gstRateMode: firstRoom?.gstRateMode || (r as any).gst_rate_mode || "auto",
+      gstOverridePercent: firstRoom?.gstOverridePercent ?? (r as any).gst_override_percent ?? null,
+      gstRatePercent: firstRoom?.gstRatePercent,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       cancelReason: (r as any).cancel_reason || null,
@@ -146,7 +157,7 @@ reservationsRouter.get("/badge-count", requireAuth, requirePermission(Permission
 
 // 3. Calculate price quote with GST
 reservationsRouter.post("/quote", (req: Request, res: Response) => {
-  const { checkInDate, checkOutDate, roomTypeId, roomCount = 1 } = req.body;
+  const { checkInDate, checkOutDate, roomTypeId, roomCount = 1, gstRateMode, gstOverridePercent } = req.body;
 
   if (!checkInDate || !checkOutDate) {
     return res.status(400).json({ error: "Check-in and check-out dates are required." });
@@ -160,7 +171,10 @@ reservationsRouter.post("/quote", (req: Request, res: Response) => {
   const baseRate = roomType?.base_rate_paise || 250000;
 
   const subtotalPaise = baseRate * nights * Number(roomCount);
-  const gstPercent = db.getEffectiveTaxRate("room_accommodation", baseRate);
+  const explicit = isWithoutGstMode(gstRateMode, gstOverridePercent)
+    ? 0
+    : parseGstOverridePercent(gstRateMode, gstOverridePercent);
+  const gstPercent = explicit !== null ? explicit : db.getEffectiveTaxRate("room_accommodation", baseRate);
   const gstPaise = Math.round((subtotalPaise * gstPercent) / 100);
   const totalPaise = subtotalPaise + gstPaise;
 
@@ -243,7 +257,9 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
     source = "reception",
     adultsCount = 2,
     childrenCount = 0,
-    ratePerNightPaise: customRatePaise
+    ratePerNightPaise: customRatePaise,
+    gstRateMode,
+    gstOverridePercent
   } = req.body;
 
   const actualMobile = guestMobile || mobile;
@@ -281,7 +297,9 @@ reservationsRouter.post("/", requireAuth, requirePermission(PermissionCode.RESER
       req.user?.id,
       {
         checkInTime: checkInTime || undefined,
-        checkOutTime: checkOutTime || undefined
+        checkOutTime: checkOutTime || undefined,
+        gstRateMode,
+        gstOverridePercent
       }
     );
 
@@ -348,7 +366,9 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
     advancePaidPaise,
     advancePaise,
     paymentMode,
-    source
+    source,
+    gstRateMode,
+    gstOverridePercent
   } = req.body;
   const effectiveAdvancePaise = advancePaidPaise !== undefined ? advancePaidPaise : advancePaise;
   const actualMobile = guestMobile || mobile;
@@ -426,12 +446,45 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
 
     if (ratePerNightPaise !== undefined && Number(ratePerNightPaise) >= 0) {
       firstRr.rate_per_night_paise = Math.round(Number(ratePerNightPaise));
-      firstRr.gst_rate_percent = db.getEffectiveTaxRate("room_accommodation", firstRr.rate_per_night_paise);
+      const existingMode = (firstRr as any).gst_rate_mode || "auto";
+      const existingOverride = (firstRr as any).gst_override_percent ?? null;
+      firstRr.gst_rate_percent = existingMode !== "auto" && existingOverride !== null
+        ? existingOverride
+        : db.getEffectiveTaxRate("room_accommodation", firstRr.rate_per_night_paise);
+    }
+
+    if (gstRateMode !== undefined || gstOverridePercent !== undefined) {
+      const nextGstMode = normalizeGstRateMode(gstRateMode, gstOverridePercent);
+      const nextExplicit = nextGstMode !== "auto"
+        ? parseGstOverridePercent(nextGstMode, gstOverridePercent)
+        : null;
+      const nextRate = nextExplicit !== null
+        ? nextExplicit
+        : db.getEffectiveTaxRate("room_accommodation", firstRr.rate_per_night_paise);
+      (firstRr as any).gst_rate_mode = nextGstMode;
+      (firstRr as any).gst_override_percent = nextExplicit;
+      firstRr.gst_rate_percent = nextRate;
+      (resObj as any).gst_rate_mode = nextGstMode;
+      (resObj as any).gst_override_percent = nextExplicit;
+      for (const stay of db.data.stays as any[]) {
+        if (stay.reservation_id === reservationId && stay.status !== "checked_out" && stay.status !== "cancelled") {
+          stay.gst_rate_mode = nextGstMode;
+          stay.gst_override_percent = nextExplicit;
+          stay.gst_percent = nextRate;
+        }
+      }
     }
   } else if (assignedRooms.length === 0 && roomId && checkInDate && checkOutDate) {
     const targetRoom = db.findRoomById(roomId);
     if (targetRoom) {
       const rate = ratePerNightPaise !== undefined ? Math.round(Number(ratePerNightPaise)) : 250000;
+      const nextGstMode = normalizeGstRateMode(gstRateMode, gstOverridePercent);
+      const nextExplicit = nextGstMode !== "auto"
+        ? parseGstOverridePercent(nextGstMode, gstOverridePercent)
+        : null;
+      const nextRate = nextExplicit !== null
+        ? nextExplicit
+        : db.getEffectiveTaxRate("room_accommodation", rate);
       db.data.reservationRooms.push({
         id: "rr_" + crypto.randomUUID(),
         reservation_id: reservationId,
@@ -439,7 +492,9 @@ reservationsRouter.patch("/:id", requireAuth, requirePermission(PermissionCode.R
         check_in_date: checkInDate,
         check_out_date: checkOutDate,
         rate_per_night_paise: rate,
-        gst_rate_percent: db.getEffectiveTaxRate("room_accommodation", rate),
+        gst_rate_percent: nextRate,
+        gst_rate_mode: nextGstMode,
+        gst_override_percent: nextExplicit,
         status: "confirmed",
         created_at: new Date().toISOString()
       } as any);

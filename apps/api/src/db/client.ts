@@ -88,6 +88,8 @@ import {
   HourlyStaySettingsDTO,
   HourlyStayReportDTO,
   GstRateMode,
+  isWithoutGstMode,
+  normalizeGstRateMode,
   parseGstOverridePercent,
   splitGstAmount,
   formatTableLabel
@@ -553,6 +555,8 @@ export interface ReservationRoomRecord {
   check_out_date: string;
   rate_per_night_paise: number;
   gst_rate_percent: number;
+  gst_rate_mode?: GstRateMode;
+  gst_override_percent?: number | null;
   status: "held" | "confirmed" | "checked_in" | "checked_out" | "cancelled";
   created_at: string;
 }
@@ -3114,7 +3118,12 @@ export class MemoryDbClient {
     checkOutDate: string,
     ratePerNightPaise: number,
     bookedBy?: string,
-    timeOpts?: { checkInTime?: string; checkOutTime?: string }
+    timeOpts?: {
+      checkInTime?: string;
+      checkOutTime?: string;
+      gstRateMode?: GstRateMode;
+      gstOverridePercent?: number | null;
+    }
   ) {
     if (!this.isRoomAvailableForStay(roomId, checkInDate, checkOutDate, null, null, timeOpts)) {
       const detail = this.checkRoomAvailabilityDetailed(roomId, checkInDate, checkOutDate, undefined, undefined, timeOpts);
@@ -3127,6 +3136,14 @@ export class MemoryDbClient {
     const rrId = "rr_" + crypto.randomUUID();
     const now = new Date().toISOString();
 
+    const gstRateMode = normalizeGstRateMode(timeOpts?.gstRateMode, timeOpts?.gstOverridePercent);
+    const explicitGst = gstRateMode !== "auto"
+      ? parseGstOverridePercent(gstRateMode, timeOpts?.gstOverridePercent)
+      : null;
+    const gstRate = explicitGst !== null
+      ? explicitGst
+      : this.getEffectiveTaxRate("room_accommodation", ratePerNightPaise);
+
     const reservation: ReservationRecord = {
       id: resId,
       guest_id: guestId,
@@ -3135,8 +3152,8 @@ export class MemoryDbClient {
       created_at: now,
       updated_at: now
     };
-
-    const gstRate = this.getEffectiveTaxRate("room_accommodation", ratePerNightPaise);
+    (reservation as any).gst_rate_mode = gstRateMode;
+    (reservation as any).gst_override_percent = explicitGst;
 
     const reservationRoom: ReservationRoomRecord = {
       id: rrId,
@@ -3148,6 +3165,8 @@ export class MemoryDbClient {
       ...(timeOpts?.checkOutTime ? { check_out_time: timeOpts.checkOutTime } : {}),
       rate_per_night_paise: ratePerNightPaise,
       gst_rate_percent: gstRate,
+      gst_rate_mode: gstRateMode,
+      gst_override_percent: explicitGst,
       status: "confirmed",
       created_at: now
     } as any;
@@ -4751,10 +4770,13 @@ export class MemoryDbClient {
     const explicitStayGst = stayGstRateMode !== "auto"
       ? parseGstOverridePercent(stayGstRateMode, (stay as any).gst_override_percent)
       : null;
-    const roomGstPercent = explicitStayGst !== null
+    const isWithoutGst = isWithoutGstMode(stayGstRateMode, explicitStayGst);
+    const roomGstPercent = isWithoutGst
+      ? 0
+      : explicitStayGst !== null
       ? explicitStayGst
       : this.getEffectiveTaxRate(isHourly ? "hourly_stay" : "room_accommodation", perNightRatePaise);
-    const foodGstPercent = this.getEffectiveTaxRate("restaurant_food", foodTotalPaise || 100);
+    const foodGstPercent = isWithoutGst ? 0 : this.getEffectiveTaxRate("restaurant_food", foodTotalPaise || 100);
     const accommodationTaxablePaise = roomChargesPaise + bedChargesPaise + otherChargesPaise + extraFolioPaise;
     const roomTaxSplit = splitGstAmount(accommodationTaxablePaise, roomGstPercent);
     const foodTaxSplit = splitGstAmount(foodTotalPaise, foodGstPercent);
@@ -4769,6 +4791,7 @@ export class MemoryDbClient {
           unitPricePaise: subtotalPaise,
           quantity: 1,
           isInclusive: stay.gst_mode === "inclusive",
+          itemOverridePercent: isWithoutGst ? 0 : (explicitStayGst ?? undefined),
           declaredTariffPerRoomPerNightPaise: subtotalPaise
         }],
         this.getGstEngineConfig(),
@@ -4852,6 +4875,24 @@ export class MemoryDbClient {
     const checkInClock = this.formatIstClockTime(stay.expected_check_in_at) || "12:00";
     const checkOutClock = this.formatIstClockTime(stay.expected_check_out_at) || "15:00";
 
+    const payloadOverride = parseGstOverridePercent(payload.gstMode, payload.gstOverridePercent);
+    const stayGstModeStored: GstRateMode = ((stay as any).gst_rate_mode as GstRateMode) || "auto";
+    const stayOverride =
+      payload.gstMode !== "auto" &&
+        payloadOverride === null &&
+        stayGstModeStored !== "auto"
+        ? parseGstOverridePercent(stayGstModeStored, (stay as any).gst_override_percent)
+        : null;
+    const effectiveOverrideRate = payload.gstMode === "auto" ? null : (payloadOverride ?? stayOverride);
+    const effectiveGstMode = normalizeGstRateMode(
+      payload.gstMode ?? stayGstModeStored,
+      effectiveOverrideRate
+    );
+    const isWithoutGst = isWithoutGstMode(effectiveGstMode, effectiveOverrideRate);
+
+    (stay as any).gst_rate_mode = effectiveGstMode;
+    (stay as any).gst_override_percent = effectiveGstMode === "auto" ? null : effectiveOverrideRate;
+
     // Build Line Items
     const items: InvoiceItemDTO[] = [];
 
@@ -4866,6 +4907,7 @@ export class MemoryDbClient {
           unitPricePaise: hourlyBasePaise,
           quantity: 1,
           isInclusive: stay.gst_mode === "inclusive",
+          itemOverridePercent: isWithoutGst ? 0 : (effectiveOverrideRate ?? undefined),
           declaredTariffPerRoomPerNightPaise: hourlyBasePaise
         }],
         this.getGstEngineConfig(),
@@ -4879,10 +4921,10 @@ export class MemoryDbClient {
         ratePaise: line ? line.taxableAmountPaise : hourlyBasePaise,
         quantity: 1,
         amountPaise: line ? line.taxableAmountPaise : hourlyBasePaise,
-        taxRatePercent: line ? line.ratePercent : (stay.gst_percent ?? 5),
+        taxRatePercent: isWithoutGst ? 0 : (line ? line.ratePercent : (stay.gst_percent ?? 5)),
         sacCode: line?.sacCode || "996311",
-        cgstPaise: line?.cgstPaise || 0,
-        sgstPaise: line?.sgstPaise || 0
+        cgstPaise: isWithoutGst ? 0 : (line?.cgstPaise || 0),
+        sgstPaise: isWithoutGst ? 0 : (line?.sgstPaise || 0)
       } as any);
 
       // Include any folioCharges (e.g. hourly extensions or manual overtime; exclude duplicate food charges & date extensions)
@@ -4993,7 +5035,7 @@ export class MemoryDbClient {
     // Subtotal
     const subtotalPaise = items.reduce((sum, item) => sum + item.amountPaise, 0);
 
-    // Dynamic GST: <= ₹7,000/night -> 5% (2.5% + 2.5%), > ₹7,000/night -> 18% (9% + 9%), or manual override
+    // Dynamic GST: <= ₹7,000/night -> 5% (2.5% + 2.5%), > ₹7,000/night -> 18% (9% + 9%), or manual override / Without GST (0%)
     const perNightTariffPaise = stay.stay_type === "hourly"
       ? ((stay as any).manual_total_paise ?? stay.rate_paise ?? (items[0]?.amountPaise || 0))
       : ((stay as any).rent_per_night_paise ?? stay.rate_paise ?? 0);
@@ -5001,17 +5043,8 @@ export class MemoryDbClient {
       stay.stay_type === "hourly" ? "hourly_stay" : "room_accommodation",
       perNightTariffPaise
     );
-    const payloadOverride = parseGstOverridePercent(payload.gstMode, payload.gstOverridePercent);
-    const stayOverride =
-      payload.gstMode !== "auto" &&
-        payloadOverride === null &&
-        (stay as any).gst_rate_mode &&
-        (stay as any).gst_rate_mode !== "auto"
-        ? parseGstOverridePercent((stay as any).gst_rate_mode, (stay as any).gst_override_percent)
-        : null;
-    const effectiveOverrideRate = payload.gstMode === "auto" ? null : (payloadOverride ?? stayOverride);
-    const roomGstRate = effectiveOverrideRate !== null ? effectiveOverrideRate : autoRoomGstRate;
-    const foodGstRate = this.getEffectiveTaxRate("restaurant_food", 100);
+    const roomGstRate = isWithoutGst ? 0 : (effectiveOverrideRate !== null ? effectiveOverrideRate : autoRoomGstRate);
+    const foodGstRate = isWithoutGst ? 0 : this.getEffectiveTaxRate("restaurant_food", 100);
 
     const rateBuckets = new Map<number, number>();
     for (const it of items) {
@@ -5020,7 +5053,9 @@ export class MemoryDbClient {
         ec => ec.description === it.description && ec.ratePaise === it.ratePaise && ec.quantity === it.quantity
       );
       let itemRate: number;
-      if (matchedExtra && typeof matchedExtra.taxRatePercent === "number") {
+      if (isWithoutGst) {
+        itemRate = 0;
+      } else if (matchedExtra && typeof matchedExtra.taxRatePercent === "number") {
         itemRate = matchedExtra.taxRatePercent;
       } else if (isFood) {
         itemRate = typeof (it as any).taxRatePercent === "number" ? (it as any).taxRatePercent : foodGstRate;
@@ -7718,6 +7753,8 @@ export class MemoryDbClient {
         checkOutTime?: string;
         ratePerNightPaise?: number;
         advancePaidPaise?: number;
+        gstRateMode?: string;
+        gstRatePercent?: number;
         reservationId?: string;
         stayId?: string;
         groupBookingId?: string;
@@ -7799,6 +7836,8 @@ export class MemoryDbClient {
             checkOutTime: (activeResRoom as any).check_out_time || undefined,
             ratePerNightPaise: Number(activeResRoom.rate_per_night_paise || 0),
             advancePaidPaise: Number(gb?.advance_paid_paise ?? (resObj as any)?.advancePaidPaise ?? 0),
+            gstRateMode: (activeResRoom as any).gst_rate_mode || (resObj as any)?.gst_rate_mode || "auto",
+            gstRatePercent: activeResRoom.gst_rate_percent,
             groupCode: gb?.group_code || ((resObj?.booking_reference || "").startsWith("GRP-") ? resObj?.booking_reference || undefined : undefined)
           };
           continue;
@@ -8922,6 +8961,12 @@ export class MemoryDbClient {
     });
     const guestId = guest.id;
 
+    const confirmGstMode = normalizeGstRateMode(payload.gstRateMode, payload.gstOverridePercent);
+    const confirmExplicitGst = confirmGstMode !== "auto"
+      ? parseGstOverridePercent(confirmGstMode, payload.gstOverridePercent)
+      : null;
+    const confirmGstRate = confirmExplicitGst !== null ? confirmExplicitGst : obr.quoted_gst_percent;
+
     // Create reservation in atomic manner
     const resId = "res_" + crypto.randomUUID();
     const resRecord: ReservationRecord = {
@@ -8937,6 +8982,8 @@ export class MemoryDbClient {
       created_at: now,
       updated_at: now
     };
+    (resRecord as any).gst_rate_mode = confirmGstMode;
+    (resRecord as any).gst_override_percent = confirmExplicitGst;
     this.data.reservations.push(resRecord);
 
     const resRoomRecord: any = {
@@ -8946,6 +8993,10 @@ export class MemoryDbClient {
       check_in_date: obr.check_in_date,
       check_out_date: obr.check_out_date,
       rate_paise: payload.finalPricePaise || obr.quoted_total_paise,
+      rate_per_night_paise: obr.quoted_base_rate_paise || undefined,
+      gst_rate_percent: confirmGstRate,
+      gst_rate_mode: confirmGstMode,
+      gst_override_percent: confirmExplicitGst,
       status: "confirmed",
       created_at: now
     };

@@ -182,13 +182,17 @@ calendarRouter.post("/alerts/:id/resolve", async (req: Request, res: Response) =
 
 // 6. POST /api/v1/calendar/confirm — Confirm Pending Website Booking with Room Picker
 calendarRouter.post("/confirm", async (req: Request, res: Response) => {
-  const { bookingId, roomId, roomChangeReason, finalPricePaise, note } = req.body;
+  const { bookingId, roomId, roomChangeReason, finalPricePaise, note, gstRateMode, gstOverridePercent } = req.body;
   if (!bookingId || !roomId) {
     return res.status(400).json({ error: "bookingId and roomId are required" });
   }
 
   try {
-    const result = db.confirmWebsiteBooking(bookingId, { roomId, roomChangeReason, finalPricePaise, note }, req.user!.id);
+    const result = db.confirmWebsiteBooking(
+      bookingId,
+      { roomId, roomChangeReason, finalPricePaise, note, gstRateMode, gstOverridePercent },
+      req.user!.id
+    );
     await flushPostgresWrites(db, { timeoutMs: 2_500 });
     const alerts = db.getCalendarAlerts("open");
     res.json({ ...result, alerts });

@@ -14,6 +14,7 @@ import {
 import { Users, Plus, Search, Download, Sparkles, Check, ChevronRight, ChevronLeft, AlertTriangle, XCircle, Trash2 } from "lucide-react";
 import { CancelGroupBookingModal, CancelGroupTarget } from "../components/CancelGroupBookingModal";
 import { DeleteBookingConfirmModal, DeleteBookingTarget } from "../components/DeleteBookingConfirmModal";
+import { GstToggleControl } from "../components/ui/GstToggleControl";
 
 function fmtRs(paise: number): string {
   return `₹${(Number(paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -939,25 +940,12 @@ export const GroupBookingsPage: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="p-2.5 bg-blue-50/60 border border-blue-200 rounded-lg flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-bold text-[#14307a] block">Accommodation GST Rate Rule</span>
-                        <span className="text-[11px] text-slate-600">
-                          Auto applies 5% GST (&lt;= ₹7,000/night) and 18% GST (&gt; ₹7,000/night)
-                        </span>
-                      </div>
-                      <select
-                        value={gstRateMode}
-                        onChange={e => setGstRateMode(e.target.value as GstRateMode)}
-                        className="p-2 border rounded-lg bg-white font-semibold"
-                      >
-                        <option value="auto">Auto (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)</option>
-                        <option value="5">5% GST (2.5% + 2.5%)</option>
-                        <option value="18">18% GST (9% + 9%)</option>
-                        <option value="12">12% GST (6% + 6%)</option>
-                        <option value="0">0% Exempt</option>
-                      </select>
-                    </div>
+                    <GstToggleControl
+                      value={gstRateMode}
+                      onChange={setGstRateMode}
+                      label="Group Billing GST Option (With GST / Without GST)"
+                      compact
+                    />
 
                     {livePricing && (
                       <div>

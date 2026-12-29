@@ -12,7 +12,14 @@ import {
   DeleteBookingConfirmModal,
   DeleteBookingTarget
 } from "../components/DeleteBookingConfirmModal";
-import { formatPaiseToINR, getSpecialCalendarDay } from "@coastal-view/shared";
+import {
+  formatPaiseToINR,
+  getSpecialCalendarDay,
+  GstRateMode,
+  parseGstOverridePercent,
+  resolveAccommodationGstRateFromTariff
+} from "@coastal-view/shared";
+import { GstToggleControl } from "../components/ui/GstToggleControl";
 import {
   LongWeekends2027Panel,
   getSpecialDayVisuals,
@@ -48,6 +55,8 @@ interface ReservationItem {
   roomTypeId?: string;
   cancelReason?: string | null;
   cancellationFeePaise?: number;
+  gstRateMode?: GstRateMode;
+  gstRatePercent?: number;
   rooms: {
     id: string;
     roomId: string;
@@ -57,6 +66,7 @@ interface ReservationItem {
     checkOutDate: string;
     ratePerNightPaise: number;
     gstRatePercent?: number;
+    gstRateMode?: GstRateMode;
     status: string;
   }[];
 }
@@ -137,6 +147,7 @@ export const ReservationsPage: React.FC = () => {
     notes: string;
     advancePaidPaise: number;
     paymentMode: string;
+    gstRateMode: GstRateMode;
     rooms: Array<{
       roomLineId: string;
       roomId: string;
@@ -190,6 +201,7 @@ export const ReservationsPage: React.FC = () => {
     adultsCount: 2,
     childrenCount: 0,
     ratePerNightPaise: 0,
+    gstRateMode: "auto" as GstRateMode,
     specialRequests: ""
   });
   const [editForm, setEditForm] = useState({
@@ -202,6 +214,7 @@ export const ReservationsPage: React.FC = () => {
     checkInTime: "12:00",
     checkOutTime: "09:30",
     ratePerNightPaise: 250000,
+    gstRateMode: "auto" as GstRateMode,
     adultsCount: 2,
     childrenCount: 0,
     source: "reception",
@@ -410,6 +423,8 @@ export const ReservationsPage: React.FC = () => {
             }),
             advancePaidPaise: createForm.advancePaidPaise,
             paymentMode: createForm.paymentMode,
+            gstRateMode: createForm.gstRateMode,
+            gstOverridePercent: parseGstOverridePercent(createForm.gstRateMode),
             notes: createForm.specialRequests || undefined
           })
         });
@@ -431,7 +446,10 @@ export const ReservationsPage: React.FC = () => {
       const res = await fetch("/api/v1/reservations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(createForm)
+        body: JSON.stringify({
+          ...createForm,
+          gstOverridePercent: parseGstOverridePercent(createForm.gstRateMode)
+        })
       });
       const data = await res.json();
       if (res.ok) {
@@ -456,7 +474,10 @@ export const ReservationsPage: React.FC = () => {
       const res = await fetch(`/api/v1/reservations/${editModalRes.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(editForm)
+        body: JSON.stringify({
+          ...editForm,
+          gstOverridePercent: parseGstOverridePercent(editForm.gstRateMode)
+        })
       });
       if (res.ok) {
         setEditModalRes(null);
@@ -514,6 +535,7 @@ export const ReservationsPage: React.FC = () => {
         notes: g.notes || "",
         advancePaidPaise: Number(g.advance_paid_paise || 0),
         paymentMode: g.advance_payment_mode || "Cash",
+        gstRateMode: ((g as any).gst_rate_mode as GstRateMode) || "auto",
         rooms: roomLines.map((r: any) => ({
           roomLineId: r.id,
           roomId: r.room_id,
@@ -563,6 +585,8 @@ export const ReservationsPage: React.FC = () => {
           notes: editGroupModal.notes,
           advancePaidPaise: editGroupModal.advancePaidPaise,
           advancePaymentMode: editGroupModal.paymentMode,
+          gstRateMode: editGroupModal.gstRateMode,
+          gstOverridePercent: parseGstOverridePercent(editGroupModal.gstRateMode),
           checkInAt: `${editGroupModal.checkInDate}T12:00:00+05:30`,
           checkOutAt: `${editGroupModal.checkOutDate}T09:30:00+05:30`,
           leadGuest: {
@@ -695,6 +719,7 @@ export const ReservationsPage: React.FC = () => {
           assignedRoomNumber: firstRoom?.roomNumber,
           ratePerNightPaise: firstRoom?.ratePerNightPaise,
           gstRatePercent: firstRoom?.gstRatePercent,
+          gstRateMode: (firstRoom as any)?.gstRateMode || (resItem as any).gstRateMode || (firstRoom?.gstRatePercent === 0 ? "0" : "auto"),
           advancePaise: (resItem as any).advancePaidPaise || 0
         }
       }
@@ -792,6 +817,7 @@ export const ReservationsPage: React.FC = () => {
                 adultsCount: 2,
                 childrenCount: 0,
                 ratePerNightPaise: 250000,
+                gstRateMode: "auto",
                 specialRequests: ""
               });
               setCreateModalOpen(true);
@@ -1084,6 +1110,17 @@ export const ReservationsPage: React.FC = () => {
                         {firstRoom?.ratePerNightPaise && (
                           <span>Rate: <strong>{formatPaiseToINR(firstRoom.ratePerNightPaise)}/night</strong></span>
                         )}
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            ((firstRoom as any)?.gstRateMode === "0" || firstRoom?.gstRatePercent === 0)
+                              ? "bg-amber-100 text-amber-900 border border-amber-300"
+                              : "bg-blue-50 text-[#14307a] border border-blue-200"
+                          }`}
+                        >
+                          {((firstRoom as any)?.gstRateMode === "0" || firstRoom?.gstRatePercent === 0)
+                            ? "Without GST (0%)"
+                            : `With GST (${firstRoom?.gstRatePercent ?? resolveAccommodationGstRateFromTariff(firstRoom?.ratePerNightPaise || 250000)}%)`}
+                        </span>
                         {(res as any).advancePaidPaise > 0 && (
                           <span className="text-emerald-700 font-semibold">
                             Advance: {formatPaiseToINR((res as any).advancePaidPaise)}
@@ -1173,6 +1210,7 @@ export const ReservationsPage: React.FC = () => {
                               checkInTime: cInTime,
                               checkOutTime: cOutTime,
                               ratePerNightPaise: firstRoom?.ratePerNightPaise || 250000,
+                              gstRateMode: (firstRoom as any)?.gstRateMode || ((res as any).gstRateMode as GstRateMode) || (firstRoom?.gstRatePercent === 0 ? "0" : "auto"),
                               adultsCount: (res as any).adultsCount || 2,
                               childrenCount: (res as any).childrenCount || 0,
                               source: res.source || "reception",
@@ -1642,6 +1680,13 @@ export const ReservationsPage: React.FC = () => {
                   </select>
                 </div>
               </div>
+              <GstToggleControl
+                value={createForm.gstRateMode}
+                onChange={val => setCreateForm({ ...createForm, gstRateMode: val })}
+                perNightPaise={createForm.ratePerNightPaise}
+                label="GST Option (With GST / Without GST)"
+                compact
+              />
             </>
           ) : (
             <div className="space-y-3 p-3 bg-indigo-50/50 rounded-xl border border-indigo-200">
@@ -1757,7 +1802,7 @@ export const ReservationsPage: React.FC = () => {
                 const estGstPaise = selectedGroupRoomIds.reduce((sum, rid) => {
                   const rm = availableRoomsList.find(x => x.id === rid);
                   const rate = groupRoomConfigs[rid]?.ratePerNightPaise ?? rm?.baseRatePaise ?? 250000;
-                  const roomGstRate = rate > 700000 ? 0.18 : 0.05;
+                  const roomGstRate = resolveAccommodationGstRateFromTariff(rate, createForm.gstRateMode) / 100;
                   return sum + Math.round(rate * nights * roomGstRate);
                 }, 0);
                 const grandTotalPaise = subtotalPaise + estGstPaise;
@@ -1765,6 +1810,12 @@ export const ReservationsPage: React.FC = () => {
 
                 return (
                   <div className="p-2.5 bg-white rounded-xl border border-indigo-200 space-y-2">
+                    <GstToggleControl
+                      value={createForm.gstRateMode}
+                      onChange={val => setCreateForm({ ...createForm, gstRateMode: val })}
+                      label="Group GST Option (With GST / Without GST)"
+                      compact
+                    />
                     <div className="text-xs font-bold text-[#14307a] flex justify-between">
                       <span>Room Rents ({selectedGroupRoomIds.length} Rooms × {nights} Night{nights > 1 ? "s" : ""})</span>
                       <span>Sub-total: {formatPaiseToINR(subtotalPaise)}</span>
@@ -1817,7 +1868,10 @@ export const ReservationsPage: React.FC = () => {
                     </div>
                     <div className="pt-1.5 border-t text-[11px] space-y-0.5 bg-indigo-50/70 p-2 rounded">
                       <div className="flex justify-between"><span>Room Rent Sub-total:</span><span>{formatPaiseToINR(subtotalPaise)}</span></div>
-                      <div className="flex justify-between"><span>Est. GST (&lt;=₹7,000: 5% | &gt;₹7,000: 18%):</span><span>{formatPaiseToINR(estGstPaise)}</span></div>
+                      <div className="flex justify-between">
+                        <span>{createForm.gstRateMode === "0" ? "GST (Without GST — 0%):" : "Est. GST:"}</span>
+                        <span>{formatPaiseToINR(estGstPaise)}</span>
+                      </div>
                       <div className="flex justify-between font-extrabold text-[#14307a] text-xs">
                         <span>Calculated Total:</span>
                         <span>{formatPaiseToINR(grandTotalPaise)}</span>
@@ -1974,6 +2028,8 @@ export const ReservationsPage: React.FC = () => {
                           assignedRoomId: calRoom?.id,
                           assignedRoomNumber: selectedCalCell.roomNumber,
                           ratePerNightPaise: st.ratePerNightPaise,
+                          gstRateMode: st.gstRateMode || (st.gstRatePercent === 0 ? "0" : "auto"),
+                          gstRatePercent: st.gstRatePercent,
                           advancePaise: st.advancePaidPaise || 0
                         }
                       }
@@ -2388,6 +2444,14 @@ export const ReservationsPage: React.FC = () => {
             />
           </div>
 
+          <GstToggleControl
+            value={editForm.gstRateMode}
+            onChange={val => setEditForm({ ...editForm, gstRateMode: val })}
+            perNightPaise={editForm.ratePerNightPaise}
+            label="GST Option (With GST / Without GST)"
+            compact
+          />
+
           <div>
             <label className="text-xs font-bold text-gray-700 block mb-1">Internal Notes</label>
             <input
@@ -2745,6 +2809,13 @@ export const ReservationsPage: React.FC = () => {
                 </select>
               </div>
             </div>
+
+            <GstToggleControl
+              value={editGroupModal.gstRateMode}
+              onChange={val => setEditGroupModal({ ...editGroupModal, gstRateMode: val })}
+              label="Group GST Option (With GST / Without GST)"
+              compact
+            />
 
             <div>
               <label className="text-xs font-bold text-gray-700 block mb-1">Notes</label>

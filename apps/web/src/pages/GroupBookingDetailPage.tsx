@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { CancelGroupBookingModal, CancelGroupTarget } from "../components/CancelGroupBookingModal";
 import { DeleteBookingConfirmModal, DeleteBookingTarget } from "../components/DeleteBookingConfirmModal";
+import { GstToggleControl } from "../components/ui/GstToggleControl";
 import { GstRateMode, parseGstOverridePercent } from "@coastal-view/shared";
 import {
   ArrowLeft,
@@ -831,30 +832,22 @@ export const GroupBookingDetailPage: React.FC = () => {
                 {group.notes && <div className="text-[#6b7468]"><strong>Notes:</strong> {group.notes}</div>}
               </div>
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-bold text-sm text-[#14307a]">Tax Breakdown</h3>
-                  {!["checked_out", "cancelled"].includes(group.status) && (
-                    <select
-                      value={(group as any).gst_rate_mode || "auto"}
-                      onChange={e => {
-                        const val = e.target.value as GstRateMode;
-                        runAction(
-                          `/api/v1/group-bookings/${group.id}`,
-                          { gstRateMode: val, gstOverridePercent: parseGstOverridePercent(val) },
-                          "Accommodation GST rule updated.",
-                          "PATCH"
-                        );
-                      }}
-                      className="px-2 py-1 border rounded text-[11px] bg-white font-semibold text-[#14307a]"
-                    >
-                      <option value="auto">Auto (&lt;=₹7,000: 5% | &gt;₹7,000: 18%)</option>
-                      <option value="5">5% GST</option>
-                      <option value="18">18% GST</option>
-                      <option value="12">12% GST</option>
-                      <option value="0">0% Exempt</option>
-                    </select>
-                  )}
-                </div>
+                <h3 className="font-bold text-sm text-[#14307a]">Tax Breakdown</h3>
+                {!["checked_out", "cancelled"].includes(group.status) && (
+                  <GstToggleControl
+                    value={((group as any).gst_rate_mode as GstRateMode) || "auto"}
+                    onChange={(val) =>
+                      runAction(
+                        `/api/v1/group-bookings/${group.id}`,
+                        { gstRateMode: val, gstOverridePercent: parseGstOverridePercent(val) },
+                        "GST billing option updated.",
+                        "PATCH"
+                      )
+                    }
+                    label="Group GST Billing"
+                    compact
+                  />
+                )}
                 {pricing.rateSummaries.map((rs: any) => (
                   <div key={rs.ratePercent} className="flex justify-between border-b pb-1">
                     <span>GST @ {rs.ratePercent}% (Taxable {fmtRs(rs.taxablePaise)})</span>
@@ -2846,20 +2839,12 @@ export const GroupBookingDetailPage: React.FC = () => {
                 </div>
               </div>
 
-              <label className="block space-y-1">
-                <span className="font-bold text-slate-700">Accommodation GST Rule (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)</span>
-                <select
-                  value={checkoutGstRateMode}
-                  onChange={e => refreshCheckoutPreview(e.target.value as GstRateMode)}
-                  className="w-full p-2 border rounded-lg bg-white font-semibold"
-                >
-                  <option value="auto">Auto (&lt;= ₹7,000: 5% | &gt; ₹7,000: 18%)</option>
-                  <option value="5">5% GST (2.5% CGST + 2.5% SGST)</option>
-                  <option value="18">18% GST (9% CGST + 9% SGST)</option>
-                  <option value="12">12% GST (6% CGST + 6% SGST)</option>
-                  <option value="0">0% Exempt</option>
-                </select>
-              </label>
+              <GstToggleControl
+                value={checkoutGstRateMode}
+                onChange={(val) => refreshCheckoutPreview(val)}
+                label="Final Invoice GST Option (With GST / Without GST)"
+                compact
+              />
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block space-y-1">

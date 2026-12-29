@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
+import { GstToggleControl } from "../components/ui/GstToggleControl";
 import { useSettings } from "../context/SettingsContext";
 
 type BookingKind = "individual" | "group";
@@ -1100,21 +1101,13 @@ export const InvoiceGeneratorPage: React.FC = () => {
 
             {/* GST Rule, Discount & Advance */}
             <div className="pt-2 border-t border-slate-100 space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <div>
-                  <label className="text-[10px] font-bold text-slate-600 block mb-0.5">GST Rule</label>
-                  <select
-                    value={form.gstMode}
-                    onChange={e => setForm({ ...form, gstMode: e.target.value as GstMode })}
-                    className="w-full p-2 text-xs border border-slate-300 rounded-xl bg-white font-semibold"
-                  >
-                    <option value="auto">Auto (≤₹7,000: 5% | &gt;₹7,000: 18%)</option>
-                    <option value="5">5% GST</option>
-                    <option value="12">12% GST</option>
-                    <option value="18">18% GST</option>
-                    <option value="0">0% (No GST)</option>
-                  </select>
-                </div>
+              <GstToggleControl
+                value={form.gstMode}
+                onChange={val => setForm({ ...form, gstMode: val as GstMode })}
+                label="Invoice GST Option (With GST / Without GST)"
+                compact
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="text-[10px] font-bold text-slate-600 block mb-0.5">Discount (₹)</label>
                   <input

@@ -51,6 +51,33 @@ export function parseGstOverridePercent(
 }
 
 /**
+ * Returns true when tax is explicitly toggled OFF ("Without GST" / 0% Exempt).
+ */
+export function isWithoutGstMode(
+  gstMode?: GstRateMode | string | null,
+  gstOverridePercent?: number | null
+): boolean {
+  if (gstOverridePercent === 0) return true;
+  if (gstMode === "0") return true;
+  const parsed = parseGstOverridePercent(gstMode, gstOverridePercent);
+  return parsed === 0;
+}
+
+/**
+ * Normalize raw mode or numeric override into canonical GstRateMode.
+ */
+export function normalizeGstRateMode(
+  gstMode?: GstRateMode | string | null,
+  gstOverridePercent?: number | null
+): GstRateMode {
+  if (gstOverridePercent === 0 || gstMode === "0") return "0";
+  if (gstOverridePercent === 5 || gstMode === "5") return "5";
+  if (gstOverridePercent === 12 || gstMode === "12") return "12";
+  if (gstOverridePercent === 18 || gstMode === "18") return "18";
+  return "auto";
+}
+
+/**
  * Resolve effective accommodation GST percent for a per-room per-night tariff.
  * Auto mode: <= ₹7,000 (700000 paise) -> 5%, > ₹7,000 -> 18%.
  */

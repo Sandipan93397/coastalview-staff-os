@@ -8,6 +8,7 @@ import {
   GroupTaxRateSummary,
   GstRateMode,
   INDIAN_GST_STATES,
+  isWithoutGstMode,
   parseGstOverridePercent,
   TaxLineInput
 } from "@coastal-view/shared";
@@ -93,6 +94,7 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
 
   const isInclusive = params.gstMode === "inclusive";
   const explicitGroupOverride = parseGstOverridePercent(params.gstRateMode, params.gstOverridePercent);
+  const isWithoutGst = isWithoutGstMode(params.gstRateMode, explicitGroupOverride);
 
   // 1. Compute base per-room room revenue before group-level discount/flat_total
   const roomEntries = params.rooms.map(r => {
@@ -250,7 +252,8 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
           categoryId: "restaurant_food",
           unitPricePaise: mealUnit,
           quantity: r.nights,
-          isInclusive
+          isInclusive,
+          itemOverridePercent: isWithoutGst ? 0 : undefined
         });
         explanationMeta.push({
           roomLineId: r.input.id,
@@ -316,7 +319,7 @@ export function calculateGroupPricing(params: GroupPricingParams): GroupPriceSum
       unitPricePaise: Math.round(extra.unitPricePaise),
       quantity: Math.round(extra.quantity),
       isInclusive,
-      itemOverridePercent: extra.categoryId === "restaurant_food" ? null : explicitGroupOverride
+      itemOverridePercent: isWithoutGst ? 0 : (extra.categoryId === "restaurant_food" ? null : explicitGroupOverride)
     });
     explanationMeta.push({
       roomLineId: extra.roomLineId,

@@ -1976,6 +1976,8 @@ export function checkInGroup(
       expected_check_out_at: roomLine.check_out_at,
       rent_per_night_paise: roomLine.applied_rate_paise,
       rate_paise: roomLine.applied_rate_paise,
+      gst_rate_mode: gb.gst_rate_mode || "auto",
+      gst_override_percent: gb.gst_override_percent ?? null,
       bed_charge_paise: roomLine.extra_bed ? roomLine.extra_bed_charge_paise : 0,
       status: "active",
       created_at: now
