@@ -6,7 +6,9 @@ import {
   GuestOrderDTO,
   GuestPaymentChoice,
   GuestSessionDTO,
-  formatPaiseToINR
+  formatPaiseToINR,
+  resolveMenuItemPhotoUrl,
+  resolveRoomItemPhotoUrl
 } from "@coastal-view/shared";
 import {
   getOrCreateDeviceId,
@@ -153,6 +155,8 @@ export const GuestPortalPage: React.FC = () => {
   const [menuItems, setMenuItems] = useState<MenuItemDTO[]>([]);
   const [notices, setNotices] = useState<MenuNotice[]>([]);
   const [roomItems, setRoomItems] = useState<RoomItemEntry[]>([]);
+  const [brokenFoodImgs, setBrokenFoodImgs] = useState<Record<string, boolean>>({});
+  const [brokenRoomImgs, setBrokenRoomImgs] = useState<Record<string, boolean>>({});
 
   // Search, Category Sync, and Diet Filters
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -1205,19 +1209,36 @@ export const GuestPortalPage: React.FC = () => {
                               }`}
                             >
                               {/* Thumbnail / Illustrated Placeholder */}
-                              <div className="w-24 h-24 rounded-xl overflow-hidden shrink-0 bg-[#FAF6EE] relative">
-                                {item.photoUrl ? (
-                                  <img
-                                    src={item.photoUrl}
-                                    alt={item.name}
-                                    loading="lazy"
-                                    width={96}
-                                    height={96}
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <DishIllustrationPlaceholder categoryName={item.categoryName} diet={dietCode} />
-                                )}
+                              <div className="w-24 h-24 rounded-xl overflow-hidden shrink-0 bg-[#FAF6EE] border border-[#EDE3D2] relative">
+                                {(() => {
+                                  const resolvedSrc = brokenFoodImgs[item.id]
+                                    ? null
+                                    : resolveMenuItemPhotoUrl({
+                                        name: item.name,
+                                        categoryName: item.categoryName,
+                                        diet: dietCode,
+                                        photoUrl: item.photoUrl
+                                      });
+                                  return resolvedSrc ? (
+                                    <img
+                                      src={resolvedSrc}
+                                      alt={item.name}
+                                      loading="lazy"
+                                      width={96}
+                                      height={96}
+                                      onError={() =>
+                                        setBrokenFoodImgs(prev => ({ ...prev, [item.id]: true }))
+                                      }
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <DishIllustrationPlaceholder
+                                      itemName={item.name}
+                                      categoryName={item.categoryName}
+                                      diet={dietCode}
+                                    />
+                                  );
+                                })()}
                                 {item.isSoldOut ? (
                                   <span className="absolute inset-x-1 bottom-1 text-center text-[10px] font-extrabold uppercase tracking-wide bg-[#122B4A]/90 text-white py-0.5 rounded-md">
                                     {copy.backSoon}
@@ -1347,12 +1368,31 @@ export const GuestPortalPage: React.FC = () => {
                     className="rounded-2xl bg-white border border-[#E6DCCB] shadow-sm p-4 flex items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-14 h-14 rounded-xl bg-[#E6F4F6] flex items-center justify-center shrink-0 overflow-hidden">
-                        {item.photoUrl ? (
-                          <img src={item.photoUrl} alt={item.name} loading="lazy" className="w-full h-full object-cover" />
-                        ) : (
-                          <Package className="w-6 h-6 text-[#0E5A68]" aria-hidden="true" />
-                        )}
+                      <div className="w-16 h-16 rounded-xl bg-[#FAF6EE] border border-[#E6DCCB] flex items-center justify-center shrink-0 overflow-hidden shadow-2xs">
+                        {(() => {
+                          const resolvedRoomSrc = brokenRoomImgs[item.id]
+                            ? null
+                            : resolveRoomItemPhotoUrl({
+                                id: item.id,
+                                name: item.name,
+                                photoUrl: item.photoUrl
+                              });
+                          return resolvedRoomSrc ? (
+                            <img
+                              src={resolvedRoomSrc}
+                              alt={item.name}
+                              loading="lazy"
+                              width={64}
+                              height={64}
+                              onError={() =>
+                                setBrokenRoomImgs(prev => ({ ...prev, [item.id]: true }))
+                              }
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <Package className="w-7 h-7 text-[#0E5A68]" aria-hidden="true" />
+                          );
+                        })()}
                       </div>
                       <div className="min-w-0">
                         <h3 className="font-bold text-[#122B4A] text-sm sm:text-base truncate">{item.name}</h3>

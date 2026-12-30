@@ -17,7 +17,9 @@ import {
   GuestOrderDTO,
   GuestPaymentChoice,
   RazorpayOrderDTO,
-  RazorpayVerifyPayload
+  RazorpayVerifyPayload,
+  resolveMenuItemPhotoUrl,
+  resolveRoomItemPhotoUrl
 } from "@coastal-view/shared";
 import {
   normalizeRoomNumber,
@@ -442,7 +444,7 @@ guestRouter.get("/room-items", (_req: Request, res: Response) => {
     items: items.map(i => ({
       id: i.id,
       name: i.name,
-      photoUrl: i.photo_url || null,
+      photoUrl: resolveRoomItemPhotoUrl({ id: i.id, name: i.name, photoUrl: i.photo_url }),
       limitPerRequest: i.limit_per_request || 5,
       isFree: i.is_free,
       pricePaise: i.price_paise || 0,
@@ -504,7 +506,13 @@ guestRouter.get("/menu", (_req: Request, res: Response) => {
       prepTimeMinutes: m.prep_time_minutes ?? 10,
       note: m.note,
       description: (m as any).description || m.note || undefined,
-      photoUrl: (m as any).photo_url || undefined,
+      photoUrl:
+        resolveMenuItemPhotoUrl({
+          name: m.name,
+          categoryName: cat?.name,
+          diet: m.diet || (m.is_veg ? "V" : "N"),
+          photoUrl: (m as any).photo_url
+        }) || undefined,
       spiceLevel: (m as any).spice_level ?? undefined,
       allergens: (m as any).allergens ?? [],
       isPopular: Boolean((m as any).is_popular),

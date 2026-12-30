@@ -2070,6 +2070,7 @@ export * from "./group-bookings.js";
 export * from "./group-bookings-v2.js";
 export * from "./tax/gst-rules.js";
 export * from "./calendar-2027.js";
+export * from "./guest-menu-images.js";
 
 export type ReportsOtpChannel = "gmail";
 
