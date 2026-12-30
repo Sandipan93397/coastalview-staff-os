@@ -36,7 +36,8 @@ import {
   XCircle,
   Phone,
   CheckCircle2,
-  Trash2
+  Trash2,
+  Download
 } from "lucide-react";
 
 interface ReservationItem {
@@ -57,6 +58,8 @@ interface ReservationItem {
   cancellationFeePaise?: number;
   gstRateMode?: GstRateMode;
   gstRatePercent?: number;
+  invoiceId?: string | null;
+  invoiceNumber?: string | null;
   rooms: {
     id: string;
     roomId: string;
@@ -108,6 +111,7 @@ export const ReservationsPage: React.FC = () => {
   const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
   const [loading, setLoading] = useState(false);
   void loading;
+  const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
   const [calendarRooms, setCalendarRooms] = useState<CalendarRoomData[]>([]);
   const [calendarDates, setCalendarDates] = useState<string[]>([]);
@@ -646,6 +650,34 @@ export const ReservationsPage: React.FC = () => {
       }
     } catch (err: any) {
       setActionError(err.message || "Failed to extend reservation");
+    }
+  };
+
+  const handleDownloadIndividualInvoice = async (resItem: ReservationItem) => {
+    setDownloadingInvoiceId(resItem.id);
+    setActionError(null);
+    try {
+      const resp = await fetch(`/api/v1/reservations/${encodeURIComponent(resItem.id)}/invoice/pdf?format=a4`, {
+        credentials: "include"
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || "Failed to download invoice PDF");
+      }
+      const blob = await resp.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const refPart = (resItem.invoiceNumber || resItem.bookingReference || resItem.id.slice(-8)).replace(/[^a-zA-Z0-9-_]/g, "_");
+      a.download = `Invoice-${refPart}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setActionError(err?.message || "Failed to download invoice PDF");
+    } finally {
+      setDownloadingInvoiceId(null);
     }
   };
 
@@ -1229,6 +1261,20 @@ export const ReservationsPage: React.FC = () => {
                           className="text-xs flex items-center gap-1"
                         >
                           <Edit2 className="w-3.5 h-3.5" /> Edit
+                        </Button>
+                      )}
+
+                      {res.status !== "cancelled" && (
+                        <Button
+                          size="sm"
+                          variant="muted"
+                          disabled={downloadingInvoiceId === res.id}
+                          onClick={() => handleDownloadIndividualInvoice(res)}
+                          className="text-xs flex items-center gap-1"
+                          title={res.invoiceNumber ? `Download Invoice (${res.invoiceNumber})` : "Download Invoice PDF"}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {downloadingInvoiceId === res.id ? "Downloading..." : "Download Invoice"}
                         </Button>
                       )}
 

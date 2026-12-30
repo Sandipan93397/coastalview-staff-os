@@ -3,16 +3,49 @@ import { db, GuestRecord } from "../../db/client.js";
 import { flushPostgresWrites } from "../../db/pg-store.js";
 import { requireAuth, requirePermission } from "../../middleware/auth.js";
 import {
+  buildTaxBreakdownFromInvoice,
+  convertPaiseToWords,
   PermissionCode,
+  PrintFormat,
+  PrintInvoiceData,
+  PrintInvoiceItem,
   QuoteResponse,
   normalizeGstRateMode,
   parseGstOverridePercent,
+  resolveAccommodationGstRateFromTariff,
+  splitGstAmount,
   isWithoutGstMode
 } from "@coastal-view/shared";
 import { logAudit } from "../audit/audit.service.js";
+import { mapInvoiceRecordToPrintData } from "../printing/invoice-mapper.js";
+import { getHtmlForFormat } from "../printing/printing.router.js";
+import { generateInvoicePdfFromData } from "../printing/pdf-generator.service.js";
+import { attachGroupedSectionsToInvoicePrintData } from "../printing/tax-treatment-bill.service.js";
 import crypto from "crypto";
 
 export const reservationsRouter = Router();
+
+function findStayAndInvoiceForReservation(reservationId: string) {
+  const resObj = db.findReservationById(reservationId);
+  if (!resObj) return null;
+
+  const rRooms = db.getReservationRooms().filter(rr => rr.reservation_id === resObj.id && rr.status !== "cancelled");
+  const stays = db.getStays();
+  const directStays = stays.filter(s => (s as any).reservation_id === resObj.id);
+  const fallbackStays = directStays.length > 0
+    ? []
+    : stays.filter(s => rRooms.some(rr => s.room_id === rr.room_id && s.check_in_date === rr.check_in_date));
+  const matchedStays = directStays.length > 0 ? directStays : fallbackStays;
+  const activeStay = matchedStays.find(s => s.status === "active") || null;
+
+  const stayIds = new Set(matchedStays.map(s => s.id));
+  const validInvoices = (db.getInvoices() || []).filter(
+    inv => inv.status !== "cancelled" && inv.status !== "voided" && inv.stay_id && stayIds.has(inv.stay_id)
+  );
+  const issuedInvoice = validInvoices.length > 0 ? validInvoices[validInvoices.length - 1] : null;
+
+  return { resObj, rRooms, activeStay, matchedStays, issuedInvoice };
+}
 
 // 0. List all reservations with search and multi-parameter filters
 reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
@@ -57,6 +90,7 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
     });
 
     const firstRoom = roomDetails[0];
+    const stayLink = findStayAndInvoiceForReservation(r.id);
 
     return {
       id: r.id,
@@ -68,6 +102,8 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
       source: r.source || "reception",
       bookingReference: r.booking_reference || null,
       externalReference: r.external_reference || null,
+      invoiceId: stayLink?.issuedInvoice?.id || null,
+      invoiceNumber: stayLink?.issuedInvoice?.invoice_number || null,
       advancePaidPaise: Number((r as any).advancePaidPaise ?? (r as any).advance_paid_paise ?? 0),
       paymentMode: (r as any).paymentMode || "Cash",
       adultsCount: Number((r as any).adults_count || 2),
@@ -676,5 +712,285 @@ reservationsRouter.post("/:id/change-room", requireAuth, requirePermission(Permi
     });
   } catch (err: any) {
     res.status(409).json({ error: err.message });
+  }
+});
+
+// 10. Download individual reservation invoice PDF (settled tax/non-GST invoice, live stay folio, or booking invoice)
+reservationsRouter.get("/:id/invoice/pdf", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), async (req: Request, res: Response) => {
+  const reservationId = Array.isArray(req.params.id) ? req.params.id[0] : (req.params.id as string);
+  const link = findStayAndInvoiceForReservation(reservationId);
+  if (!link) {
+    return res.status(404).json({ error: "Reservation not found." });
+  }
+  const { resObj, rRooms, activeStay, issuedInvoice } = link;
+  if (resObj.status === "cancelled") {
+    return res.status(400).json({ error: "Cannot download invoice for a cancelled reservation." });
+  }
+
+  const rawFmt = String(req.query.format || "a4").toLowerCase();
+  const format: PrintFormat = rawFmt === "80mm" ? "80mm" : rawFmt === "a5" ? "a5" : "a4";
+
+  try {
+    let printData: PrintInvoiceData;
+    let docFileRef = resObj.booking_reference || resObj.id.slice(-8).toUpperCase();
+
+    if (issuedInvoice) {
+      const rawPrint = mapInvoiceRecordToPrintData(issuedInvoice, {
+        format,
+        language: "en",
+        isDuplicate: (issuedInvoice.reprint_count || 0) > 0
+      });
+      printData = attachGroupedSectionsToInvoicePrintData(issuedInvoice, rawPrint, false).printData;
+      docFileRef = issuedInvoice.invoice_number;
+    } else {
+      const guest = db.findGuestById(resObj.guest_id);
+      const firstRR = rRooms[0];
+      const hotelName = db.getSettingValue("hotel_name", "Hotel Coastal View Manage by Ani's");
+      const hotelAddress = db.getSettingValue("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455");
+      const hotelPhones = db.getSettingValue("contact_phone", "78120 27551, +91 96205 36361");
+      const hotelEmail = db.getSettingValue("contact_email", "coastalviewbyanis@gmail.com");
+      const hotelGstinSetting = db.getSettingValue("gstin", "19BDJPD6308M1Z9");
+      const checkoutTime = db.getSettingValue("checkout_time", "9:30 A.M.");
+      const brandColor = db.getSettingValue("brand_color", "#004767");
+
+      const folio = activeStay ? db.getFolioForRoom(activeStay.room_number) : null;
+      if (folio && activeStay) {
+        const resGstMode = firstRR
+          ? normalizeGstRateMode((firstRR as any).gst_rate_mode || (resObj as any).gst_rate_mode, (firstRR as any).gst_override_percent)
+          : folio.gstMode;
+        const effectiveMode = folio.gstMode !== "auto" ? folio.gstMode : resGstMode;
+        const hideGst = isWithoutGstMode(effectiveMode, (activeStay as any).gst_override_percent ?? (firstRR as any)?.gst_override_percent);
+        const roomGstRate = hideGst ? 0 : folio.roomGstPercent;
+        const foodGstRate = hideGst ? 0 : folio.foodGstPercent;
+        const checkInFormatted = db.formatDateDMY(folio.stay.check_in_date) || folio.stay.check_in_date;
+        const checkOutFormatted = db.formatDateDMY(folio.stay.check_out_date) || folio.stay.check_out_date;
+        const roomTypeName = folio.roomType?.name || "Room";
+        const items: PrintInvoiceItem[] = [
+          {
+            id: "acc_1",
+            description: folio.isHourly
+              ? `Day-Use / Hourly Stay (${folio.hoursBooked || 3} Hours)`
+              : `Accommodation Charges — ${roomTypeName}`,
+            subtitle: folio.isHourly
+              ? `Room ${folio.room?.room_number || activeStay.room_number} (${folio.checkInTimeIst} to ${folio.checkOutTimeIst})`
+              : `Room ${folio.room?.room_number || activeStay.room_number} × ${folio.nights} Night(s) (${checkInFormatted} to ${checkOutFormatted})`,
+            ratePaise: folio.isHourly ? folio.roomChargesPaise : folio.perNightRatePaise,
+            quantity: folio.isHourly ? 1 : folio.nights,
+            amountPaise: folio.roomChargesPaise,
+            taxRatePercent: roomGstRate,
+            sacCode: "996311"
+          }
+        ];
+
+        if (folio.bedChargesPaise > 0) {
+          items.push({
+            id: "bed_1",
+            description: "Extra Bed Charges",
+            ratePaise: folio.bedChargesPaise,
+            quantity: 1,
+            amountPaise: folio.bedChargesPaise,
+            taxRatePercent: roomGstRate,
+            sacCode: "996311"
+          });
+        }
+        if (folio.otherChargesPaise > 0) {
+          items.push({
+            id: "other_1",
+            description: "Additional Amenities / Charges",
+            ratePaise: folio.otherChargesPaise,
+            quantity: 1,
+            amountPaise: folio.otherChargesPaise,
+            taxRatePercent: roomGstRate,
+            sacCode: "996311"
+          });
+        }
+        for (const fc of folio.extraFolio || []) {
+          const amt = Number(fc.total_paise ?? (fc as any).amount_paise ?? 0);
+          if (amt <= 0) continue;
+          items.push({
+            id: `fc_${fc.id}`,
+            description: fc.description || "Additional Charge",
+            ratePaise: Number(fc.unit_price_paise || amt),
+            quantity: Number(fc.quantity || 1),
+            amountPaise: amt,
+            taxRatePercent: roomGstRate,
+            sacCode: "996311"
+          });
+        }
+        for (const fo of folio.foodOrders || []) {
+          const amt = Number(fo.subtotal_paise || fo.total_paise || 0);
+          items.push({
+            id: `food_${fo.id}`,
+            description: `Restaurant Dining (Order #${fo.order_number})`,
+            ratePaise: amt,
+            quantity: 1,
+            amountPaise: amt,
+            taxRatePercent: foodGstRate,
+            sacCode: "996331"
+          });
+        }
+
+        const accTax = splitGstAmount(folio.accommodationTaxablePaise, roomGstRate);
+        const foodTax = splitGstAmount(folio.foodTotalPaise, foodGstRate);
+        const totalCgst = hideGst ? 0 : accTax.cgstPaise + foodTax.cgstPaise;
+        const totalSgst = hideGst ? 0 : accTax.sgstPaise + foodTax.sgstPaise;
+        const taxBreakdown = hideGst
+          ? []
+          : buildTaxBreakdownFromInvoice(
+              items.map(i => ({ amountPaise: i.amountPaise, taxRatePercent: i.taxRatePercent })),
+              { subtotalPaise: folio.subtotalPaise, cgstPaise: totalCgst, sgstPaise: totalSgst, igstPaise: 0 }
+            );
+        const totalTax = hideGst ? 0 : taxBreakdown.reduce((s, t) => s + t.totalTaxPaise, 0);
+        const resAdvance = Number((resObj as any).advancePaidPaise ?? (resObj as any).advance_paid_paise ?? 0);
+        const advancePaise = folio.advancePaidPaise > 0 ? folio.advancePaidPaise : resAdvance;
+        const totalReceiptPaise = Math.max(0, folio.subtotalPaise + totalTax - advancePaise);
+        const paxCount = Math.max(
+          1,
+          (folio.occupants || []).length || Number((resObj as any).adults_count || 1) + Number((resObj as any).children_count || 0)
+        );
+
+        printData = {
+          documentType: "tax_invoice",
+          documentTitle: hideGst ? "INVOICE" : "GST INVOICE",
+          gstRateMode: hideGst ? "0" : effectiveMode,
+          isWithoutGst: hideGst,
+          invoiceNumber: docFileRef,
+          invoiceDate: db.formatDateDMY(new Date().toISOString()),
+          hotel: {
+            name: hotelName,
+            address: hotelAddress,
+            phones: hotelPhones,
+            email: hotelEmail,
+            gstin: hideGst ? "" : hotelGstinSetting,
+            checkoutTime,
+            brandColor,
+            logoUrl: "/coastal-view-logo.png"
+          },
+          customer: {
+            name: folio.leadGuest?.full_name || guest?.full_name || "Guest",
+            mobile: folio.leadGuest?.mobile || guest?.mobile || ""
+          },
+          stay: {
+            stayType: folio.isHourly ? "hourly" : "overnight",
+            checkInDate: checkInFormatted,
+            checkOutDate: checkOutFormatted,
+            checkInTime: folio.isHourly ? folio.checkInTimeIst : undefined,
+            checkOutTime: folio.isHourly ? folio.checkOutTimeIst : undefined,
+            hoursBooked: folio.hoursBooked || undefined,
+            nights: folio.nights,
+            paxCount,
+            roomsCount: 1,
+            roomsBreakdown: `01 Room (${roomTypeName} · Room ${folio.room?.room_number || activeStay.room_number})`
+          },
+          items,
+          subtotalPaise: folio.subtotalPaise,
+          taxBreakdown,
+          advancePaise,
+          totalReceiptPaise,
+          totalInWords: convertPaiseToWords(totalReceiptPaise),
+          paymentMode: (resObj as any).paymentMode || "Cash"
+        };
+      } else {
+        const room = firstRR ? db.findRoomById(firstRR.room_id) : undefined;
+        const roomType = room ? db.findRoomTypeById(room.room_type_id) : undefined;
+        const roomTypeName = roomType?.name || "Room";
+        const inDate = firstRR?.check_in_date || new Date().toISOString().slice(0, 10);
+        const outDate = firstRR?.check_out_date || inDate;
+        const diffDays = Math.round((new Date(outDate).getTime() - new Date(inDate).getTime()) / 86400000);
+        const nights = Math.max(1, Number.isFinite(diffDays) ? diffDays : 1);
+        const ratePerNightPaise = Number(firstRR?.rate_per_night_paise || roomType?.base_rate_paise || 250000);
+        const subtotalPaise = ratePerNightPaise * nights;
+        const gstMode = normalizeGstRateMode(
+          (firstRR as any)?.gst_rate_mode || (resObj as any).gst_rate_mode,
+          (firstRR as any)?.gst_override_percent ?? (resObj as any).gst_override_percent
+        );
+        const hideGst = isWithoutGstMode(gstMode, (firstRR as any)?.gst_override_percent ?? (resObj as any).gst_override_percent);
+        const gstPercent = hideGst
+          ? 0
+          : resolveAccommodationGstRateFromTariff(
+              ratePerNightPaise,
+              gstMode,
+              (firstRR as any)?.gst_override_percent ?? (resObj as any).gst_override_percent
+            );
+        const split = splitGstAmount(subtotalPaise, gstPercent);
+        const advancePaise = Math.max(0, Number((resObj as any).advancePaidPaise ?? (resObj as any).advance_paid_paise ?? 0));
+        const totalReceiptPaise = Math.max(0, subtotalPaise + split.totalTaxPaise - advancePaise);
+        const checkInFormatted = db.formatDateDMY(inDate) || inDate;
+        const checkOutFormatted = db.formatDateDMY(outDate) || outDate;
+        const paxCount = Math.max(1, Number((resObj as any).adults_count || 2) + Number((resObj as any).children_count || 0));
+
+        printData = {
+          documentType: "tax_invoice",
+          documentTitle: hideGst ? "INVOICE" : "GST INVOICE",
+          gstRateMode: hideGst ? "0" : gstMode,
+          isWithoutGst: hideGst,
+          invoiceNumber: docFileRef,
+          invoiceDate: db.formatDateDMY(new Date().toISOString()),
+          hotel: {
+            name: hotelName,
+            address: hotelAddress,
+            phones: hotelPhones,
+            email: hotelEmail,
+            gstin: hideGst ? "" : hotelGstinSetting,
+            checkoutTime,
+            brandColor,
+            logoUrl: "/coastal-view-logo.png"
+          },
+          customer: {
+            name: guest?.full_name || "Guest",
+            mobile: guest?.mobile || ""
+          },
+          stay: {
+            stayType: "overnight",
+            checkInDate: checkInFormatted,
+            checkOutDate: checkOutFormatted,
+            nights,
+            paxCount,
+            roomsCount: Math.max(1, rRooms.length),
+            roomsBreakdown: `${String(Math.max(1, rRooms.length)).padStart(2, "0")} Room (${roomTypeName}${room ? ` · Room ${room.room_number}` : ""})`
+          },
+          items: [
+            {
+              id: "acc_res_1",
+              description: `Accommodation Charges — ${roomTypeName}`,
+              subtitle: `Room ${room?.room_number || ""} × ${nights} Night(s) (${checkInFormatted} to ${checkOutFormatted})`,
+              ratePaise: ratePerNightPaise,
+              quantity: nights,
+              amountPaise: subtotalPaise,
+              taxRatePercent: gstPercent,
+              sacCode: "996311"
+            }
+          ],
+          subtotalPaise,
+          taxBreakdown: hideGst
+            ? []
+            : [
+                {
+                  ratePercent: gstPercent,
+                  cgstPercent: split.cgstPercent,
+                  sgstPercent: split.sgstPercent,
+                  cgstPaise: split.cgstPaise,
+                  sgstPaise: split.sgstPaise,
+                  taxableAmountPaise: subtotalPaise,
+                  totalTaxPaise: split.totalTaxPaise
+                }
+              ],
+          advancePaise,
+          totalReceiptPaise,
+          totalInWords: convertPaiseToWords(totalReceiptPaise),
+          paymentMode: (resObj as any).paymentMode || "Cash"
+        };
+      }
+    }
+
+    const html = getHtmlForFormat(printData, format);
+    const pdfBuffer = await generateInvoicePdfFromData(printData, html, format);
+    const safeFilename = `Invoice-${String(docFileRef).replace(/[^a-zA-Z0-9-_]/g, "_")}.pdf`;
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}"`);
+    res.setHeader("Content-Length", pdfBuffer.length);
+    return res.end(pdfBuffer);
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "Failed to generate reservation invoice PDF." });
   }
 });

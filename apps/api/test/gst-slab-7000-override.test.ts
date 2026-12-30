@@ -744,4 +744,126 @@ describe("With GST / Without GST Universal Toggle & Billing Parity", () => {
       expect(Buffer.from(pdfRes.body).subarray(0, 4).toString()).toBe("%PDF");
     }
   });
+
+  it("7. Individual reservation Download Invoice PDF works across confirmed, checked-in, and checked-out states (and blocks waiter/cancelled)", async () => {
+    const today = new Date().toISOString().split("T")[0];
+    const twoDaysLater = new Date(Date.now() + 2 * 86400000).toISOString().split("T")[0];
+
+    const createRes = await request(app)
+      .post("/api/v1/reservations")
+      .set("Cookie", receptionCookie)
+      .send({
+        roomId: "rm_202",
+        checkInDate: today,
+        checkOutDate: twoDaysLater,
+        guestName: "Individual PDF Guest",
+        mobile: "9830022202",
+        ratePerNightPaise: 130000,
+        advancePaidPaise: 260000,
+        paymentMode: "UPI",
+        gstRateMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(createRes.status).toBe(201);
+    const resId = createRes.body.reservationId;
+
+    // Waiter is denied by RESERVATIONS_MANAGE RBAC
+    const waiterDenied = await request(app)
+      .get(`/api/v1/reservations/${resId}/invoice/pdf`)
+      .set("Cookie", waiterCookie);
+    expect(waiterDenied.status).toBe(403);
+
+    // 1) Confirmed booking -> downloads booking invoice PDF
+    const confPdf = await request(app)
+      .get(`/api/v1/reservations/${resId}/invoice/pdf?format=a4`)
+      .set("Cookie", receptionCookie);
+    expect(confPdf.status).toBe(200);
+    expect(confPdf.headers["content-type"]).toContain("application/pdf");
+    expect(Buffer.from(confPdf.body).subarray(0, 4).toString()).toBe("%PDF");
+
+    // 2) Checked-in stay linked to reservation -> downloads stay folio PDF
+    const ciRes = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayType: "overnight",
+        reservationId: resId,
+        advancePaidPaise: 260000,
+        paymentMode: "UPI",
+        allocations: [{
+          roomId: "rm_202",
+          roomNumber: "202",
+          rentPerNightPaise: 130000,
+          discount: 0,
+          discountType: "₹",
+          gstInclusive: false,
+          gstPercent: 0,
+          gstRateMode: "0",
+          gstOverridePercent: 0,
+          checkInDate: today,
+          checkOutDate: twoDaysLater,
+          bedChargePaise: 0,
+          bedChargeMode: "fixed",
+          otherChargePaise: 0,
+          otherChargeMode: "fixed",
+          guests: [{ role: "Lead", name: "Individual PDF Guest", mobile: "9830022202", dob: "01/01/1990", nationality: "Indian", idType: "Aadhaar" }]
+        }]
+      });
+    expect(ciRes.status).toBe(201);
+    const stayId = ciRes.body.stayIds[0];
+
+    const ciPdf = await request(app)
+      .get(`/api/v1/reservations/${resId}/invoice/pdf?format=a4`)
+      .set("Cookie", receptionCookie);
+    expect(ciPdf.status).toBe(200);
+    expect(ciPdf.headers["content-type"]).toContain("application/pdf");
+    expect(Buffer.from(ciPdf.body).subarray(0, 4).toString()).toBe("%PDF");
+
+    // 3) Checked-out reservation -> GET /reservations exposes invoiceId/invoiceNumber and downloads official settled PDF
+    const settleRes = await request(app)
+      .post("/api/v1/checkout/settle")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayId,
+        paymentMode: "upi",
+        gstMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(settleRes.status).toBe(201);
+    const invNum = settleRes.body.invoice.invoiceNumber as string;
+
+    const listRes = await request(app).get("/api/v1/reservations").set("Cookie", receptionCookie);
+    expect(listRes.status).toBe(200);
+    const resItem = listRes.body.reservations.find((r: any) => r.id === resId);
+    expect(resItem.invoiceId).toBe(settleRes.body.invoice.id);
+    expect(resItem.invoiceNumber).toBe(invNum);
+
+    const coPdf = await request(app)
+      .get(`/api/v1/reservations/${resId}/invoice/pdf?format=a4`)
+      .set("Cookie", receptionCookie);
+    expect(coPdf.status).toBe(200);
+    expect(coPdf.headers["content-disposition"]).toContain(invNum.replace(/[^a-zA-Z0-9-_]/g, "_"));
+    expect(Buffer.from(coPdf.body).subarray(0, 4).toString()).toBe("%PDF");
+
+    // 4) Cancelled reservation cannot download invoice
+    const cancelRes = await request(app)
+      .post("/api/v1/reservations")
+      .set("Cookie", receptionCookie)
+      .send({
+        roomId: "rm_203",
+        checkInDate: "2027-04-10",
+        checkOutDate: "2027-04-12",
+        guestName: "Cancelled PDF Guest",
+        mobile: "9830022203"
+      });
+    expect(cancelRes.status).toBe(201);
+    await request(app)
+      .post(`/api/v1/reservations/${cancelRes.body.reservationId}/cancel`)
+      .set("Cookie", receptionCookie)
+      .send({ reason: "Guest cancelled" });
+    const cancelledPdf = await request(app)
+      .get(`/api/v1/reservations/${cancelRes.body.reservationId}/invoice/pdf`)
+      .set("Cookie", receptionCookie);
+    expect(cancelledPdf.status).toBe(400);
+  });
 });
