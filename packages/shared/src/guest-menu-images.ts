@@ -105,15 +105,95 @@ export function resolveDishIllustrationKind(input: {
  * Returns a real static/uploaded photo URL when available in public/assets/menu or custom uploaded.
  * Dishes without an explicit photo fall back to dish-specific artwork in CoastalIllustrations.
  */
+const MENU_PHOTO_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/minareal|mineral|\bwater\b/, "/assets/items/water.jpg"],
+  [/hookah|hookha/, "/assets/menu/hookah.jpg"],
+  [/veg[\s.]*(?:thali|tahli)/, "/assets/menu/thali-veg.jpg"],
+  [/\b(?:thali|tahli)\b/, "/assets/menu/thali.jpg"],
+  [/golab\s*jamun|gulab\s*jamun|\bsweet\b/, "/assets/menu/gulab-jamun.jpg"],
+  [/chutney|chatni/, "/assets/menu/chutney.jpg"],
+  [/papad/, "/assets/menu/papad.jpg"],
+  [/raita/, "/assets/menu/raita.jpg"],
+  [/maggi/, "/assets/menu/maggi.jpg"],
+  [/chowmin|chowmein|cowmin|noodles/, "/assets/menu/chowmin.jpg"],
+  [/biriyani|biryani/, "/assets/menu/biryani.jpg"],
+  [/fried\s*rice/, "/assets/menu/fried-rice.jpg"],
+  [/\brice\b/, "/assets/menu/steamed-rice.jpg"],
+  [/paratha/, "/assets/menu/paratha.jpg"],
+  [/puri/, "/assets/menu/puri-sabji.jpg"],
+  [/roti/, "/assets/menu/roti.jpg"],
+  [/bread\s*om/, "/assets/menu/omelette.jpg"],
+  [/veg[\s.]*sandwich|\btoast\b/, "/assets/menu/veg-sandwich.jpg"],
+  [/sandwich/, "/assets/menu/chicken-sandwich.jpg"],
+  [/green\s*tea/, "/assets/menu/green-tea.jpg"],
+  [/black\s*tea/, "/assets/menu/black-tea.jpg"],
+  [/\btea\b|chai/, "/assets/menu/chai.jpg"],
+  [/coffee/, "/assets/menu/coffee.jpg"],
+  [/mojito|green\s*apple/, "/assets/menu/mojito.jpg"],
+  [/blue\s*lagoon/, "/assets/menu/blue-lagoon.jpg"],
+  [/mengo|mango|pineapple/, "/assets/menu/mango-drink.jpg"],
+  [/orange/, "/assets/menu/orange-drink.jpg"],
+  [/limbu|lime\s*soda|\bsoda\b|masala\s*cold/, "/assets/menu/lime-soda.jpg"],
+  [/cold\s*drink|colddrink/, "/assets/menu/orange-drink.jpg"],
+  [/ghugni/, "/assets/menu/ghugni.jpg"],
+  [/jhal\s*muri|jhalmuri/, "/assets/menu/jhalmuri.jpg"],
+  [/salted\s*kaju|kaju|cashew/, "/assets/menu/cashew.jpg"],
+  [/peanut\s*salad|salad/, "/assets/menu/green-salad.jpg"],
+  [/jhuri|french\s*fr/, "/assets/menu/french-fries.jpg"],
+  [/tandoori/, "/assets/menu/tandoori-chicken.jpg"],
+  [/tikka/, "/assets/menu/chicken-tikka.jpg"],
+  [/manchurian/, "/assets/menu/chicken-manchurian.jpg"],
+  [/paneer.*chill|chill.*paneer/, "/assets/menu/paneer-tikka.jpg"],
+  [/chilli\s*chicken|chilly\s*chicken|baby\s*corn\s*chill|mashroom\s*chill|mushroom\s*chill/, "/assets/menu/chilli-chicken.jpg"],
+  [/chicken\s*pakora|crispy\s*chicken|chicken\s*oil\s*fry/, "/assets/menu/crispy-chicken.jpg"],
+  [/pakora|pakoda/, "/assets/menu/pakora.jpg"],
+  [/fish\s*finger|amudi\s*fish\s*fry|vola\s*fish\s*fry|pomfret.*fry|pomfreat.*fry|katla.*fry|ruhi.*fry|fish\s*fry/, "/assets/menu/fish-finger.jpg"],
+  [/egg\s*boiled|boiled\s*egg/, "/assets/menu/boiled-egg.jpg"],
+  [/poach/, "/assets/menu/poached-egg.jpg"],
+  [/bhuja|bhurji|scrambled/, "/assets/menu/scrambled-egg.jpg"],
+  [/omlet|omelette/, "/assets/menu/omelette.jpg"],
+  [/egg\s*tadka/, "/assets/menu/dal-tadka.jpg"],
+  [/\begg\b/, "/assets/menu/egg-curry.jpg"],
+  [/crab/, "/assets/menu/crab-masala.jpg"],
+  [/prawn|chingri/, "/assets/menu/prawn-curry.jpg"],
+  [/mutton/, "/assets/menu/mutton-kasa.jpg"],
+  [/hilsa|elish|ilish|sorshe|vapa/, "/assets/menu/ilish-sorshe.jpg"],
+  [/pomfret|pomfreat|parshe|bhetki|katla|ruhi|\bfish\b/, "/assets/menu/fish-curry.jpg"],
+  [/chicken|murgi/, "/assets/menu/chicken-curry.jpg"],
+  [/paneer/, "/assets/menu/matar-paneer.jpg"],
+  [/vindi|bhindi/, "/assets/menu/bhindi.jpg"],
+  [/chana|mushroom|mashroom/, "/assets/menu/chana-masala.jpg"],
+  [/aloo\s*gobi|mix\s*veg|boiled\s*veg/, "/assets/menu/aloo-gobi.jpg"],
+  [/aloo|begun/, "/assets/menu/aloo-dom.jpg"],
+  [/\bdal\b|tadka/, "/assets/menu/dal-tadka.jpg"]
+];
+
 export function resolveMenuItemPhotoUrl(input: DishPhotoLookupInput): string | null {
   const custom = String(input.photoUrl || "").trim();
   if (custom) return custom;
 
-  const kind = resolveDishIllustrationKind(input);
-  if (kind === "gulab_jamun") return "/assets/menu/gulab-jamun.jpg";
-  if (kind === "noodles") return "/assets/menu/maggi.jpg";
-  if (kind === "chicken_sandwich") return "/assets/menu/chicken-sandwich.jpg";
-  return null;
+  const name = String(input.name || "").trim().toLowerCase();
+  const category = String(input.categoryName || "").trim().toLowerCase();
+  const diet = String(input.diet || "").trim().toUpperCase();
+
+  for (const [pattern, url] of MENU_PHOTO_RULES) {
+    if (pattern.test(name)) {
+      return url;
+    }
+  }
+
+  if (/mocktail|drink|beverage/.test(category)) return "/assets/menu/lime-soda.jpg";
+  if (/thali|tahli/.test(category)) return diet === "V" ? "/assets/menu/thali-veg.jpg" : "/assets/menu/thali.jpg";
+  if (/salad|raita|papad/.test(category)) return "/assets/menu/green-salad.jpg";
+  if (/rice|roti|chowmin/.test(category)) return "/assets/menu/steamed-rice.jpg";
+  if (/snack/.test(category)) return "/assets/menu/pakora.jpg";
+  if (/breakfast/.test(category)) return "/assets/menu/puri-sabji.jpg";
+  if (/non[\s-]*veg/.test(category)) return "/assets/menu/chicken-curry.jpg";
+  if (/veg|dal/.test(category)) return "/assets/menu/aloo-gobi.jpg";
+
+  if (diet === "E") return "/assets/menu/egg-curry.jpg";
+  if (diet === "N") return "/assets/menu/chicken-curry.jpg";
+  return "/assets/menu/thali-veg.jpg";
 }
 
 const ROOM_ITEM_ID_TO_PATH: Record<string, string> = {
