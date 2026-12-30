@@ -8,6 +8,7 @@ import {
   renderInvoiceA5Html,
   renderInvoice80mmHtml,
   generateEscPosInvoice,
+  isWithoutGstMode,
   PrintInvoiceData,
   PrintLanguage,
   PrintFormat
@@ -167,28 +168,34 @@ printingRouter.post("/proforma/pdf", requireAuth, requireRole(["owner", "manager
       roomType,
       declaredTariffPaise,
       roomsCount,
-      advancePaise
+      advancePaise,
+      gstRateMode,
+      gstOverridePercent,
+      isWithoutGst
     } = req.body;
 
     const nightsVal = Number(nights) || 1;
     const roomsCountVal = Number(roomsCount) || 1;
     const tariff = Number(declaredTariffPaise) || 250000;
     const subtotalPaise = tariff * roomsCountVal * nightsVal;
-    
-    // Evaluate GST rate via accommodation slabs
+    const hideGst = Boolean(isWithoutGst) || isWithoutGstMode(gstRateMode, gstOverridePercent);
+
+    // Evaluate GST rate via accommodation slabs unless Without GST
     const slabs = db.getAccommodationSlabs();
     const activeSlabs = slabs.filter(s => !s.effective_to);
-    let gstPercent = 5;
-    for (const slab of activeSlabs) {
-      const minP = slab.from_amount_paise || 0;
-      const maxP = slab.to_amount_paise;
-      if (tariff >= minP && (maxP === null || tariff <= maxP)) {
-        gstPercent = slab.rate_percent;
-        break;
+    let gstPercent = hideGst ? 0 : 5;
+    if (!hideGst) {
+      for (const slab of activeSlabs) {
+        const minP = slab.from_amount_paise || 0;
+        const maxP = slab.to_amount_paise;
+        if (tariff >= minP && (maxP === null || tariff <= maxP)) {
+          gstPercent = slab.rate_percent;
+          break;
+        }
       }
     }
 
-    const totalTaxPaise = Math.round((subtotalPaise * gstPercent) / 100);
+    const totalTaxPaise = hideGst ? 0 : Math.round((subtotalPaise * gstPercent) / 100);
     const cgstPaise = Math.round(totalTaxPaise / 2);
     const sgstPaise = totalTaxPaise - cgstPaise;
     const grandTotalPaise = subtotalPaise + totalTaxPaise;
@@ -196,6 +203,8 @@ printingRouter.post("/proforma/pdf", requireAuth, requireRole(["owner", "manager
     const proformaData: PrintInvoiceData = {
       documentType: "proforma",
       documentTitle: "PROFORMA INVOICE / BOOKING QUOTE",
+      isWithoutGst: hideGst,
+      gstRateMode: hideGst ? "0" : (gstRateMode || "auto"),
       invoiceNumber: "PROFORMA-QUOTE",
       invoiceDate: db.formatDateDMY(new Date().toISOString()),
       hotel: {
@@ -203,7 +212,7 @@ printingRouter.post("/proforma/pdf", requireAuth, requireRole(["owner", "manager
         address: db.getSettingValue("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455"),
         phones: db.getSettingValue("contact_phone", "78120 27551, +91 96205 36361"),
         email: db.getSettingValue("contact_email", "coastalviewbyanis@gmail.com"),
-        gstin: db.getSettingValue("gstin", "19BDJPD6308M1Z9"),
+        gstin: hideGst ? "" : db.getSettingValue("gstin", "19BDJPD6308M1Z9"),
         checkoutTime: db.getSettingValue("checkout_time", "9:30 A.M."),
         brandColor: db.getSettingValue("brand_color", "#004767")
       },
@@ -230,17 +239,19 @@ printingRouter.post("/proforma/pdf", requireAuth, requireRole(["owner", "manager
         }
       ],
       subtotalPaise,
-      taxBreakdown: [
-        {
-          ratePercent: gstPercent,
-          cgstPercent: gstPercent / 2,
-          sgstPercent: gstPercent / 2,
-          cgstPaise,
-          sgstPaise,
-          taxableAmountPaise: subtotalPaise,
-          totalTaxPaise
-        }
-      ],
+      taxBreakdown: hideGst
+        ? []
+        : [
+            {
+              ratePercent: gstPercent,
+              cgstPercent: gstPercent / 2,
+              sgstPercent: gstPercent / 2,
+              cgstPaise,
+              sgstPaise,
+              taxableAmountPaise: subtotalPaise,
+              totalTaxPaise
+            }
+          ],
       advancePaise: Number(advancePaise) || 0,
       totalReceiptPaise: grandTotalPaise
     };

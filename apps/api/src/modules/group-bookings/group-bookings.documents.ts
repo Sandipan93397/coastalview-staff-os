@@ -5,7 +5,7 @@ import { logAudit } from "../audit/audit.service.js";
 import { mapInvoiceRecordToPrintData } from "../printing/invoice-mapper.js";
 import { getHtmlForFormat } from "../printing/printing.router.js";
 import { generateInvoicePdfFromData, generatePdfFromHtml } from "../printing/pdf-generator.service.js";
-import { PrintFormat, convertPaiseToWords } from "@coastal-view/shared";
+import { isWithoutGstMode, PrintFormat, convertPaiseToWords } from "@coastal-view/shared";
 import { getGroupBookingDetail } from "./group-bookings.service.js";
 
 function fmtRs(paise: number): string {
@@ -60,6 +60,7 @@ function buildLuxuryGroupDocumentHtml(
   const hotelGstin = db.getSettingValue("gstin", "19BDJPD6308M1Z9");
   const checkoutTime = db.getSettingValue("checkout_time", "9:30 A.M.");
   const brandColor = db.getSettingValue("invoice_brand_color", "#14307a");
+  const hideGst = isWithoutGstMode(group?.gst_rate_mode, group?.gst_override_percent);
 
   const activeRooms = (rooms || []).filter((r: any) => r.status !== "cancelled");
   const isA5 = format === "a5";
@@ -210,9 +211,11 @@ function buildLuxuryGroupDocumentHtml(
           <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Room Charges</span><strong>${escHtml(fmtRs(pricing.roomRevenuePaise || 0))}</strong></div>
           <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Extras & Meals</span><strong>${escHtml(fmtRs(pricing.extrasRevenuePaise || 0))}</strong></div>
           ${pricing.discountPaise > 0 ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#059669;"><span>Group Discount</span><strong>-${escHtml(fmtRs(pricing.discountPaise))}</strong></div>` : ""}
-          <div style="display:flex;justify-content:space-between;margin-bottom:4px;border-top:1px dashed #cbd5e1;padding-top:4px;"><span>Taxable Value</span><strong>${escHtml(fmtRs(pricing.taxableValuePaise || 0))}</strong></div>
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px;border-top:1px dashed #cbd5e1;padding-top:4px;"><span>${hideGst ? "Sub-total" : "Taxable Value"}</span><strong>${escHtml(fmtRs(pricing.taxableValuePaise || 0))}</strong></div>
           ${
-            pricing.isInterState
+            hideGst
+              ? ""
+              : pricing.isInterState
               ? `<div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>IGST</span><span>${escHtml(fmtRs(pricing.igstPaise || 0))}</span></div>`
               : `<div style="display:flex;justify-content:space-between;margin-bottom:3px;"><span>CGST</span><span>${escHtml(fmtRs(pricing.cgstPaise || 0))}</span></div>
                  <div style="display:flex;justify-content:space-between;margin-bottom:5px;"><span>SGST</span><span>${escHtml(fmtRs(pricing.sgstPaise || 0))}</span></div>`
@@ -248,7 +251,7 @@ function buildLuxuryGroupDocumentHtml(
         <div style="font-size:10px;color:#64748b;font-style:italic;margin-top:2px;">${escHtml(tagline)}</div>
         <div style="font-size:10px;color:#475569;margin-top:4px;">${escHtml(hotelAddress)}</div>
         <div style="font-size:10px;color:#475569;">Ph: ${escHtml(hotelPhones)} · Email: ${escHtml(hotelEmail)}</div>
-        <div style="font-size:10px;font-weight:700;color:#0f172a;margin-top:2px;">GSTIN: ${escHtml(hotelGstin)}</div>
+        ${!hideGst && hotelGstin ? `<div style="font-size:10px;font-weight:700;color:#0f172a;margin-top:2px;">GSTIN: ${escHtml(hotelGstin)}</div>` : ""}
       </div>
       <div style="text-align:right;min-width:190px;">
         <div style="display:inline-block;background:${badgeColorMap[docType]};color:#fff;padding:5px 10px;border-radius:6px;font-size:10.5px;font-weight:800;letter-spacing:0.6px;">
@@ -265,7 +268,7 @@ function buildLuxuryGroupDocumentHtml(
       <div style="background:#faf7f2;border:1px solid #e2dccf;border-radius:8px;padding:10px;">
         <div style="font-size:9.5px;font-weight:800;text-transform:uppercase;color:${brandColor};margin-bottom:4px;">Lead Guest / Billing</div>
         <div style="font-weight:800;font-size:12px;">${escHtml(company?.name || leadGuest?.fullName || "Guest")}</div>
-        ${company?.gstin ? `<div style="font-size:10px;font-weight:700;">GSTIN: ${escHtml(company.gstin)}</div>` : ""}
+        ${!hideGst && company?.gstin ? `<div style="font-size:10px;font-weight:700;">GSTIN: ${escHtml(company.gstin)}</div>` : ""}
         ${company ? `<div style="font-size:10.5px;">Lead: ${escHtml(leadGuest?.fullName || "—")}</div>` : ""}
         <div style="font-size:10.5px;color:#475569;">Mobile: ${escHtml(leadGuest?.mobile || "—")}</div>
         ${leadGuest?.email ? `<div style="font-size:10.5px;color:#475569;">Email: ${escHtml(leadGuest.email)}</div>` : ""}
@@ -322,6 +325,7 @@ export async function generateGroupQuotationOrVoucherPdf(
   const hotelEmail = db.getSettingValue("contact_email", "coastalviewbyanis@gmail.com");
   const hotelGstin = db.getSettingValue("gstin", "19BDJPD6308M1Z9");
   const checkoutTime = db.getSettingValue("checkout_time", "9:30 A.M.");
+  const hideGst = isWithoutGstMode(group?.gst_rate_mode, group?.gst_override_percent);
   const navy = db.getSettingValue("invoice_brand_color", "#14307a");
   const gold = "#d97706";
   const borderClr = "#cbd5e1";
@@ -376,7 +380,7 @@ export async function generateGroupQuotationOrVoucherPdf(
     const contactLine = [hotelAddress, hotelPhones ? `Ph: ${hotelPhones}` : "", hotelEmail || ""].filter(Boolean).join(" · ");
     doc.text(contactLine, margin + 10, margin + (is80mm ? 22 : isA5 ? 26 : 29), { width: leftHdrW });
     doc.fillColor("#fde68a").font("Helvetica-Bold").fontSize(is80mm ? 6.5 : 8).text(
-      `GSTIN: ${hotelGstin}  ·  ${tagline}`,
+      !hideGst && hotelGstin ? `GSTIN: ${hotelGstin}  ·  ${tagline}` : tagline,
       margin + 10,
       margin + (is80mm ? 40 : isA5 ? 48 : 53),
       { width: leftHdrW }
@@ -424,7 +428,7 @@ export async function generateGroupQuotationOrVoucherPdf(
     doc.font("Helvetica-Bold").text("Name: ", margin + 9, y + 19, { continued: true }).font("Helvetica").text(leadGuest?.fullName || "Lead Guest", { width: colW });
     doc.font("Helvetica-Bold").text("Mobile: ", margin + 9, y + 32, { continued: true }).font("Helvetica").text(leadGuest?.mobile || "—", { width: colW });
     if (company) {
-      doc.font("Helvetica-Bold").text("Company: ", margin + 9, y + 45, { continued: true }).font("Helvetica").text(`${company.name} (${company.gstin || "No GSTIN"})`, { width: colW });
+      doc.font("Helvetica-Bold").text("Company: ", margin + 9, y + 45, { continued: true }).font("Helvetica").text(!hideGst && company.gstin ? `${company.name} (${company.gstin})` : company.name, { width: colW });
     } else {
       doc.font("Helvetica-Bold").text("Issued: ", margin + 9, y + 45, { continued: true }).font("Helvetica").text(db.formatDateDMY(new Date().toISOString()), { width: colW });
     }
@@ -603,8 +607,10 @@ export async function generateGroupQuotationOrVoucherPdf(
         ["Room Charges", fmtRs(pricing.roomRevenuePaise || 0)],
         ["Extras & Meals", fmtRs(pricing.extrasRevenuePaise || 0)],
         ...(pricing.discountPaise > 0 ? [["Group Discount", `-${fmtRs(pricing.discountPaise)}`] as [string, string]] : []),
-        ["Taxable Value", fmtRs(pricing.taxableValuePaise || 0)],
-        ...(pricing.isInterState
+        [hideGst ? "Sub-total" : "Taxable Value", fmtRs(pricing.taxableValuePaise || 0)],
+        ...(hideGst
+          ? []
+          : pricing.isInterState
           ? [["IGST", fmtRs(pricing.igstPaise || 0)] as [string, string]]
           : [
               ["CGST", fmtRs(pricing.cgstPaise || 0)] as [string, string],

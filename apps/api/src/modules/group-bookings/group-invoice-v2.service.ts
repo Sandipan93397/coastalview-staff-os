@@ -2,7 +2,7 @@ import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
-import { PrintFormat } from "@coastal-view/shared";
+import { isWithoutGstInvoice, PrintFormat } from "@coastal-view/shared";
 
 function fmtRs(paise: number): string {
   return `Rs. ${(Number(paise || 0) / 100).toLocaleString("en-IN", {
@@ -108,6 +108,10 @@ export async function generateImprovedGroupInvoicePdf(
   const format = options.format || "a4";
   const mode = options.mode || "detailed";
   const isDuplicate = options.isDuplicate ?? (invoice.reprint_count || 0) > 0;
+  const hideGst = isWithoutGstInvoice(invoice) || isWithoutGstInvoice(gb);
+  const resolvedDocTitle = hideGst
+    ? (invoice.document_title && !/gst\s*invoice|tax\s*invoice/i.test(invoice.document_title) ? invoice.document_title : "INVOICE")
+    : (invoice.document_title || "GST INVOICE");
   const is80mm = format === "80mm";
   const isA5 = format === "a5";
 
@@ -179,8 +183,10 @@ export async function generateImprovedGroupInvoicePdf(
         .fillColor(slate)
         .font("Helvetica")
         .text(invoice.hotel_address || "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455", { align: "center" })
-        .text(`Ph: ${invoice.hotel_phones || ""}`, { align: "center" })
-        .text(`GSTIN: ${invoice.hotel_gstin || "19BDJPD6308M1Z9"} | State: 19 (WB)`, { align: "center" });
+        .text(`Ph: ${invoice.hotel_phones || ""}`, { align: "center" });
+      if (!hideGst) {
+        doc.text(`GSTIN: ${invoice.hotel_gstin || "19BDJPD6308M1Z9"} | State: 19 (WB)`, { align: "center" });
+      }
 
       doc.moveDown(0.3);
       doc.fontSize(6.5).fillColor(borderCol).text("-".repeat(52), { align: "center" });
@@ -188,7 +194,7 @@ export async function generateImprovedGroupInvoicePdf(
         .fontSize(9)
         .fillColor(navy)
         .font("Helvetica-Bold")
-        .text(invoice.document_title || "GST INVOICE", { align: "center" });
+        .text(resolvedDocTitle, { align: "center" });
       doc.fontSize(6.5).fillColor(borderCol).text("-".repeat(52), { align: "center" });
 
       doc.fontSize(7).fillColor(ink).font("Helvetica");
@@ -197,7 +203,7 @@ export async function generateImprovedGroupInvoicePdf(
       doc.text(`Group      : ${gb.group_code}${gb.group_name ? ` (${gb.group_name})` : ""}`);
       if (gb.po_number) doc.text(`PO / Ref   : ${gb.po_number}`);
       doc.text(`Bill To    : ${invoice.customer_name}`);
-      if (invoice.customer_gstin) doc.text(`Cust GSTIN : ${invoice.customer_gstin}`);
+      if (!hideGst && invoice.customer_gstin) doc.text(`Cust GSTIN : ${invoice.customer_gstin}`);
       doc.text(`Stay       : ${invoice.check_in_date} to ${invoice.check_out_date} (${invoice.nights || 1}N)`);
       doc.text(`Rooms/Pax  : ${invoice.total_rooms || "-"} | ${invoice.no_of_pax || "1"}`);
       doc.fontSize(6.5).fillColor(borderCol).text("-".repeat(52), { align: "center" });
@@ -212,7 +218,9 @@ export async function generateImprovedGroupInvoicePdf(
           for (const it of sec.items) {
             doc.text(`  ${it.description}`);
             doc.text(
-              `   SAC ${it.sacCode || "996311"} | GST ${it.taxRatePercent ?? 5}% | ${fmtRs(it.amountPaise || 0)}`,
+              hideGst
+                ? `   Qty ${it.quantity ?? 1} | ${fmtRs(it.amountPaise || 0)}`
+                : `   SAC ${it.sacCode || "996311"} | GST ${it.taxRatePercent ?? 5}% | ${fmtRs(it.amountPaise || 0)}`,
               { align: "right" }
             );
           }
@@ -223,12 +231,14 @@ export async function generateImprovedGroupInvoicePdf(
 
       doc.fontSize(6.5).fillColor(borderCol).text("-".repeat(52), { align: "center" });
       doc.fontSize(7).fillColor(ink).font("Helvetica");
-      doc.text(`Taxable Sub-total : ${fmtRs(invoice.subtotal_paise || 0)}`, { align: "right" });
-      if ((invoice.igst_paise || 0) > 0) {
-        doc.text(`IGST              : ${fmtRs(invoice.igst_paise)}`, { align: "right" });
-      } else {
-        doc.text(`CGST              : ${fmtRs(invoice.cgst_paise || 0)}`, { align: "right" });
-        doc.text(`SGST              : ${fmtRs(invoice.sgst_paise || 0)}`, { align: "right" });
+      doc.text(`${hideGst ? "Sub-total" : "Taxable Sub-total"} : ${fmtRs(invoice.subtotal_paise || 0)}`, { align: "right" });
+      if (!hideGst) {
+        if ((invoice.igst_paise || 0) > 0) {
+          doc.text(`IGST              : ${fmtRs(invoice.igst_paise)}`, { align: "right" });
+        } else {
+          doc.text(`CGST              : ${fmtRs(invoice.cgst_paise || 0)}`, { align: "right" });
+          doc.text(`SGST              : ${fmtRs(invoice.sgst_paise || 0)}`, { align: "right" });
+        }
       }
       if ((invoice.round_off_paise || 0) !== 0) {
         doc.text(`Round Off         : ${fmtRs(invoice.round_off_paise)}`, { align: "right" });
@@ -298,10 +308,12 @@ export async function generateImprovedGroupInvoicePdf(
         })
         .text(`Ph: ${invoice.hotel_phones || ""}  |  Email: ${invoice.hotel_email || ""}`, {
           width: contentW - 110
-        })
-        .text(`GSTIN: ${invoice.hotel_gstin || "19BDJPD6308M1Z9"}  |  State: 19 (West Bengal)`, {
+        });
+      if (!hideGst) {
+        doc.text(`GSTIN: ${invoice.hotel_gstin || "19BDJPD6308M1Z9"}  |  State: 19 (West Bengal)`, {
           width: contentW - 110
         });
+      }
 
       doc.moveDown(0.5);
 
@@ -313,7 +325,7 @@ export async function generateImprovedGroupInvoicePdf(
         .fontSize(isA5 ? 9.5 : 11.5)
         .fillColor(navy)
         .font("Helvetica-Bold")
-        .text(invoice.document_title || "GST INVOICE", margin + 10, titleBarY + (isA5 ? 5 : 6), {
+        .text(resolvedDocTitle, margin + 10, titleBarY + (isA5 ? 5 : 6), {
           width: contentW - 20,
           align: "center"
         });
@@ -329,9 +341,9 @@ export async function generateImprovedGroupInvoicePdf(
         ...(invoice.company_name && invoice.company_name !== invoice.customer_name
           ? [`Company: ${invoice.company_name}`]
           : []),
-        ...(invoice.customer_gstin ? [`Customer GSTIN: ${invoice.customer_gstin}`] : []),
+        ...(!hideGst && invoice.customer_gstin ? [`Customer GSTIN: ${invoice.customer_gstin}`] : []),
         ...(invoice.customer_mobile ? [`Phone: ${invoice.customer_mobile}`] : []),
-        `Place of Supply: ${invoice.place_of_supply || "West Bengal"}`,
+        ...(!hideGst ? [`Place of Supply: ${invoice.place_of_supply || "West Bengal"}`] : []),
         ...(invoice.masked_id_summary ? [`Lead Guest ID: ${invoice.masked_id_summary}`] : []),
         ...(gb.po_number ? [`PO / Reference: ${gb.po_number}`] : [])
       ];
@@ -373,7 +385,27 @@ export async function generateImprovedGroupInvoicePdf(
       doc.y = metaY + metaH + 8;
 
       // Table Column Geometry
-      const cols = isA5
+      const cols = hideGst
+        ? isA5
+          ? {
+              num: 20,
+              desc: contentW - 20 - 30 - 54 - 66,
+              sac: 0,
+              qty: 30,
+              rate: 54,
+              gst: 0,
+              amt: 66
+            }
+          : {
+              num: 24,
+              desc: contentW - 24 - 36 - 72 - 84,
+              sac: 0,
+              qty: 36,
+              rate: 72,
+              gst: 0,
+              amt: 84
+            }
+        : isA5
         ? {
             num: 20,
             desc: contentW - 20 - 38 - 26 - 48 - 32 - 58,
@@ -404,15 +436,19 @@ export async function generateImprovedGroupInvoicePdf(
         cx += cols.num;
         doc.text("Particulars / Description", cx + 4, hy + 5, { width: cols.desc - 8 });
         cx += cols.desc;
-        doc.text("SAC", cx + 2, hy + 5, { width: cols.sac - 4, align: "center" });
-        cx += cols.sac;
+        if (!hideGst) {
+          doc.text("SAC", cx + 2, hy + 5, { width: cols.sac - 4, align: "center" });
+          cx += cols.sac;
+        }
         doc.text("Qty", cx + 2, hy + 5, { width: cols.qty - 4, align: "center" });
         cx += cols.qty;
         doc.text("Rate", cx + 2, hy + 5, { width: cols.rate - 6, align: "right" });
         cx += cols.rate;
-        doc.text("GST%", cx + 2, hy + 5, { width: cols.gst - 4, align: "center" });
-        cx += cols.gst;
-        doc.text("Taxable Amt", cx + 2, hy + 5, { width: cols.amt - 6, align: "right" });
+        if (!hideGst) {
+          doc.text("GST%", cx + 2, hy + 5, { width: cols.gst - 4, align: "center" });
+          cx += cols.gst;
+        }
+        doc.text(hideGst ? "Amount" : "Taxable Amt", cx + 2, hy + 5, { width: cols.amt - 6, align: "right" });
         doc.y = hy + hh;
       };
 
@@ -487,8 +523,10 @@ export async function generateImprovedGroupInvoicePdf(
             cx += cols.desc;
 
             doc.font("Helvetica").fillColor(ink);
-            doc.text(String(it.sacCode || "996311"), cx + 2, ry + 4, { width: cols.sac - 4, align: "center" });
-            cx += cols.sac;
+            if (!hideGst) {
+              doc.text(String(it.sacCode || "996311"), cx + 2, ry + 4, { width: cols.sac - 4, align: "center" });
+              cx += cols.sac;
+            }
             doc.text(String(it.quantity ?? 1), cx + 2, ry + 4, { width: cols.qty - 4, align: "center" });
             cx += cols.qty;
             doc.text(fmtNum(it.ratePaise || it.amountPaise || 0), cx + 2, ry + 4, {
@@ -496,8 +534,10 @@ export async function generateImprovedGroupInvoicePdf(
               align: "right"
             });
             cx += cols.rate;
-            doc.text(`${it.taxRatePercent ?? 5}%`, cx + 2, ry + 4, { width: cols.gst - 4, align: "center" });
-            cx += cols.gst;
+            if (!hideGst) {
+              doc.text(`${it.taxRatePercent ?? 5}%`, cx + 2, ry + 4, { width: cols.gst - 4, align: "center" });
+              cx += cols.gst;
+            }
             doc.font("Helvetica-Bold").text(fmtNum(it.amountPaise || 0), cx + 2, ry + 4, {
               width: cols.amt - 6,
               align: "right"
@@ -563,54 +603,58 @@ export async function generateImprovedGroupInvoicePdf(
       const rightBoxW = contentW - leftBoxW - 8;
       const rightBoxX = margin + leftBoxW + 8;
 
-      // Left: Tax Slab Table
-      doc.fontSize(fsSmall).font("Helvetica-Bold").fillColor(navy).text("GST TAX SUMMARY", margin, sumStartY);
-      const taxTblY = sumStartY + 11;
-      const taxRowH = 14;
-      doc.rect(margin, taxTblY, leftBoxW, taxRowH).fillAndStroke(tintBg, borderCol);
-      doc.fontSize(fsSmall - 0.5).font("Helvetica-Bold").fillColor(navy);
-      if (isInterState) {
-        const w4 = leftBoxW / 4;
-        doc.text("Rate", margin + 3, taxTblY + 3.5, { width: w4 - 6 });
-        doc.text("Taxable", margin + w4, taxTblY + 3.5, { width: w4 - 4, align: "right" });
-        doc.text("IGST", margin + w4 * 2, taxTblY + 3.5, { width: w4 - 4, align: "right" });
-        doc.text("Total Tax", margin + w4 * 3, taxTblY + 3.5, { width: w4 - 4, align: "right" });
-      } else {
-        const w5 = leftBoxW / 5;
-        doc.text("Rate", margin + 3, taxTblY + 3.5, { width: w5 - 6 });
-        doc.text("Taxable", margin + w5, taxTblY + 3.5, { width: w5 - 4, align: "right" });
-        doc.text("CGST", margin + w5 * 2, taxTblY + 3.5, { width: w5 - 4, align: "right" });
-        doc.text("SGST", margin + w5 * 3, taxTblY + 3.5, { width: w5 - 4, align: "right" });
-        doc.text("Tax", margin + w5 * 4, taxTblY + 3.5, { width: w5 - 4, align: "right" });
-      }
-
-      let curTaxY = taxTblY + taxRowH;
-      doc.font("Helvetica").fillColor(ink);
-      for (const [rate, val] of taxRows) {
-        doc.rect(margin, curTaxY, leftBoxW, taxRowH).stroke(borderCol);
+      let wordsStartY = sumStartY;
+      if (!hideGst) {
+        // Left: Tax Slab Table
+        doc.fontSize(fsSmall).font("Helvetica-Bold").fillColor(navy).text("GST TAX SUMMARY", margin, sumStartY);
+        const taxTblY = sumStartY + 11;
+        const taxRowH = 14;
+        doc.rect(margin, taxTblY, leftBoxW, taxRowH).fillAndStroke(tintBg, borderCol);
+        doc.fontSize(fsSmall - 0.5).font("Helvetica-Bold").fillColor(navy);
         if (isInterState) {
           const w4 = leftBoxW / 4;
-          doc.text(`${rate}%`, margin + 3, curTaxY + 3.5, { width: w4 - 6 });
-          doc.text(fmtNum(val.taxable), margin + w4, curTaxY + 3.5, { width: w4 - 4, align: "right" });
-          doc.text(fmtNum(val.igst), margin + w4 * 2, curTaxY + 3.5, { width: w4 - 4, align: "right" });
-          doc.text(fmtNum(val.igst), margin + w4 * 3, curTaxY + 3.5, { width: w4 - 4, align: "right" });
+          doc.text("Rate", margin + 3, taxTblY + 3.5, { width: w4 - 6 });
+          doc.text("Taxable", margin + w4, taxTblY + 3.5, { width: w4 - 4, align: "right" });
+          doc.text("IGST", margin + w4 * 2, taxTblY + 3.5, { width: w4 - 4, align: "right" });
+          doc.text("Total Tax", margin + w4 * 3, taxTblY + 3.5, { width: w4 - 4, align: "right" });
         } else {
           const w5 = leftBoxW / 5;
-          doc.text(`${rate}%`, margin + 3, curTaxY + 3.5, { width: w5 - 6 });
-          doc.text(fmtNum(val.taxable), margin + w5, curTaxY + 3.5, { width: w5 - 4, align: "right" });
-          doc.text(fmtNum(val.cgst), margin + w5 * 2, curTaxY + 3.5, { width: w5 - 4, align: "right" });
-          doc.text(fmtNum(val.sgst), margin + w5 * 3, curTaxY + 3.5, { width: w5 - 4, align: "right" });
-          doc.text(fmtNum(val.cgst + val.sgst), margin + w5 * 4, curTaxY + 3.5, { width: w5 - 4, align: "right" });
+          doc.text("Rate", margin + 3, taxTblY + 3.5, { width: w5 - 6 });
+          doc.text("Taxable", margin + w5, taxTblY + 3.5, { width: w5 - 4, align: "right" });
+          doc.text("CGST", margin + w5 * 2, taxTblY + 3.5, { width: w5 - 4, align: "right" });
+          doc.text("SGST", margin + w5 * 3, taxTblY + 3.5, { width: w5 - 4, align: "right" });
+          doc.text("Tax", margin + w5 * 4, taxTblY + 3.5, { width: w5 - 4, align: "right" });
         }
-        curTaxY += taxRowH;
+
+        let curTaxY = taxTblY + taxRowH;
+        doc.font("Helvetica").fillColor(ink);
+        for (const [rate, val] of taxRows) {
+          doc.rect(margin, curTaxY, leftBoxW, taxRowH).stroke(borderCol);
+          if (isInterState) {
+            const w4 = leftBoxW / 4;
+            doc.text(`${rate}%`, margin + 3, curTaxY + 3.5, { width: w4 - 6 });
+            doc.text(fmtNum(val.taxable), margin + w4, curTaxY + 3.5, { width: w4 - 4, align: "right" });
+            doc.text(fmtNum(val.igst), margin + w4 * 2, curTaxY + 3.5, { width: w4 - 4, align: "right" });
+            doc.text(fmtNum(val.igst), margin + w4 * 3, curTaxY + 3.5, { width: w4 - 4, align: "right" });
+          } else {
+            const w5 = leftBoxW / 5;
+            doc.text(`${rate}%`, margin + 3, curTaxY + 3.5, { width: w5 - 6 });
+            doc.text(fmtNum(val.taxable), margin + w5, curTaxY + 3.5, { width: w5 - 4, align: "right" });
+            doc.text(fmtNum(val.cgst), margin + w5 * 2, curTaxY + 3.5, { width: w5 - 4, align: "right" });
+            doc.text(fmtNum(val.sgst), margin + w5 * 3, curTaxY + 3.5, { width: w5 - 4, align: "right" });
+            doc.text(fmtNum(val.cgst + val.sgst), margin + w5 * 4, curTaxY + 3.5, { width: w5 - 4, align: "right" });
+          }
+          curTaxY += taxRowH;
+        }
+        wordsStartY = curTaxY + 6;
       }
 
       // Amount in Words + Status below tax table
-      doc.fontSize(fsSmall).font("Helvetica-Bold").fillColor(navy).text("Amount in Words:", margin, curTaxY + 6);
+      doc.fontSize(fsSmall).font("Helvetica-Bold").fillColor(navy).text("Amount in Words:", margin, wordsStartY);
       doc
         .font("Helvetica")
         .fillColor(ink)
-        .text(invoice.total_in_words || "", margin, curTaxY + 16, { width: leftBoxW });
+        .text(invoice.total_in_words || "", margin, wordsStartY + 10, { width: leftBoxW });
       const statusText = isUnpaid
         ? `Status: UNPAID (COMPANY CREDIT — Due ${invoice.credit_due_date || "-"})`
         : `Status: PAID & SETTLED (${invoice.payment_mode || "Settled"})`;
@@ -622,13 +666,15 @@ export async function generateImprovedGroupInvoicePdf(
 
       // Right: Totals Summary Box
       const totalLines: Array<{ label: string; value: string; bold?: boolean }> = [
-        { label: "Taxable Sub-total", value: fmtRs(invoice.subtotal_paise || 0) }
+        { label: hideGst ? "Sub-total" : "Taxable Sub-total", value: fmtRs(invoice.subtotal_paise || 0) }
       ];
-      if (isInterState) {
-        totalLines.push({ label: "IGST", value: fmtRs(invoice.igst_paise || 0) });
-      } else {
-        totalLines.push({ label: "CGST", value: fmtRs(invoice.cgst_paise || 0) });
-        totalLines.push({ label: "SGST", value: fmtRs(invoice.sgst_paise || 0) });
+      if (!hideGst) {
+        if (isInterState) {
+          totalLines.push({ label: "IGST", value: fmtRs(invoice.igst_paise || 0) });
+        } else {
+          totalLines.push({ label: "CGST", value: fmtRs(invoice.cgst_paise || 0) });
+          totalLines.push({ label: "SGST", value: fmtRs(invoice.sgst_paise || 0) });
+        }
       }
       if ((invoice.round_off_paise || 0) !== 0) {
         totalLines.push({ label: "Round Off", value: fmtRs(invoice.round_off_paise) });
@@ -714,7 +760,7 @@ export async function generateImprovedGroupInvoicePdf(
         .text(`Check-out Time: ${invoice.checkout_time || "9:30 A.M."} | Subject to Mandarmani Jurisdiction`, infoX, qrBoxY + 24, {
           width: infoW
         })
-        .text("This is a computer-generated GST invoice.", infoX, qrBoxY + 38, { width: infoW });
+        .text(hideGst ? "This is a computer-generated invoice." : "This is a computer-generated GST invoice.", infoX, qrBoxY + 38, { width: infoW });
 
       doc.y = qrBoxY + qrSize + 24;
     }

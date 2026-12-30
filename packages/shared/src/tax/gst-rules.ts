@@ -78,6 +78,29 @@ export function normalizeGstRateMode(
 }
 
 /**
+ * Returns true when an invoice / print document was issued in "Without GST" mode
+ * and must suppress GSTIN numbers, GST invoice titles, and tax breakdown blocks.
+ */
+export function isWithoutGstInvoice(inv?: {
+  isWithoutGst?: boolean;
+  is_without_gst?: boolean;
+  gstRateMode?: GstRateMode | string | null;
+  gst_rate_mode?: GstRateMode | string | null;
+  hotel?: { gstin?: string | null };
+  hotelGstin?: string | null;
+  hotel_gstin?: string | null;
+  [key: string]: any;
+} | null): boolean {
+  if (!inv) return false;
+  if (inv.isWithoutGst === true || inv.is_without_gst === true) return true;
+  const mode = inv.gstRateMode ?? inv.gst_rate_mode;
+  if (mode === "0") return true;
+  if (inv.hotel && !inv.hotel.gstin) return true;
+  if (inv.hotelGstin === "" || inv.hotel_gstin === "") return true;
+  return false;
+}
+
+/**
  * Resolve effective accommodation GST percent for a per-room per-night tariff.
  * Auto mode: <= ₹7,000 (700000 paise) -> 5%, > ₹7,000 -> 18%.
  */

@@ -460,24 +460,54 @@ describe("With GST / Without GST Universal Toggle & Billing Parity", () => {
     expect(folioZero.body.sgstPaise).toBe(0);
     expect(folioZero.body.totalGstPaise).toBe(0);
 
-    // Settle with Without GST ('0') -> final invoice has ₹0 GST on ALL items including food
+    // Settle with Without GST ('0') -> final invoice has ₹0 GST and NO GSTIN numbers/headers
     const settleRes = await request(app)
       .post("/api/v1/checkout/settle")
       .set("Cookie", receptionCookie)
       .send({
         stayId,
         paymentMode: "upi",
+        customerGstin: "19AAACH1234F1Z5",
         gstMode: "0",
         gstOverridePercent: 0
       });
     expect(settleRes.status).toBe(201);
     expect(settleRes.body.invoice.cgstPaise).toBe(0);
     expect(settleRes.body.invoice.sgstPaise).toBe(0);
+    expect(settleRes.body.invoice.hotelGstin).toBe("");
+    expect(settleRes.body.invoice.gstin).toBe("");
+    expect(settleRes.body.invoice.isWithoutGst).toBe(true);
+    expect(settleRes.body.invoice.documentTitle).toBe("INVOICE");
     for (const item of settleRes.body.invoice.items) {
       expect(item.taxRatePercent).toBe(0);
       expect(item.cgstPaise).toBe(0);
       expect(item.sgstPaise).toBe(0);
     }
+
+    for (const fmt of ["a4", "a5", "80mm"]) {
+      const prevRes = await request(app)
+        .get(`/api/v1/printing/preview/${settleRes.body.invoice.id}?format=${fmt}`)
+        .set("Cookie", receptionCookie);
+      expect(prevRes.status).toBe(200);
+      expect(prevRes.body.html).toContain(settleRes.body.invoice.invoiceNumber);
+      expect(prevRes.body.html).toContain("INVOICE");
+      expect(prevRes.body.html).not.toContain("19BDJPD6308M1Z9");
+      expect(prevRes.body.html).not.toContain("19AAACH1234F1Z5");
+      expect(prevRes.body.html).not.toContain("GSTIN");
+      expect(prevRes.body.html).not.toContain("CGST");
+      expect(prevRes.body.html).not.toContain("SGST");
+      expect(prevRes.body.html).not.toContain("GST INVOICE");
+    }
+
+    const escRes = await request(app)
+      .get(`/api/v1/printing/escpos/${settleRes.body.invoice.id}`)
+      .set("Cookie", receptionCookie);
+    expect(escRes.status).toBe(200);
+    const escText = Buffer.from(escRes.body).toString("latin1");
+    expect(escText).not.toContain("19BDJPD6308M1Z9");
+    expect(escText).not.toContain("GSTIN");
+    expect(escText).not.toContain("CGST");
+    expect(escText).not.toContain("SGST");
   });
 
   it("4. Stay checked in Without GST ('0') can be switched to With GST ('5') right at Checkout", async () => {
@@ -536,9 +566,19 @@ describe("With GST / Without GST Universal Toggle & Billing Parity", () => {
     expect(settleRes.status).toBe(201);
     expect(settleRes.body.invoice.cgstPaise).toBeGreaterThan(0);
     expect(settleRes.body.invoice.sgstPaise).toBeGreaterThan(0);
+    expect(settleRes.body.invoice.hotelGstin).toBe("19BDJPD6308M1Z9");
+    expect(settleRes.body.invoice.isWithoutGst).toBe(false);
     for (const item of settleRes.body.invoice.items) {
       expect(item.taxRatePercent).toBeGreaterThan(0);
     }
+
+    const withGstPrev = await request(app)
+      .get(`/api/v1/printing/preview/${settleRes.body.invoice.id}?format=a4`)
+      .set("Cookie", receptionCookie);
+    expect(withGstPrev.status).toBe(200);
+    expect(withGstPrev.body.html).toContain("19BDJPD6308M1Z9");
+    expect(withGstPrev.body.html).toContain("GSTIN");
+    expect(withGstPrev.body.html).toContain("CGST");
   });
 
   it("5. Hourly stay Without GST ('0') produces ₹0 GST at folio preview and Checkout settlement", async () => {
@@ -611,7 +651,8 @@ describe("With GST / Without GST Universal Toggle & Billing Parity", () => {
         saveMode: "confirmed",
         groupName: "Exempt Tour Group",
         leadGuest: { fullName: "Group Exempt Leader", mobile: "9830088108" },
-        billToType: "lead_guest",
+        billToType: "company",
+        companyPayload: { name: "Exempt Travel Co", gstin: "19AABCS1429B1ZR" },
         purpose: "tour",
         source: "phone",
         checkInAt: "2027-03-10T12:00:00+05:30",
@@ -673,8 +714,34 @@ describe("With GST / Without GST Universal Toggle & Billing Parity", () => {
     expect(coRes.status).toBe(201);
     expect(coRes.body.invoice.cgst_paise).toBe(0);
     expect(coRes.body.invoice.sgst_paise).toBe(0);
+    expect(coRes.body.invoice.hotel_gstin).toBe("");
+    expect(coRes.body.invoice.customer_gstin).toBeNull();
+    expect(coRes.body.invoice.is_without_gst).toBe(true);
+    expect(coRes.body.invoice.document_title).toBe("INVOICE");
     for (const item of coRes.body.invoice.items) {
       expect(item.taxRatePercent).toBe(0);
+    }
+
+    const grpPrev = await request(app)
+      .get(`/api/v1/printing/preview/${coRes.body.invoice.id}?format=a4`)
+      .set("Cookie", managerCookie);
+    expect(grpPrev.status).toBe(200);
+    expect(grpPrev.body.html).toContain(coRes.body.invoice.invoice_number);
+    expect(grpPrev.body.html).toContain("INVOICE");
+    expect(grpPrev.body.html).not.toContain("19BDJPD6308M1Z9");
+    expect(grpPrev.body.html).not.toContain("19AABCS1429B1ZR");
+    expect(grpPrev.body.html).not.toContain("GSTIN");
+    expect(grpPrev.body.html).not.toContain("CGST");
+    expect(grpPrev.body.html).not.toContain("SGST");
+
+    for (const docUrl of [
+      `/api/v1/group-bookings/${groupId}/documents/gst_invoice?format=a4`,
+      `/api/v1/group-bookings/${groupId}/documents/gst_invoice?format=80mm`,
+      `/api/v1/group-bookings/${groupId}/documents/gst_invoice?format=a4&v2=false`
+    ]) {
+      const pdfRes = await request(app).get(docUrl).set("Cookie", managerCookie);
+      expect(pdfRes.status).toBe(200);
+      expect(Buffer.from(pdfRes.body).subarray(0, 4).toString()).toBe("%PDF");
     }
   });
 });

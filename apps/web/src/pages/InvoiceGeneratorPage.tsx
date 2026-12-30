@@ -305,8 +305,11 @@ export const InvoiceGeneratorPage: React.FC = () => {
     };
   }, [form, nights, roomsCount, totalGuests]);
 
+  const hideGst = form.gstMode === "0";
+
   const invoiceHtml = useMemo(() => {
     const accent = brandColor || "#14307a";
+    const resolvedDocTitle = hideGst && form.docTitle === "TAX INVOICE" ? "INVOICE" : form.docTitle;
     const fullLogoUrl = logoUrl
       ? logoUrl.startsWith("http") || logoUrl.startsWith("data:")
         ? logoUrl
@@ -379,12 +382,12 @@ export const InvoiceGeneratorPage: React.FC = () => {
           <div style="font-size:11px;color:#64748b;font-style:italic;margin-top:2px;">${escapeHtml(tagline)}</div>
           <div style="font-size:11px;color:#475569;margin-top:5px;">${escapeHtml(address)}</div>
           <div style="font-size:11px;color:#475569;margin-top:2px;">Phone: ${escapeHtml(phones)} · Email: ${escapeHtml(email)}</div>
-          <div style="font-size:11px;font-weight:700;color:#0f172a;margin-top:2px;">GSTIN: ${escapeHtml(gstin)}</div>
+          ${!hideGst && gstin ? `<div style="font-size:11px;font-weight:700;color:#0f172a;margin-top:2px;">GSTIN: ${escapeHtml(gstin)}</div>` : ""}
         </div>
       </div>
       <div style="text-align:right;min-width:190px;">
         <div style="display:inline-block;background:${accent};color:#fff;padding:5px 12px;border-radius:6px;font-size:12px;font-weight:800;letter-spacing:0.8px;">
-          ${escapeHtml(form.docTitle)}
+          ${escapeHtml(resolvedDocTitle)}
         </div>
         <div style="margin-top:8px;font-size:12px;font-weight:700;color:#0f172a;">#${escapeHtml(form.invoiceNumber)}</div>
         <div style="font-size:11px;color:#475569;margin-top:2px;">Date: ${escapeHtml(form.invoiceDate)}</div>
@@ -401,7 +404,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
         ${
           form.isCompanyBilling && form.companyName
             ? `<div style="font-size:13px;font-weight:800;color:#0f172a;">${escapeHtml(form.companyName)}</div>
-               ${form.companyGstin ? `<div style="font-size:11px;font-weight:700;color:#334155;margin-top:2px;">GSTIN: ${escapeHtml(form.companyGstin)}</div>` : ""}
+               ${!hideGst && form.companyGstin ? `<div style="font-size:11px;font-weight:700;color:#334155;margin-top:2px;">GSTIN: ${escapeHtml(form.companyGstin)}</div>` : ""}
                <div style="font-size:11.5px;color:#334155;margin-top:3px;">Attn: ${escapeHtml(form.customerName || "Guest")}</div>`
             : `<div style="font-size:13px;font-weight:800;color:#0f172a;">${escapeHtml(form.customerName || "Valued Guest")}</div>`
         }
@@ -444,9 +447,13 @@ export const InvoiceGeneratorPage: React.FC = () => {
     <!-- Totals & Tax Summary -->
     <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:20px;margin-top:8px;">
       <div style="flex:1;font-size:10.5px;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;">
-        <div style="font-weight:800;color:#0f172a;margin-bottom:4px;">GST & Booking Notes</div>
-        <div>• GST Slab Applied: <strong>${calc.gstPercent}%</strong> (${calc.gstPercent > 0 ? `CGST ${calc.gstPercent / 2}% + SGST ${calc.gstPercent / 2}%` : "Exempt"})</div>
-        <div style="margin-top:2px;">• Effective Room Tariff: <strong>${escapeHtml(fmtINR(calc.effectiveTariffPerRoomNight))}/room/night</strong> ${form.gstMode === "auto" ? (calc.effectiveTariffPerRoomNight > 7000 ? "(> ₹7,000 → 18% GST)" : "(≤ ₹7,000 → 5% GST)") : "(Manual Override)"}</div>
+        <div style="font-weight:800;color:#0f172a;margin-bottom:4px;">${hideGst ? "Booking Notes" : "GST & Booking Notes"}</div>
+        ${
+          hideGst
+            ? `<div style="color:#334155;">Standard hospitality invoice (Without GST).</div>`
+            : `<div>• GST Slab Applied: <strong>${calc.gstPercent}%</strong> (${calc.gstPercent > 0 ? `CGST ${calc.gstPercent / 2}% + SGST ${calc.gstPercent / 2}%` : "Exempt"})</div>
+               <div style="margin-top:2px;">• Effective Room Tariff: <strong>${escapeHtml(fmtINR(calc.effectiveTariffPerRoomNight))}/room/night</strong> ${form.gstMode === "auto" ? (calc.effectiveTariffPerRoomNight > 7000 ? "(> ₹7,000 → 18% GST)" : "(≤ ₹7,000 → 5% GST)") : "(Manual Override)"}</div>`
+        }
         ${form.notes ? `<div style="margin-top:6px;color:#334155;">${escapeHtml(form.notes)}</div>` : ""}
       </div>
 
@@ -463,18 +470,22 @@ export const InvoiceGeneratorPage: React.FC = () => {
               </div>`
             : ""
         }
-        <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:5px;">
-          <span>Taxable Value</span>
-          <strong>${escapeHtml(fmtINR(calc.taxableAmount))}</strong>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:11px;color:#475569;margin-bottom:3px;">
-          <span>CGST (${calc.gstPercent / 2}%)</span>
-          <span>${escapeHtml(fmtINR(calc.cgst))}</span>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:11px;color:#475569;margin-bottom:7px;">
-          <span>SGST (${calc.gstPercent / 2}%)</span>
-          <span>${escapeHtml(fmtINR(calc.sgst))}</span>
-        </div>
+        ${
+          !hideGst
+            ? `<div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:5px;">
+                 <span>Taxable Value</span>
+                 <strong>${escapeHtml(fmtINR(calc.taxableAmount))}</strong>
+               </div>
+               <div style="display:flex;justify-content:space-between;font-size:11px;color:#475569;margin-bottom:3px;">
+                 <span>CGST (${calc.gstPercent / 2}%)</span>
+                 <span>${escapeHtml(fmtINR(calc.cgst))}</span>
+               </div>
+               <div style="display:flex;justify-content:space-between;font-size:11px;color:#475569;margin-bottom:7px;">
+                 <span>SGST (${calc.gstPercent / 2}%)</span>
+                 <span>${escapeHtml(fmtINR(calc.sgst))}</span>
+               </div>`
+            : ""
+        }
         <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800;color:${accent};border-top:2px solid #cbd5e1;padding-top:7px;">
           <span>Grand Total</span>
           <span>${escapeHtml(fmtINR(calc.grandTotal))}</span>
@@ -498,7 +509,7 @@ export const InvoiceGeneratorPage: React.FC = () => {
     <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:24px;padding-top:12px;border-top:1px solid #e7e2d8;font-size:10.5px;color:#64748b;">
       <div>
         Thank you for choosing <strong>${escapeHtml(displayName)}</strong>!<br/>
-        This is a computer-generated ${escapeHtml(form.docTitle.toLowerCase())}.
+        This is a computer-generated ${escapeHtml(resolvedDocTitle.toLowerCase())}.
       </div>
       <div style="text-align:right;">
         <div style="height:28px;"></div>
@@ -508,21 +519,23 @@ export const InvoiceGeneratorPage: React.FC = () => {
   </div>
 </body>
 </html>`;
-  }, [form, calc, nights, roomsCount, totalGuests, hotelName, displayName, tagline, address, phones, email, gstin, checkoutTime, brandColor, logoUrl]);
+  }, [form, hideGst, calc, nights, roomsCount, totalGuests, hotelName, displayName, tagline, address, phones, email, gstin, checkoutTime, brandColor, logoUrl]);
 
   const buildShareText = () => {
+    const shareDocTitle = hideGst && form.docTitle === "TAX INVOICE" ? "INVOICE" : form.docTitle;
     const mealText = calc.mealBadges
       .map(m => `${m.label}: ${m.status === "included" ? "Included" : m.status === "extra" ? "Add-on" : "No"}`)
       .join(" | ");
     return [
-      `*${displayName} — ${form.docTitle}*`,
+      `*${displayName} — ${shareDocTitle}*`,
       `Invoice #: ${form.invoiceNumber} (${form.invoiceDate})`,
       `Guest: ${form.customerName || "Valued Guest"}${form.groupName ? ` (${form.groupName})` : ""}`,
       `Stay: ${form.checkInDate} to ${form.checkOutDate} (${nights} Night${nights > 1 ? "s" : ""})`,
       `Rooms & Guests: ${roomsCount} Room(s) (${form.roomDescription}) · ${totalGuests} Guest(s)`,
       `Meals: ${mealText}`,
-      `Taxable Amount: ${fmtINR(calc.taxableAmount)}`,
-      `GST (${calc.gstPercent}%): ${fmtINR(calc.totalGst)}`,
+      ...(hideGst
+        ? [`Sub-total: ${fmtINR(calc.taxableAmount)}`]
+        : [`Taxable Amount: ${fmtINR(calc.taxableAmount)}`, `GST (${calc.gstPercent}%): ${fmtINR(calc.totalGst)}`]),
       `*Grand Total: ${fmtINR(calc.grandTotal)}*`,
       calc.advancePaid > 0 ? `Advance Paid: ${fmtINR(calc.advancePaid)} | Balance Due: ${fmtINR(calc.balanceDue)}` : "",
       `Contact: ${phones}`
@@ -859,10 +872,10 @@ export const InvoiceGeneratorPage: React.FC = () => {
                   checked={form.isCompanyBilling}
                   onChange={e => setForm({ ...form, isCompanyBilling: e.target.checked })}
                 />
-                Add Company Name & GSTIN (B2B Bill)
+                {hideGst ? "Add Company / Billing Organization" : "Add Company Name & GSTIN (B2B Bill)"}
               </label>
               {form.isCompanyBilling && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className={`grid grid-cols-1 ${hideGst ? "" : "sm:grid-cols-2"} gap-2`}>
                   <input
                     type="text"
                     placeholder="Company Name"
@@ -870,13 +883,15 @@ export const InvoiceGeneratorPage: React.FC = () => {
                     onChange={e => setForm({ ...form, companyName: e.target.value })}
                     className="p-2 text-xs border border-slate-300 rounded-xl"
                   />
-                  <input
-                    type="text"
-                    placeholder="Customer GSTIN"
-                    value={form.companyGstin}
-                    onChange={e => setForm({ ...form, companyGstin: e.target.value.toUpperCase() })}
-                    className="p-2 text-xs border border-slate-300 rounded-xl"
-                  />
+                  {!hideGst && (
+                    <input
+                      type="text"
+                      placeholder="Customer GSTIN"
+                      value={form.companyGstin}
+                      onChange={e => setForm({ ...form, companyGstin: e.target.value.toUpperCase() })}
+                      className="p-2 text-xs border border-slate-300 rounded-xl"
+                    />
+                  )}
                 </div>
               )}
             </div>

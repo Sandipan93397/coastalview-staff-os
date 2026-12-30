@@ -3,7 +3,9 @@ import {
   PrintInvoiceData,
   PrintInvoiceItem,
   TaxBreakdownLine,
-  DocumentType
+  DocumentType,
+  GstRateMode,
+  isWithoutGstInvoice
 } from "@coastal-view/shared";
 
 /**
@@ -22,6 +24,8 @@ export function mapInvoiceRecordToPrintData(
   if (invoice.registration_type === "composition" || invoice.registration_type === "unregistered") {
     docType = "bill_of_supply";
   }
+  const withoutGst = isWithoutGstInvoice(invoice);
+  const gstRateMode: GstRateMode = ((invoice as any).gst_rate_mode as GstRateMode) || (withoutGst ? "0" : "auto");
 
   // Derive tax breakdown per unique tax rate
   const rateMap = new Map<number, { taxablePaise: number; cgstPaise: number; sgstPaise: number }>();
@@ -38,7 +42,7 @@ export function mapInvoiceRecordToPrintData(
   }
 
   const taxBreakdown: TaxBreakdownLine[] = [];
-  if (docType !== "bill_of_supply") {
+  if (docType !== "bill_of_supply" && !withoutGst) {
     for (const [rate, val] of rateMap.entries()) {
       taxBreakdown.push({
         ratePercent: rate,
@@ -83,14 +87,23 @@ export function mapInvoiceRecordToPrintData(
   const hotelAddress = invoice.hotel_address || db.getSettingValue("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455");
   const hotelPhones = invoice.hotel_phones || db.getSettingValue("contact_phone", "78120 27551, +91 96205 36361");
   const hotelEmail = invoice.hotel_email || db.getSettingValue("contact_email", "coastalviewbyanis@gmail.com");
-  const hotelGstin = invoice.hotel_gstin || db.getSettingValue("gstin", "19BDJPD6308M1Z9");
+  const hotelGstin = withoutGst
+    ? ""
+    : (typeof invoice.hotel_gstin === "string" && invoice.hotel_gstin.trim().length > 0
+        ? invoice.hotel_gstin
+        : db.getSettingValue("gstin", "19BDJPD6308M1Z9"));
   const checkoutTime = invoice.checkout_time || db.getSettingValue("checkout_time", "9:30 A.M.");
   const brandColor = db.getSettingValue("brand_color", "#004767");
+  const resolvedDocTitle = withoutGst
+    ? (invoice.document_title && !/gst\s*invoice|tax\s*invoice/i.test(invoice.document_title) ? invoice.document_title : "INVOICE")
+    : (invoice.document_title || (docType === "bill_of_supply" ? "BILL OF SUPPLY" : "GST INVOICE"));
 
   return {
     id: invoice.id,
     documentType: docType,
-    documentTitle: invoice.document_title || (docType === "bill_of_supply" ? "BILL OF SUPPLY" : "GST INVOICE"),
+    documentTitle: resolvedDocTitle,
+    gstRateMode,
+    isWithoutGst: withoutGst,
     isDuplicate: options.isDuplicate ?? ((invoice.reprint_count || 0) > 0),
     invoiceNumber: invoice.invoice_number,
     invoiceDate: db.formatDateDMY(invoice.invoice_date) || invoice.invoice_date,
@@ -108,7 +121,7 @@ export function mapInvoiceRecordToPrintData(
       name: invoice.customer_name,
       companyName: invoice.company_name || undefined,
       mobile: invoice.customer_mobile,
-      gstin: invoice.customer_gstin || undefined
+      gstin: withoutGst ? undefined : (invoice.customer_gstin || undefined)
     },
     stay: {
       stayType: invoice.stay_type || "overnight",

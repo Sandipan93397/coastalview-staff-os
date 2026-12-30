@@ -218,7 +218,7 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
         customerMobile: customerMobile.trim() || folio.guestMobile,
         customerEmail: customerEmail.trim() || undefined,
         saveEmailToGuestProfile: saveEmailToProfile,
-        customerGstin: customerGstin.trim() || undefined,
+        customerGstin: isWithoutGst ? undefined : (customerGstin.trim() || undefined),
         noOfPax: noOfPax.trim() || undefined,
         gstMode,
         gstOverridePercent: parseGstOverridePercent(gstMode),
@@ -354,16 +354,18 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
                     placeholder="Mobile number"
                   />
                 </div>
-                <div>
-                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">Customer GSTIN (Optional)</label>
-                  <input
-                    type="text"
-                    value={customerGstin}
-                    onChange={(e) => setCustomerGstin(e.target.value)}
-                    className="w-full text-xs px-2.5 py-1.5 border border-gray-300 rounded focus:ring-1 focus:ring-[#004b87]"
-                    placeholder="e.g. 19AAAAA0000A1Z5"
-                  />
-                </div>
+                {!isWithoutGst && (
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-600 block mb-1">Customer GSTIN (Optional)</label>
+                    <input
+                      type="text"
+                      value={customerGstin}
+                      onChange={(e) => setCustomerGstin(e.target.value)}
+                      className="w-full text-xs px-2.5 py-1.5 border border-gray-300 rounded focus:ring-1 focus:ring-[#004b87]"
+                      placeholder="e.g. 19AAAAA0000A1Z5"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="text-[11px] font-semibold text-gray-600 block mb-1">
                     Guest Email (for Invoice & Thank-You)
@@ -500,14 +502,18 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
                   <span className="text-gray-600">Sub-Total:</span>
                   <span>{formatPaiseToINR(totalSubtotalPaise)}</span>
                 </div>
-                <div className="flex justify-between text-gray-600">
-                  <span>{cgstLabel}</span>
-                  <span>{formatPaiseToINR(calculatedCgstPaise)}</span>
-                </div>
-                <div className="flex justify-between text-gray-600">
-                  <span>{sgstLabel}</span>
-                  <span>{formatPaiseToINR(calculatedSgstPaise)}</span>
-                </div>
+                {!isWithoutGst && (
+                  <>
+                    <div className="flex justify-between text-gray-600">
+                      <span>{cgstLabel}</span>
+                      <span>{formatPaiseToINR(calculatedCgstPaise)}</span>
+                    </div>
+                    <div className="flex justify-between text-gray-600">
+                      <span>{sgstLabel}</span>
+                      <span>{formatPaiseToINR(calculatedSgstPaise)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between text-amber-700">
                   <span>Less: Advance Paid / Adjusted:</span>
                   <span>- ₹{advanceDeducted.toLocaleString("en-IN")}</span>

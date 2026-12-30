@@ -516,4 +516,74 @@ describe("Invoice Formats (A4, A5, 80mm) & PDF Generation Suite", () => {
     expect(bytes[0]).toBe(0x1b);
     expect(bytes[1]).toBe(0x40);
   });
+
+  // Test 10: Without GST mode removes all GSTIN numbers, CGST/SGST rows, and GST invoice titles
+  it("10. Without GST mode hides Hotel & Customer GSTIN, CGST/SGST rows, and GST titles across A4, A5, 80mm, and ESC/POS", () => {
+    const withoutGstData: PrintInvoiceData = {
+      documentType: "tax_invoice",
+      documentTitle: "GST INVOICE",
+      isWithoutGst: true,
+      gstRateMode: "0",
+      invoiceNumber: "CV/26-27/000601",
+      invoiceDate: "30.12.2026",
+      hotel: {
+        name: "Hotel Coastal View",
+        address: "Mandarmani",
+        phones: "78120 27551",
+        email: "coastalview@gmail.com",
+        gstin: "19BDJPD6308M1Z9"
+      },
+      customer: {
+        name: "Non GST Guest",
+        gstin: "19AABCS1429B1ZB"
+      },
+      stay: {
+        checkInDate: "29.12.2026",
+        checkOutDate: "30.12.2026",
+        nights: 1,
+        paxCount: 2,
+        roomsCount: 1,
+        roomsBreakdown: "01 Room (Deluxe Room)"
+      },
+      items: [
+        {
+          description: "Accommodation Charges — Deluxe Room",
+          ratePaise: 250000,
+          quantity: 1,
+          amountPaise: 250000,
+          taxRatePercent: 0
+        }
+      ],
+      subtotalPaise: 250000,
+      taxBreakdown: [],
+      totalReceiptPaise: 250000
+    };
+
+    for (const html of [
+      renderInvoiceA4Html(withoutGstData),
+      renderInvoiceA5Html(withoutGstData),
+      renderInvoice80mmHtml(withoutGstData)
+    ]) {
+      expect(html).toContain("CV/26-27/000601");
+      expect(html).toContain("INVOICE");
+      expect(html).not.toContain("19BDJPD6308M1Z9");
+      expect(html).not.toContain("19AABCS1429B1ZB");
+      expect(html).not.toContain("GSTIN");
+      expect(html).not.toContain("CGST");
+      expect(html).not.toContain("SGST");
+      expect(html).not.toContain("GST INVOICE");
+      expect(html).not.toContain("TAX INVOICE");
+      expect(html).not.toContain("Incl. 0% GST");
+    }
+
+    const escText = Buffer.from(generateEscPosInvoice(withoutGstData)).toString("latin1");
+    expect(escText).toContain("CV/26-27/000601");
+    expect(escText).toContain("INVOICE");
+    expect(escText).not.toContain("19BDJPD6308M1Z9");
+    expect(escText).not.toContain("19AABCS1429B1ZB");
+    expect(escText).not.toContain("GSTIN");
+    expect(escText).not.toContain("CGST");
+    expect(escText).not.toContain("SGST");
+    expect(escText).not.toContain("GST INVOICE");
+  });
 });

@@ -88,6 +88,7 @@ import {
   HourlyStaySettingsDTO,
   HourlyStayReportDTO,
   GstRateMode,
+  isWithoutGstInvoice,
   isWithoutGstMode,
   normalizeGstRateMode,
   parseGstOverridePercent,
@@ -5133,7 +5134,7 @@ export class MemoryDbClient {
 
     const customerName = payload.customerName || leadGuest?.full_name || "Valued Guest";
     const customerMobile = payload.customerMobile || leadGuest?.mobile || "";
-    const customerGstin = payload.customerGstin || (leadGuest as any)?.gstin || "";
+    const customerGstin = isWithoutGst ? "" : (payload.customerGstin || (leadGuest as any)?.gstin || "");
 
     if (payload.customerGstin || (payload.customerName && payload.customerName !== leadGuest?.full_name)) {
       this.insertAuditLog({
@@ -5191,7 +5192,10 @@ export class MemoryDbClient {
       hotel_address: hotelAddress,
       hotel_phones: hotelPhones,
       hotel_email: hotelEmail,
-      hotel_gstin: hotelGstin,
+      hotel_gstin: isWithoutGst ? "" : hotelGstin,
+      gst_rate_mode: effectiveGstMode,
+      is_without_gst: isWithoutGst,
+      document_title: isWithoutGst ? "INVOICE" : "GST INVOICE",
       checkout_time: checkoutTime,
       settled_by: staffUserId,
       created_at: today.toISOString()
@@ -5309,7 +5313,8 @@ export class MemoryDbClient {
       customerMobile: invoiceRecord.customer_mobile,
       noOfPax: invoiceRecord.no_of_pax,
       totalRooms: invoiceRecord.total_rooms,
-      gstin: invoiceRecord.customer_gstin || hotelGstin,
+      gstin: isWithoutGst ? "" : (invoiceRecord.customer_gstin || hotelGstin),
+      customerGstin: isWithoutGst ? undefined : (invoiceRecord.customer_gstin || undefined),
       checkInDate: invoiceRecord.check_in_date,
       checkOutDate: invoiceRecord.check_out_date,
       nights: invoiceRecord.nights,
@@ -5328,7 +5333,10 @@ export class MemoryDbClient {
       hotelAddress,
       hotelPhones,
       hotelEmail,
-      hotelGstin,
+      hotelGstin: isWithoutGst ? "" : hotelGstin,
+      gstRateMode: effectiveGstMode,
+      isWithoutGst,
+      documentTitle: invoiceRecord.document_title,
       checkoutTime,
       logoUrl: "/coastal-view-logo.jpg"
     };
@@ -5632,6 +5640,8 @@ export class MemoryDbClient {
       if (!match) return fallback;
       try { return JSON.parse(match.value); } catch { return match.value; }
     };
+    const invWithoutGst = isWithoutGstInvoice(inv);
+    const invGstMode = ((inv as any).gst_rate_mode as GstRateMode) || (invWithoutGst ? "0" : "auto");
 
     return {
       id: inv.id || "",
@@ -5641,8 +5651,8 @@ export class MemoryDbClient {
       customerMobile: inv.customer_mobile,
       noOfPax: inv.no_of_pax,
       totalRooms: inv.total_rooms,
-      gstin: inv.customer_gstin || getVal("gstin", "19BDJPD6308M1Z9"),
-      customerGstin: inv.customer_gstin || undefined,
+      gstin: invWithoutGst ? "" : (inv.customer_gstin || getVal("gstin", "19BDJPD6308M1Z9")),
+      customerGstin: invWithoutGst ? undefined : (inv.customer_gstin || undefined),
       checkInDate: inv.check_in_date,
       checkOutDate: inv.check_out_date,
       nights: Number(inv.nights || 0),
@@ -5662,7 +5672,10 @@ export class MemoryDbClient {
       hotelAddress: getVal("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455"),
       hotelPhones: getVal("contact_phone", "78120 27551, +91 96205 36361"),
       hotelEmail: getVal("contact_email", "coastalviewbyanis@gmail.com"),
-      hotelGstin: getVal("gstin", "19BDJPD6308M1Z9"),
+      hotelGstin: invWithoutGst ? "" : (typeof inv.hotel_gstin === "string" ? inv.hotel_gstin : getVal("gstin", "19BDJPD6308M1Z9")),
+      gstRateMode: invGstMode,
+      isWithoutGst: invWithoutGst,
+      documentTitle: invWithoutGst ? "INVOICE" : ((inv as any).document_title || "GST INVOICE"),
       checkoutTime: getVal("checkout_time", "9:30 A.M."),
       logoUrl: "/coastal-view-logo.jpg"
     };

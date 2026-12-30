@@ -1,5 +1,6 @@
 import type { BillSectionGroup } from "../tax/tax-treatment.js";
 import type { PrintInvoiceData } from "./invoice-types.js";
+import { isWithoutGstInvoice } from "../tax/gst-rules.js";
 
 function fmtParts(paise?: number | null): { rs: string; p: string } {
   if (paise === undefined || paise === null || isNaN(paise) || paise === 0) {
@@ -25,7 +26,8 @@ export function renderGroupedRowsTable(
   gridBorder: string,
   sectionBg: string,
   compactMode = false,
-  isA5 = false
+  isA5 = false,
+  hideGstDetails = false
 ): string {
   const pad = isA5 ? "4px 6px" : "6px 10px";
   const fontSz = isA5 ? "9.5px" : "11px";
@@ -46,7 +48,7 @@ export function renderGroupedRowsTable(
           const rateStr = fmtRateInt(it.ratePercent >= 0 ? it.unitPricePaise : 0);
           const qtyStr = String(it.quantity).padStart(2, "0");
           const amtParts = fmtParts(it.taxablePaise);
-          const hsnTag = !compactMode && it.hsnSacCode ? `HSN/SAC: ${it.hsnSacCode}` : "";
+          const hsnTag = !compactMode && !hideGstDetails && it.hsnSacCode ? `HSN/SAC: ${it.hsnSacCode}` : "";
           const mrpTag = !compactMode && it.mrpPaise ? `MRP: ₹${(it.mrpPaise / 100).toFixed(2)}` : "";
           const metaLine = [it.subtitle, hsnTag, mrpTag].filter(Boolean).join(" · ");
           return `
@@ -127,12 +129,13 @@ export function renderGroupedRowsTable(
 }
 
 export function renderGroupedExtrasNotice(data: PrintInvoiceData): string {
+  const hideGstDetails = isWithoutGstInvoice(data);
   const parts: string[] = [];
   const exemptTotal = (data.exemptValuePaise || 0) + (data.nilRatedValuePaise || 0);
-  if (exemptTotal > 0) {
+  if (!hideGstDetails && exemptTotal > 0) {
     parts.push(`Exempt / Nil-Rated Value: ₹${(exemptTotal / 100).toFixed(2)}`);
   }
-  if ((data.nonGstValuePaise || 0) > 0) {
+  if (!hideGstDetails && (data.nonGstValuePaise || 0) > 0) {
     parts.push(`Non-GST Pass-Through Value: ₹${((data.nonGstValuePaise || 0) / 100).toFixed(2)}`);
   }
   if ((data.serviceChargePaise || 0) > 0) {
@@ -151,7 +154,8 @@ export function renderGroupedExtrasNotice(data: PrintInvoiceData): string {
 export function renderGroupedRows80mm(
   sections: BillSectionGroup[],
   compactMode = false,
-  linkedDocumentNumbers?: string[]
+  linkedDocumentNumbers?: string[],
+  hideGstDetails = false
 ): string {
   const secHtml = sections
     .map(sec => {
@@ -162,7 +166,7 @@ export function renderGroupedRows80mm(
           return `
             <div style="margin-bottom: 4px; border-bottom: 1px dotted #ccc; padding-bottom: 2px;">
               <div style="font-weight: bold; font-size: 10.5px;">${it.description}</div>
-              ${!compactMode && it.hsnSacCode ? `<div style="font-size: 9px; color: #555;">HSN/SAC: ${it.hsnSacCode}</div>` : ""}
+              ${!compactMode && !hideGstDetails && it.hsnSacCode ? `<div style="font-size: 9px; color: #555;">HSN/SAC: ${it.hsnSacCode}</div>` : ""}
               <div style="display: flex; justify-content: space-between; font-size: 10px;">
                 <span>${it.quantity} x ₹${rateRs}</span>
                 <span style="font-weight: bold;">₹${amtRs}</span>

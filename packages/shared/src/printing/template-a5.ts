@@ -7,6 +7,7 @@ import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
 import { formatPaiseParts, formatRateInt } from "./template-a4.js";
 import { renderGroupedExtrasNotice, renderGroupedRowsTable } from "./grouped-sections.js";
+import { isWithoutGstInvoice } from "../tax/gst-rules.js";
 
 export function renderInvoiceA5Html(data: PrintInvoiceData): string {
   const lang = data.language || "en";
@@ -25,13 +26,17 @@ export function renderInvoiceA5Html(data: PrintInvoiceData): string {
   const lightBlueTotalBg = "#d9ecf8";
   const gridBorder = "#8ba8c0";
 
-  let docTitle = t("gst_invoice");
+  const hideGstDetails = isWithoutGstInvoice(data);
+
+  let docTitle = hideGstDetails ? t("invoice") : t("gst_invoice");
   if (data.documentType === "bill_of_supply") docTitle = t("bill_of_supply");
   else if (data.documentType === "advance_receipt") docTitle = t("advance_receipt");
   else if (data.documentType === "restaurant_bill") docTitle = t("restaurant_bill");
   else if (data.documentType === "credit_note") docTitle = t("credit_note");
   else if (data.documentType === "proforma") docTitle = t("proforma");
-  else if (data.documentTitle) docTitle = data.documentTitle;
+  else if (data.documentTitle && (!hideGstDetails || !/gst\s*invoice|tax\s*invoice/i.test(data.documentTitle))) {
+    docTitle = data.documentTitle;
+  }
 
   const billCustomerName = (data.customer.companyName && data.customer.companyName.trim().length > 0)
     ? data.customer.companyName.trim()
@@ -43,13 +48,15 @@ export function renderInvoiceA5Html(data: PrintInvoiceData): string {
   const checkoutTime = data.hotel.checkoutTime || "9:30 A.M.";
 
   const singleRatePercent = (data.taxBreakdown && data.taxBreakdown.length === 1) ? data.taxBreakdown[0].ratePercent : null;
-  const totalReceiptLabel = singleRatePercent !== null
+  const totalReceiptLabel = hideGstDetails
+    ? t("total_receipt")
+    : singleRatePercent !== null
     ? `${t("total_receipt")} (Incl. ${singleRatePercent}% GST)`
     : `${t("total_receipt")} (Incl. GST)`;
 
   const itemRowsHtml =
     data.groupedSections && data.groupedSections.length > 0
-      ? renderGroupedRowsTable(data.groupedSections, gridBorder, lightBlueGridBg, Boolean(data.compactMode), true)
+      ? renderGroupedRowsTable(data.groupedSections, gridBorder, lightBlueGridBg, Boolean(data.compactMode), true, hideGstDetails)
       : data.items.map((item) => {
     const rateFormatted = formatRateInt(item.ratePaise);
     const qtyFormatted = String(item.quantity).padStart(2, "0");
@@ -77,7 +84,7 @@ export function renderInvoiceA5Html(data: PrintInvoiceData): string {
   }).join("");
 
   const isCompositionOrUnregistered = data.documentType === "bill_of_supply";
-  const taxRowsHtml = isCompositionOrUnregistered
+  const taxRowsHtml = isCompositionOrUnregistered || hideGstDetails
     ? ""
     : (data.taxBreakdown || []).map(tb => {
         const cgstParts = formatPaiseParts(tb.cgstPaise);
@@ -236,14 +243,14 @@ export function renderInvoiceA5Html(data: PrintInvoiceData): string {
           </td>
         </tr>
         <tr>
-          <td style="background: ${lightBlueGridBg}; color: ${navyHeading}; font-weight: 700; padding: 3px 6px; border-right: 1px solid ${gridBorder}; ${data.customer.gstin ? `border-bottom: 1px solid ${gridBorder};` : ""}">
-            ${t("total_rooms")} / GSTIN
+          <td style="background: ${lightBlueGridBg}; color: ${navyHeading}; font-weight: 700; padding: 3px 6px; border-right: 1px solid ${gridBorder}; ${!hideGstDetails && data.customer.gstin ? `border-bottom: 1px solid ${gridBorder};` : ""}">
+            ${!hideGstDetails && data.hotel.gstin ? `${t("total_rooms")} / GSTIN` : t("total_rooms")}
           </td>
-          <td style="font-weight: 600; padding: 3px 6px; ${data.customer.gstin ? `border-bottom: 1px solid ${gridBorder};` : ""}">
-            ${data.stay?.roomsBreakdown || "—"} | GSTIN: <strong>${data.hotel.gstin}</strong>
+          <td style="font-weight: 600; padding: 3px 6px; ${!hideGstDetails && data.customer.gstin ? `border-bottom: 1px solid ${gridBorder};` : ""}">
+            ${data.stay?.roomsBreakdown || "—"}${!hideGstDetails && data.hotel.gstin ? ` | GSTIN: <strong>${data.hotel.gstin}</strong>` : ""}
           </td>
         </tr>
-        ${data.customer.gstin ? `
+        ${!hideGstDetails && data.customer.gstin ? `
         <tr>
           <td style="background: ${lightBlueGridBg}; color: ${navyHeading}; font-weight: 700; padding: 3px 6px; border-right: 1px solid ${gridBorder};">
             ${t("customer_gstin")}

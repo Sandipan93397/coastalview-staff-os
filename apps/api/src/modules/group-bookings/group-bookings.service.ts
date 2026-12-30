@@ -15,6 +15,8 @@ import {
   GroupRoomLineDTO,
   GroupSource,
   GstRateMode,
+  isWithoutGstMode,
+  normalizeGstRateMode,
   validateGstin
 } from "@coastal-view/shared";
 import { calculateGroupPricing, getNightsBetween } from "./group-bookings.pricing.js";
@@ -2331,7 +2333,9 @@ export function checkOutGroup(
 
   const customerName =
     gb.bill_to_type === "company" && company ? company.name : leadGuest?.fullName || "Valued Guest";
-  const customerGstin = gb.bill_to_type === "company" && company ? company.gstin || null : null;
+  const effectiveGroupGstMode = normalizeGstRateMode(gb.gst_rate_mode, gb.gst_override_percent);
+  const isWithoutGst = isWithoutGstMode(effectiveGroupGstMode, gb.gst_override_percent);
+  const customerGstin = isWithoutGst ? null : (gb.bill_to_type === "company" && company ? company.gstin || null : null);
   const customerMobile =
     gb.bill_to_type === "company" && company ? company.phone || leadGuest?.mobile || "" : leadGuest?.mobile || "";
 
@@ -2403,7 +2407,10 @@ export function checkOutGroup(
     hotel_address: db.getSettingValue("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455"),
     hotel_phones: db.getSettingValue("contact_phone", "78120 27551, +91 96205 36361"),
     hotel_email: db.getSettingValue("contact_email", "coastalviewbyanis@gmail.com"),
-    hotel_gstin: db.getSettingValue("gstin", "19BDJPD6308M1Z9"),
+    hotel_gstin: isWithoutGst ? "" : db.getSettingValue("gstin", "19BDJPD6308M1Z9"),
+    gst_rate_mode: effectiveGroupGstMode,
+    is_without_gst: isWithoutGst,
+    document_title: isWithoutGst ? "INVOICE" : "GST INVOICE",
     checkout_time: db.getSettingValue("checkout_time", "9:30 A.M."),
     settled_by: staffUserId || "system",
     created_at: now.toISOString()

@@ -3,7 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import PDFDocument from "pdfkit";
 import { chromium, Browser } from "playwright";
-import { PrintFormat, PrintInvoiceData } from "@coastal-view/shared";
+import { isWithoutGstInvoice, PrintFormat, PrintInvoiceData } from "@coastal-view/shared";
 
 let browserInstance: Browser | null = null;
 let browserIdleTimer: NodeJS.Timeout | null = null;
@@ -105,17 +105,19 @@ export async function generateInvoicePdfWithPdfKit(
     const lightBg = "#f8fafc";
     const sandBg = "#faf6ee";
 
-    const docTitle =
-      data.documentTitle ||
-      (data.documentType === "proforma"
-        ? "PROFORMA INVOICE"
-        : data.documentType === "restaurant_bill"
-        ? "RESTAURANT BILL"
-        : data.documentType === "credit_note"
-        ? "CREDIT NOTE"
-        : data.documentType === "advance_receipt"
-        ? "ADVANCE RECEIPT"
-        : "GST INVOICE");
+    const hideGstDetails = isWithoutGstInvoice(data);
+    const docTitle = hideGstDetails
+      ? (data.documentTitle && !/gst\s*invoice|tax\s*invoice/i.test(data.documentTitle) ? data.documentTitle : "INVOICE")
+      : (data.documentTitle ||
+        (data.documentType === "proforma"
+          ? "PROFORMA INVOICE"
+          : data.documentType === "restaurant_bill"
+          ? "RESTAURANT BILL"
+          : data.documentType === "credit_note"
+          ? "CREDIT NOTE"
+          : data.documentType === "advance_receipt"
+          ? "ADVANCE RECEIPT"
+          : "GST INVOICE"));
 
     // Subtle outer frame for A4 / A5
     if (!is80mm) {
@@ -142,7 +144,7 @@ export async function generateInvoicePdfWithPdfKit(
     doc.text(contactLine, margin + 10, margin + (is80mm ? 22 : 29), {
       width: pageW - (is80mm ? 20 : 165)
     });
-    if (data.hotel.gstin) {
+    if (!hideGstDetails && data.hotel.gstin) {
       doc.fillColor("#fde68a").font("Helvetica-Bold").fontSize(is80mm ? 6.5 : 8).text(
         `GSTIN: ${data.hotel.gstin}`,
         margin + 10,
@@ -204,9 +206,12 @@ export async function generateInvoicePdfWithPdfKit(
       doc.fillColor("#0f172a").fontSize(isA5 ? 8 : 8.5);
       doc.font("Helvetica-Bold").text("Name: ", margin + padX, y + 19, { continued: true }).font("Helvetica").text(data.customer.name || "-", { width: leftW });
       doc.font("Helvetica-Bold").text("Mobile: ", margin + padX, y + 32, { continued: true }).font("Helvetica").text(data.customer.mobile || "-", { width: leftW });
-      doc.font("Helvetica-Bold").text("Customer GSTIN: ", margin + padX, y + 45, { continued: true }).font("Helvetica").text(data.customer.gstin || "N/A", { width: leftW });
+      if (!hideGstDetails && data.customer.gstin) {
+        doc.font("Helvetica-Bold").text("Customer GSTIN: ", margin + padX, y + 45, { continued: true }).font("Helvetica").text(data.customer.gstin, { width: leftW });
+      }
       if (data.stay) {
-        doc.font("Helvetica-Bold").text("Pax: ", margin + padX, y + 58, { continued: true }).font("Helvetica").text(`${data.stay.paxCount} Guest(s) · ${data.stay.roomsBreakdown || "-"}`, { width: leftW });
+        const paxY = !hideGstDetails && data.customer.gstin ? 58 : 45;
+        doc.font("Helvetica-Bold").text("Pax: ", margin + padX, y + paxY, { continued: true }).font("Helvetica").text(`${data.stay.paxCount} Guest(s) · ${data.stay.roomsBreakdown || "-"}`, { width: leftW });
       }
 
       doc.font("Helvetica-Bold").text("Invoice Date: ", colMid + padX, y + 19, { continued: true }).font("Helvetica").text(data.invoiceDate, { width: rightW });
@@ -271,9 +276,11 @@ export async function generateInvoicePdfWithPdfKit(
     const summaryLines: Array<{ label: string; value: string; bold?: boolean }> = [
       { label: "SUB-TOTAL", value: fmtRs(data.subtotalPaise) }
     ];
-    for (const tb of data.taxBreakdown || []) {
-      summaryLines.push({ label: `CGST @ ${tb.cgstPercent}%`, value: fmtRs(tb.cgstPaise) });
-      summaryLines.push({ label: `SGST @ ${tb.sgstPercent}%`, value: fmtRs(tb.sgstPaise) });
+    if (!hideGstDetails) {
+      for (const tb of data.taxBreakdown || []) {
+        summaryLines.push({ label: `CGST @ ${tb.cgstPercent}%`, value: fmtRs(tb.cgstPaise) });
+        summaryLines.push({ label: `SGST @ ${tb.sgstPercent}%`, value: fmtRs(tb.sgstPaise) });
+      }
     }
     if (data.guestChargesPaise && data.guestChargesPaise > 0) {
       summaryLines.push({ label: "GUEST CHARGES", value: fmtRs(data.guestChargesPaise) });

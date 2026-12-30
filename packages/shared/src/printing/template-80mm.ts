@@ -7,6 +7,7 @@ import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
 import { formatPaiseParts, formatRateInt } from "./template-a4.js";
 import { renderGroupedRows80mm } from "./grouped-sections.js";
+import { isWithoutGstInvoice } from "../tax/gst-rules.js";
 
 export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
   const lang = data.language || "en";
@@ -18,13 +19,17 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
     return item.en;
   };
 
-  let docTitle = t("gst_invoice");
+  const hideGstDetails = isWithoutGstInvoice(data);
+
+  let docTitle = hideGstDetails ? t("invoice") : t("gst_invoice");
   if (data.documentType === "bill_of_supply") docTitle = t("bill_of_supply");
   else if (data.documentType === "advance_receipt") docTitle = t("advance_receipt");
   else if (data.documentType === "restaurant_bill") docTitle = t("restaurant_bill");
   else if (data.documentType === "credit_note") docTitle = t("credit_note");
   else if (data.documentType === "proforma") docTitle = t("proforma");
-  else if (data.documentTitle) docTitle = data.documentTitle;
+  else if (data.documentTitle && (!hideGstDetails || !/gst\s*invoice|tax\s*invoice/i.test(data.documentTitle))) {
+    docTitle = data.documentTitle;
+  }
 
   const billCustomerName = (data.customer.companyName && data.customer.companyName.trim().length > 0)
     ? data.customer.companyName.trim()
@@ -41,7 +46,7 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
 
   const itemLinesHtml =
     data.groupedSections && data.groupedSections.length > 0
-      ? renderGroupedRows80mm(data.groupedSections, Boolean(data.compactMode), data.linkedDocumentNumbers)
+      ? renderGroupedRows80mm(data.groupedSections, Boolean(data.compactMode), data.linkedDocumentNumbers, hideGstDetails)
       : data.items.map(item => {
     const rateRs = (item.ratePaise / 100).toFixed(2);
     const amountRs = (item.amountPaise / 100).toFixed(2);
@@ -58,7 +63,9 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
   }).join("");
 
   const isCompositionOrUnregistered = data.documentType === "bill_of_supply";
-  const taxLinesHtml = isCompositionOrUnregistered
+  const taxLinesHtml = hideGstDetails
+    ? ""
+    : isCompositionOrUnregistered
     ? `<div style="font-size: 9.5px; font-style: italic; margin: 4px 0;">${data.compositionDisclaimer || "Composition taxable person, not eligible to collect tax."}</div>`
     : (data.taxBreakdown || []).map(tb => {
         const cgstRs = (tb.cgstPaise / 100).toFixed(2);
@@ -140,7 +147,7 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
       <div style="font-size: 14px; font-weight: bold; margin: 3px 0 2px 0;">${data.hotel.name}</div>
       ${data.hotel.address ? `<div style="font-size: 9.5px;">${data.hotel.address}</div>` : ""}
       ${data.hotel.phones ? `<div style="font-size: 9.5px;">Ph: ${data.hotel.phones}</div>` : ""}
-      <div style="font-size: 9.5px; font-weight: bold;">GSTIN: ${data.hotel.gstin}</div>
+      ${!hideGstDetails && data.hotel.gstin ? `<div style="font-size: 9.5px; font-weight: bold;">GSTIN: ${data.hotel.gstin}</div>` : ""}
     </div>
 
     <div class="divider"></div>
@@ -153,7 +160,7 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
       </div>
       <div>Guest: <span class="font-bold">${billCustomerName}</span></div>
       ${data.customer.mobile ? `<div>Mob: ${data.customer.mobile}</div>` : ""}
-      ${data.customer.gstin ? `<div>Cust GSTIN: <span class="font-bold">${data.customer.gstin}</span></div>` : ""}
+      ${!hideGstDetails && data.customer.gstin ? `<div>Cust GSTIN: <span class="font-bold">${data.customer.gstin}</span></div>` : ""}
       ${data.tableNumber ? `<div>Table: <span class="font-bold">${data.tableNumber}</span></div>` : ""}
       ${data.kotNumbers && data.kotNumbers.length > 0 ? `<div>KOT: <span class="font-bold">${data.kotNumbers.join(", ")}</span></div>` : ""}
       ${data.stay?.roomsBreakdown ? `<div>Rooms: ${data.stay.roomsBreakdown}</div>` : ""}

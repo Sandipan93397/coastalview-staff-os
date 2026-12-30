@@ -743,7 +743,9 @@ export interface InvoiceDTO {
   checkoutTime: string;
   logoUrl?: string;
   registrationType?: GstRegistrationType;
-  documentTitle?: "TAX INVOICE" | "BILL OF SUPPLY";
+  gstRateMode?: GstRateMode;
+  isWithoutGst?: boolean;
+  documentTitle?: "GST INVOICE" | "TAX INVOICE" | "BILL OF SUPPLY" | "INVOICE" | string;
   disclaimer?: string;
   emailStatus?: string;
 }

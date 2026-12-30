@@ -494,14 +494,15 @@ export const GroupBookingDetailPage: React.FC = () => {
           gstRateMode: checkoutGstRateMode,
           gstOverridePercent: parseGstOverridePercent(checkoutGstRateMode)
         },
-        "Group checked out & GST Invoice issued."
+        checkoutGstRateMode === "0" ? "Group checked out & Invoice issued." : "Group checked out & GST Invoice issued."
       );
       if (data?.invoice) {
         setCheckoutModalOpen(false);
         setPreviewFormat("a4");
+        const isNoGstInv = Boolean(data.invoice.is_without_gst || data.invoice.gst_rate_mode === "0" || checkoutGstRateMode === "0");
         setPreviewDoc({
           type: "gst_invoice",
-          title: `GST Invoice — ${data.invoice.invoice_number}`,
+          title: `${isNoGstInv ? "Invoice" : "GST Invoice"} — ${data.invoice.invoice_number}`,
           invoiceId: data.invoice.id,
           invoiceNumber: data.invoice.invoice_number
         });
@@ -721,17 +722,18 @@ export const GroupBookingDetailPage: React.FC = () => {
             <button
               onClick={() => {
                 const latestInv = invoices[invoices.length - 1];
+                const isNoGstInv = Boolean(latestInv.is_without_gst || latestInv.gst_rate_mode === "0");
                 setPreviewFormat("a4");
                 setPreviewDoc({
                   type: "gst_invoice",
-                  title: `GST Invoice — ${latestInv.invoice_number}`,
+                  title: `${isNoGstInv ? "Invoice" : "GST Invoice"} — ${latestInv.invoice_number}`,
                   invoiceId: latestInv.id,
                   invoiceNumber: latestInv.invoice_number
                 });
               }}
               className="px-3 py-2 text-xs font-bold rounded-lg bg-[#14307a] hover:bg-[#0f255e] text-white flex items-center gap-1"
             >
-              <Receipt size={14} /> View GST Invoice
+              <Receipt size={14} /> View {Boolean(invoices[invoices.length - 1]?.is_without_gst || invoices[invoices.length - 1]?.gst_rate_mode === "0") ? "Invoice" : "GST Invoice"}
             </button>
           )}
         </div>
@@ -2448,10 +2450,11 @@ export const GroupBookingDetailPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
+                              const isNoGstInv = Boolean(inv.is_without_gst || inv.gst_rate_mode === "0");
                               setPreviewFormat("a4");
                               setPreviewDoc({
                                 type: "gst_invoice",
-                                title: `GST Invoice — ${inv.invoice_number}`,
+                                title: `${isNoGstInv ? "Invoice" : "GST Invoice"} — ${inv.invoice_number}`,
                                 invoiceId: inv.id,
                                 invoiceNumber: inv.invoice_number
                               });
@@ -2794,7 +2797,7 @@ export const GroupBookingDetailPage: React.FC = () => {
           >
             <div className="px-5 py-3.5 bg-[#14307a] text-white flex items-center justify-between">
               <div className="font-bold text-sm flex items-center gap-2">
-                <Receipt size={16} /> Check-Out Group & Issue GST Invoice
+                <Receipt size={16} /> {checkoutGstRateMode === "0" ? "Check-Out Group & Issue Invoice" : "Check-Out Group & Issue GST Invoice"}
               </div>
               <button
                 type="button"

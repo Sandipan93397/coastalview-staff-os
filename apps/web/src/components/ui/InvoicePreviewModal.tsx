@@ -7,6 +7,7 @@ import {
   renderInvoiceA5Html,
   renderInvoice80mmHtml,
   buildTaxBreakdownFromInvoice,
+  isWithoutGstInvoice,
   InvoiceDTO
 } from "@coastal-view/shared";
 import { Printer, Download, MessageCircle, Mail, X, FileText, Smartphone } from "lucide-react";
@@ -46,13 +47,20 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
   if (!isOpen || !invoice) return null;
 
-  const computedTaxBreakdown = buildTaxBreakdownFromInvoice(invoice.items, {
-    subtotalPaise: invoice.subtotalPaise,
-    cgstPaise: invoice.cgstPaise,
-    sgstPaise: invoice.sgstPaise,
-    igstPaise: invoice.igstPaise
-  });
-  const fallbackRate = computedTaxBreakdown[0]?.ratePercent ?? 5;
+  const hideGst = isWithoutGstInvoice(invoice);
+  const computedTaxBreakdown = hideGst
+    ? []
+    : buildTaxBreakdownFromInvoice(invoice.items, {
+        subtotalPaise: invoice.subtotalPaise,
+        cgstPaise: invoice.cgstPaise,
+        sgstPaise: invoice.sgstPaise,
+        igstPaise: invoice.igstPaise
+      });
+  const fallbackRate = hideGst ? 0 : (computedTaxBreakdown[0]?.ratePercent ?? 5);
+  const rawDocTitle = (invoice as any).documentTitle as string | undefined;
+  const resolvedDocTitle = hideGst
+    ? (rawDocTitle && !/gst\s*invoice|tax\s*invoice/i.test(rawDocTitle) ? rawDocTitle : "INVOICE")
+    : (rawDocTitle || "GST INVOICE");
 
   // Build PrintInvoiceData from InvoiceDTO and Settings
   const printData: PrintInvoiceData = {
@@ -60,7 +68,9 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     documentType: (invoice as any).registrationType === "composition" || (invoice as any).registrationType === "unregistered"
       ? "bill_of_supply"
       : "tax_invoice",
-    documentTitle: (invoice as any).documentTitle || "GST INVOICE",
+    documentTitle: resolvedDocTitle,
+    gstRateMode: (invoice as any).gstRateMode || (hideGst ? "0" : "auto"),
+    isWithoutGst: hideGst,
     isDuplicate,
     invoiceNumber: invoice.invoiceNumber,
     invoiceDate: invoice.invoiceDate,
@@ -69,7 +79,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       address: invoice.hotelAddress || settings.property_address || "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455",
       phones: invoice.hotelPhones || settings.contact_phone || "78120 27551, +91 96205 36361",
       email: invoice.hotelEmail || settings.contact_email || "coastalviewbyanis@gmail.com",
-      gstin: invoice.hotelGstin || settings.gstin || "19BDJPD6308M1Z9",
+      gstin: hideGst ? "" : (invoice.hotelGstin || settings.gstin || "19BDJPD6308M1Z9"),
       checkoutTime: (invoice as any).checkoutTime || settings.checkout_time || "9:30 A.M.",
       brandColor: settings.brand_color || "#004767",
       logoUrl: "/coastal-view-logo.png"
@@ -78,7 +88,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       name: invoice.customerName,
       companyName: (invoice as any).companyName || undefined,
       mobile: invoice.customerMobile,
-      gstin: invoice.customerGstin || undefined
+      gstin: hideGst ? undefined : (invoice.customerGstin || undefined)
     },
     stay: {
       checkInDate: invoice.checkInDate,
@@ -155,7 +165,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
 
   const handleWhatsApp = () => {
     const text = encodeURIComponent(
-      `Hello ${invoice.customerName},\nHere is your official GST Tax Invoice from ${invoice.hotelName}.\nInvoice No: ${invoice.invoiceNumber}\nTotal Amount: ₹${(invoice.totalReceiptPaise / 100).toLocaleString("en-IN")}\nThank you for choosing Coastal View!`
+      `Hello ${invoice.customerName},\nHere is your ${hideGst ? "invoice" : "official GST Tax Invoice"} from ${invoice.hotelName}.\nInvoice No: ${invoice.invoiceNumber}\nTotal Amount: ₹${(invoice.totalReceiptPaise / 100).toLocaleString("en-IN")}\nThank you for choosing Coastal View!`
     );
     window.open(`https://wa.me/?text=${text}`, "_blank");
   };

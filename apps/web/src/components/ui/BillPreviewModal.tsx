@@ -63,6 +63,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
 
   const balanceDue = Math.max(0, grandTotalPaise - advancePaidPaise);
   const isGRC = documentType === "grc";
+  const hideGst = allocations.length > 0 && allocations.every(a => Number(a.gstPercent ?? 5) === 0);
 
   // Calculate GST breakdown dynamically from allocation rates (<= ₹7,000: 5% | > ₹7,000: 18%)
   const mappedBillItems = allocations.map(a => {
@@ -85,12 +86,14 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
       sgstPaise: sgst
     };
   });
-  const computedTaxBreakdown = buildTaxBreakdownFromInvoice(mappedBillItems, {
-    subtotalPaise: grandTotalPaise,
-    cgstPaise: 0,
-    sgstPaise: 0
-  });
-  const taxPaise = computedTaxBreakdown.reduce((sum, tb) => sum + tb.totalTaxPaise, 0);
+  const computedTaxBreakdown = hideGst
+    ? []
+    : buildTaxBreakdownFromInvoice(mappedBillItems, {
+        subtotalPaise: grandTotalPaise,
+        cgstPaise: 0,
+        sgstPaise: 0
+      });
+  const taxPaise = hideGst ? 0 : computedTaxBreakdown.reduce((sum, tb) => sum + tb.totalTaxPaise, 0);
   const netRoomRentPaise = Math.max(0, grandTotalPaise - taxPaise);
   const gstLabelRates = computedTaxBreakdown.length > 0
     ? computedTaxBreakdown.map(tb => `${tb.ratePercent}%`).join(" / ")
@@ -120,7 +123,9 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
       const html = `<!doctype html><html><head><meta charset="utf-8"/><base href="${window.location.origin}/"/>${styleTags}</head><body style="margin:0;padding:12px;background:#fff;">${previewHtml}</body></html>`;
       const invoiceData = {
         documentType: "tax_invoice",
-        documentTitle: isGRC ? "GUEST REGISTRATION CARD" : "OFFICIAL TAX INVOICE",
+        documentTitle: isGRC ? "GUEST REGISTRATION CARD" : hideGst ? "INVOICE" : "OFFICIAL TAX INVOICE",
+        isWithoutGst: hideGst,
+        gstRateMode: hideGst ? "0" : "auto",
         invoiceNumber: groupBookingId,
         invoiceDate: displayCheckIn,
         hotel: {
@@ -128,7 +133,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
           address: address || "",
           phones: phones || "",
           email: "",
-          gstin: gstin || "",
+          gstin: hideGst ? "" : (gstin || ""),
           brandColor: "#14307a"
         },
         customer: {
@@ -274,7 +279,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
                   </h2>
                   <p className="text-[11px] text-neutral-600">{address || "Main Road, Near Beach, Mandarmani"}</p>
                   <p className="text-[10px] text-neutral-500 font-mono">
-                    GSTIN: {gstin || "19BDJPD6308M1Z9"} | Phone: {phones || "+91 9900099999"}
+                    {!hideGst ? `GSTIN: ${gstin || "19BDJPD6308M1Z9"} | ` : ""}Phone: {phones || "+91 9900099999"}
                   </p>
                 </div>
               </div>
@@ -282,7 +287,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
               {/* Document Stamp Badge */}
               <div className="border border-sky-400 bg-sky-50/50 rounded p-2 text-right">
                 <span className="block text-[11px] font-bold text-sky-900 uppercase">
-                  {isGRC ? "OFFICIAL REGISTRATION RECEIPT (चेक-इन रसीद)" : "OFFICIAL TAX INVOICE (कर चालान)"}
+                  {isGRC ? "OFFICIAL REGISTRATION RECEIPT (चेक-इन रसीद)" : hideGst ? "OFFICIAL INVOICE" : "OFFICIAL TAX INVOICE (कर चालान)"}
                 </span>
                 <span className="block font-mono font-bold text-xs text-neutral-900 mt-0.5">
                   {groupBookingId}
@@ -393,10 +398,12 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
                   <span>Total Room Rent:</span>
                   <span className="font-mono">{formatPaiseToINR(netRoomRentPaise)}</span>
                 </div>
-                <div className="flex justify-between text-neutral-600 text-[11px]">
-                  <span>GST Tax ({gstLabelRates}):</span>
-                  <span className="font-mono">{formatPaiseToINR(taxPaise)}</span>
-                </div>
+                {!hideGst && (
+                  <div className="flex justify-between text-neutral-600 text-[11px]">
+                    <span>GST Tax ({gstLabelRates}):</span>
+                    <span className="font-mono">{formatPaiseToINR(taxPaise)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-neutral-600 text-[11px] border-t border-neutral-200 pt-0.5">
                   <span>Subtotal:</span>
                   <span className="font-mono">{formatPaiseToINR(grandTotalPaise)}</span>

@@ -6,6 +6,7 @@
 import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
 import { renderGroupedExtrasNotice, renderGroupedRowsTable } from "./grouped-sections.js";
+import { isWithoutGstInvoice } from "../tax/gst-rules.js";
 
 // Helper to format paise as separated Rupees and 2-digit Paise
 export function formatPaiseParts(paise?: number | null): { rs: string; p: string } {
@@ -45,14 +46,18 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
   const lightBlueTotalBg = "#d9ecf8";
   const gridBorder = "#8ba8c0";
 
+  const hideGstDetails = isWithoutGstInvoice(data);
+
   // Document Title
-  let docTitle = t("gst_invoice");
+  let docTitle = hideGstDetails ? t("invoice") : t("gst_invoice");
   if (data.documentType === "bill_of_supply") docTitle = t("bill_of_supply");
   else if (data.documentType === "advance_receipt") docTitle = t("advance_receipt");
   else if (data.documentType === "restaurant_bill") docTitle = t("restaurant_bill");
   else if (data.documentType === "credit_note") docTitle = t("credit_note");
   else if (data.documentType === "proforma") docTitle = t("proforma");
-  else if (data.documentTitle) docTitle = data.documentTitle;
+  else if (data.documentTitle && (!hideGstDetails || !/gst\s*invoice|tax\s*invoice/i.test(data.documentTitle))) {
+    docTitle = data.documentTitle;
+  }
 
   // Determine Bill Customer: Company Name > Lead Guest
   const billCustomerName = (data.customer.companyName && data.customer.companyName.trim().length > 0)
@@ -67,14 +72,16 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
   // Tax breakdown lines
   const hasMultipleRates = data.taxBreakdown && data.taxBreakdown.length > 1;
   const singleRatePercent = (data.taxBreakdown && data.taxBreakdown.length === 1) ? data.taxBreakdown[0].ratePercent : null;
-  const totalReceiptLabel = singleRatePercent !== null
+  const totalReceiptLabel = hideGstDetails
+    ? t("total_receipt")
+    : singleRatePercent !== null
     ? `${t("total_receipt")} (Incl. ${singleRatePercent}% GST)`
     : `${t("total_receipt")} (Incl. GST)`;
 
   // Generate Room / Service Rows (grouped by tax treatment when groupedSections is provided)
   const itemRowsHtml =
     data.groupedSections && data.groupedSections.length > 0
-      ? renderGroupedRowsTable(data.groupedSections, gridBorder, lightBlueGridBg, Boolean(data.compactMode), false)
+      ? renderGroupedRowsTable(data.groupedSections, gridBorder, lightBlueGridBg, Boolean(data.compactMode), false, hideGstDetails)
       : data.items.map((item, idx) => {
     const rateFormatted = formatRateInt(item.ratePaise);
     const qtyFormatted = String(item.quantity).padStart(2, "0");
@@ -103,7 +110,7 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
 
   // Tax rows
   const isCompositionOrUnregistered = data.documentType === "bill_of_supply";
-  const taxRowsHtml = isCompositionOrUnregistered
+  const taxRowsHtml = isCompositionOrUnregistered || hideGstDetails
     ? ""
     : (data.taxBreakdown || []).map(tb => {
         const cgstParts = formatPaiseParts(tb.cgstPaise);
@@ -297,11 +304,12 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
           </td>
         </tr>
 
-        <!-- Row 4: Total Rooms & Hotel GSTIN -->
+        <!-- Row 4: Total Rooms -->
         <tr>
-          <td style="background: ${lightBlueGridBg}; color: ${navyHeading}; font-weight: 700; padding: 5px 8px; border-right: 1px solid ${gridBorder}; ${data.customer.gstin ? `border-bottom: 1px solid ${gridBorder};` : ""}">
+          <td style="background: ${lightBlueGridBg}; color: ${navyHeading}; font-weight: 700; padding: 5px 8px; border-right: 1px solid ${gridBorder}; ${!hideGstDetails && data.customer.gstin ? `border-bottom: 1px solid ${gridBorder};` : ""}">
             ${t("total_rooms")}
           </td>
+          ${!hideGstDetails && data.hotel.gstin ? `
           <td style="font-weight: 600; padding: 5px 8px; border-right: 1px solid ${gridBorder}; ${data.customer.gstin ? `border-bottom: 1px solid ${gridBorder};` : ""} color: #0f172a;">
             ${data.stay?.roomsBreakdown || (data.stay?.roomsCount ? `${String(data.stay.roomsCount).padStart(2, "0")} Rooms` : "—")}
           </td>
@@ -311,10 +319,14 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
           <td style="font-weight: 700; padding: 5px 8px; ${data.customer.gstin ? `border-bottom: 1px solid ${gridBorder};` : ""} color: #0f172a; letter-spacing: 0.04em;">
             ${data.hotel.gstin}
           </td>
+          ` : `
+          <td colspan="3" style="font-weight: 600; padding: 5px 8px; color: #0f172a;">
+            ${data.stay?.roomsBreakdown || (data.stay?.roomsCount ? `${String(data.stay.roomsCount).padStart(2, "0")} Rooms` : "—")}
+          </td>
+          `}
         </tr>
 
-        ${data.customer.gstin ? `
-        <!-- Optional Row 5: Customer GSTIN -->
+        ${!hideGstDetails && data.customer.gstin ? `
         <tr>
           <td style="background: ${lightBlueGridBg}; color: ${navyHeading}; font-weight: 700; padding: 5px 8px; border-right: 1px solid ${gridBorder};">
             ${t("customer_gstin")}
@@ -374,7 +386,7 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
           </td>
         </tr>
 
-        <!-- GSTIN Repeat Row -->
+        ${!hideGstDetails && data.hotel.gstin ? `
         <tr>
           <td colspan="3" style="padding: 5px 10px; border-right: 1px solid ${gridBorder}; border-bottom: 1px solid ${gridBorder}; text-align: left; font-size: 11px; font-weight: 700; color: #1e293b;">
             GSTIN: ${data.hotel.gstin}
@@ -386,8 +398,8 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
             —
           </td>
         </tr>
+        ` : ""}
 
-        <!-- Tax breakdown rows (CGST & SGST per rate) -->
         ${taxRowsHtml}
 
         ${data.groupedSections && data.groupedSections.length > 0 ? `

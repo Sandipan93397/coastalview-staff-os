@@ -3,6 +3,7 @@
  */
 
 import type { BillSectionGroup, TaxTreatment } from "../tax/tax-treatment.js";
+import type { GstRateMode } from "../tax/gst-rules.js";
 
 export type PrintFormat = "a4" | "a5" | "80mm";
 
@@ -53,7 +54,7 @@ export interface PrintHotelDetails {
   phones: string;
   email: string;
   website?: string;
-  gstin: string;
+  gstin?: string;
   pan?: string;
   stateCode?: string;
   logoUrl?: string;
@@ -90,6 +91,8 @@ export interface PrintInvoiceData {
   id?: string;
   documentType: DocumentType;
   documentTitle?: string;
+  gstRateMode?: GstRateMode;
+  isWithoutGst?: boolean;
   isDuplicate?: boolean;
   invoiceNumber: string;
   invoiceDate: string; // formatted dd.mm.yyyy or ISO
@@ -130,6 +133,7 @@ export interface PrintInvoiceData {
 
 // Translations dictionary for bilingual & Hindi printing
 export const PRINT_TRANSLATIONS: Record<string, { en: string; hi: string }> = {
+  invoice: { en: "INVOICE", hi: "बिल" },
   gst_invoice: { en: "GST INVOICE", hi: "जीएसटी चालान" },
   tax_invoice: { en: "TAX INVOICE", hi: "कर चालान" },
   bill_of_supply: { en: "BILL OF SUPPLY", hi: "सप्लाई बिल" },

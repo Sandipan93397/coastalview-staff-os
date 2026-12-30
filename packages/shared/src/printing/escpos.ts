@@ -4,6 +4,7 @@
  */
 
 import { PrintInvoiceData } from "./invoice-types.js";
+import { isWithoutGstInvoice } from "../tax/gst-rules.js";
 
 export const ESC_POS_COMMANDS = {
   INIT: [0x1b, 0x40], // ESC @
@@ -93,11 +94,15 @@ export class EscPosEncoder {
  */
 export function generateEscPosInvoice(data: PrintInvoiceData): Uint8Array {
   const enc = new EscPosEncoder();
+  const hideGstDetails = isWithoutGstInvoice(data);
+  const titleText = hideGstDetails
+    ? (data.documentTitle && !/gst\s*invoice|tax\s*invoice/i.test(data.documentTitle) ? data.documentTitle : "INVOICE")
+    : (data.documentTitle || "GST INVOICE");
 
   // Header
   enc.align("center")
     .bold(true)
-    .line(data.documentTitle || "GST INVOICE")
+    .line(titleText)
     .doubleSize(true)
     .line(data.hotel.name)
     .doubleSize(false)
@@ -105,14 +110,14 @@ export function generateEscPosInvoice(data: PrintInvoiceData): Uint8Array {
 
   if (data.hotel.address) enc.line(data.hotel.address);
   if (data.hotel.phones) enc.line(`Ph: ${data.hotel.phones}`);
-  enc.line(`GSTIN: ${data.hotel.gstin}`);
+  if (!hideGstDetails && data.hotel.gstin) enc.line(`GSTIN: ${data.hotel.gstin}`);
   enc.divider("=");
 
   // Metadata
   enc.align("left");
   enc.twoColumn(`Inv: ${data.invoiceNumber}`, `Date: ${data.invoiceDate}`);
   enc.twoColumn(`Guest: ${data.customer.name}`, data.customer.mobile ? `Mob: ${data.customer.mobile}` : "");
-  if (data.customer.gstin) enc.line(`Cust GSTIN: ${data.customer.gstin}`);
+  if (!hideGstDetails && data.customer.gstin) enc.line(`Cust GSTIN: ${data.customer.gstin}`);
   if (data.stay) {
     enc.line(`Stay: ${data.stay.checkInDate} to ${data.stay.checkOutDate} (${data.stay.nights}N)`);
     if (data.stay.roomsBreakdown) enc.line(`Rooms: ${data.stay.roomsBreakdown}`);
@@ -137,7 +142,7 @@ export function generateEscPosInvoice(data: PrintInvoiceData): Uint8Array {
   const subtotalRs = (data.subtotalPaise / 100).toFixed(2);
   enc.twoColumn("Sub-Total:", subtotalRs);
 
-  if (data.taxBreakdown && data.taxBreakdown.length > 0) {
+  if (!hideGstDetails && data.taxBreakdown && data.taxBreakdown.length > 0) {
     for (const tb of data.taxBreakdown) {
       enc.twoColumn(`CGST @ ${tb.cgstPercent}%:`, (tb.cgstPaise / 100).toFixed(2));
       enc.twoColumn(`SGST @ ${tb.sgstPercent}%:`, (tb.sgstPaise / 100).toFixed(2));
