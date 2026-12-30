@@ -12,6 +12,7 @@ export * from "./ocr/id-parsers.js";
 export * from "./inventory.js";
 import type { GstRegistrationType } from "./tax/gst-engine.js";
 import type { GstRateMode } from "./tax/gst-rules.js";
+import type { SplitPaymentBreakdown } from "./printing/invoice-types.js";
 
 // Role definitions
 export const RoleNameEnum = z.enum([
@@ -735,6 +736,7 @@ export interface InvoiceDTO {
   totalInWords: string;
   paymentMode: string;
   paymentReference?: string | null;
+  splitPayment?: SplitPaymentBreakdown | null;
   hotelName: string;
   hotelAddress: string;
   hotelPhones: string;
@@ -760,8 +762,9 @@ export interface SettleBillPayload {
   noOfPax?: string;
   gstMode?: "auto" | "5" | "12" | "18" | "0";
   gstOverridePercent?: number | null;
-  paymentMode: "cash" | "upi" | "card" | "multi";
+  paymentMode: "cash" | "upi" | "card" | "multi" | "split";
   paymentReference?: string;
+  splitPayment?: SplitPaymentBreakdown;
   advanceDeductedPaise?: number;
   extraCharges?: {
     description: string;

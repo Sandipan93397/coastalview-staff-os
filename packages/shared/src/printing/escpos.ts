@@ -3,7 +3,7 @@
  * Produces Uint8Array byte sequences compatible with standard 80mm ESC/POS thermal printers.
  */
 
-import { PrintInvoiceData } from "./invoice-types.js";
+import { PrintInvoiceData, formatPaymentModeDisplay, hasSplitPaymentAmounts } from "./invoice-types.js";
 import { isWithoutGstInvoice } from "../tax/gst-rules.js";
 
 export const ESC_POS_COMMANDS = {
@@ -166,6 +166,9 @@ export function generateEscPosInvoice(data: PrintInvoiceData): Uint8Array {
     enc.twoColumn("Advance Paid:", `Rs. ${(data.advancePaise / 100).toFixed(2)}`);
     const balDue = Math.max(0, data.totalReceiptPaise - data.advancePaise);
     enc.bold(true).twoColumn("Balance Due:", `Rs. ${(balDue / 100).toFixed(2)}`).bold(false);
+  }
+  if (hasSplitPaymentAmounts(data.splitPayment) || data.paymentMode) {
+    enc.line(`Mode: ${formatPaymentModeDisplay(data.paymentMode, data.splitPayment, { ascii: true })}`);
   }
 
   enc.divider("-");

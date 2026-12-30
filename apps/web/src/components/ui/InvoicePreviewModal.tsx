@@ -117,6 +117,7 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     totalReceiptPaise: invoice.totalReceiptPaise,
     totalInWords: invoice.totalInWords,
     paymentMode: invoice.paymentMode,
+    splitPayment: invoice.splitPayment || undefined,
     compositionDisclaimer: (invoice as any).disclaimer || "Composition taxable person, not eligible to collect tax on supplies.",
     language
   };

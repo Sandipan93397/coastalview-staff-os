@@ -3,7 +3,13 @@ import path from "path";
 import crypto from "crypto";
 import PDFDocument from "pdfkit";
 import { chromium, Browser } from "playwright";
-import { isWithoutGstInvoice, PrintFormat, PrintInvoiceData } from "@coastal-view/shared";
+import {
+  formatPaymentModeDisplay,
+  hasSplitPaymentAmounts,
+  isWithoutGstInvoice,
+  PrintFormat,
+  PrintInvoiceData
+} from "@coastal-view/shared";
 
 let browserInstance: Browser | null = null;
 let browserIdleTimer: NodeJS.Timeout | null = null;
@@ -182,7 +188,8 @@ export async function generateInvoicePdfWithPdfKit(
     let y = margin + headerH + 10;
 
     // 2. Customer & Stay 2-Column Boxed Grid
-    const infoH = is80mm ? 66 : 74;
+    const hasSplitPayment = hasSplitPaymentAmounts(data.splitPayment);
+    const infoH = is80mm ? 66 : (hasSplitPayment ? 86 : 74);
     doc.rect(margin, y, pageW, infoH).fillAndStroke(lightBg, borderClr);
     const colMid = margin + pageW / 2;
     if (!is80mm) {
@@ -220,7 +227,11 @@ export async function generateInvoicePdfWithPdfKit(
         doc.font("Helvetica-Bold").text("Check-Out: ", colMid + padX, y + 45, { continued: true }).font("Helvetica").text(`${data.stay.checkOutDate} (${data.stay.nights} Night${data.stay.nights === 1 ? "" : "s"})`, { width: rightW });
       }
       if (data.paymentMode) {
-        doc.font("Helvetica-Bold").text("Payment Mode: ", colMid + padX, y + 58, { continued: true }).font("Helvetica").text(data.paymentMode.toUpperCase(), { width: rightW });
+        const modeDisplay = formatPaymentModeDisplay(data.paymentMode, data.splitPayment, {
+          ascii: true,
+          uppercaseSingle: true
+        });
+        doc.font("Helvetica-Bold").text("Payment Mode: ", colMid + padX, y + 58, { continued: true }).font("Helvetica").text(modeDisplay, { width: rightW });
       }
     }
 

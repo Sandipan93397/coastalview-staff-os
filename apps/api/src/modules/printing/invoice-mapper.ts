@@ -164,6 +164,7 @@ export function mapInvoiceRecordToPrintData(
     totalReceiptPaise: invoice.total_receipt_paise,
     totalInWords: invoice.total_in_words,
     paymentMode: invoice.payment_mode,
+    splitPayment: invoice.split_payment || undefined,
     compositionDisclaimer: invoice.disclaimer || "Composition taxable person, not eligible to collect tax on supplies.",
     language: options.language || "en"
   };

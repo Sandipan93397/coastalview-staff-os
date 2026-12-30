@@ -3,7 +3,7 @@
  * Printable width: ~72mm, CSS page size: 80mm auto, high contrast black on white
  */
 
-import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
+import { PrintInvoiceData, PRINT_TRANSLATIONS, formatPaymentModeDisplay } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
 import { formatPaiseParts, formatRateInt } from "./template-a4.js";
 import { renderGroupedRows80mm } from "./grouped-sections.js";
@@ -233,7 +233,7 @@ export function renderInvoice80mmHtml(data: PrintInvoiceData): string {
 
       ${data.paymentMode ? `
       <div style="margin-top: 3px; font-size: 10px;">
-        Mode: <span class="font-bold">${data.paymentMode.toUpperCase()}</span>
+        Mode: <span class="font-bold">${formatPaymentModeDisplay(data.paymentMode, data.splitPayment, { uppercaseSingle: true })}</span>
       </div>
       ` : ""}
     </div>

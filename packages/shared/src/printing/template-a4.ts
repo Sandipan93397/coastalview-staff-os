@@ -3,7 +3,7 @@
  * Recreates the exact layout, colors, typography and structure of docs/reference/gst-invoice-a4.pdf
  */
 
-import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
+import { PrintInvoiceData, PRINT_TRANSLATIONS, hasSplitPaymentAmounts, formatPaymentModeDisplay } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
 import { renderGroupedExtrasNotice, renderGroupedRowsTable } from "./grouped-sections.js";
 import { isWithoutGstInvoice } from "../tax/gst-rules.js";
@@ -489,7 +489,7 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
     </table>
 
     <!-- 4. TOTAL IN WORDS BOX (WITH LEFT COLORED BORDER) -->
-    <div style="border: 1px solid ${gridBorder}; border-left: 4px solid ${brandColor}; margin-top: 12px; margin-bottom: 24px; padding: 7px 12px; background: #f8fafc;">
+    <div style="border: 1px solid ${gridBorder}; border-left: 4px solid ${brandColor}; margin-top: 12px; margin-bottom: ${hasSplitPaymentAmounts(data.splitPayment) ? "10px" : "24px"}; padding: 7px 12px; background: #f8fafc;">
       <span style="font-weight: 700; color: ${navyHeading}; font-size: 11px;">
         ${t("words_prefix")}
       </span>
@@ -497,6 +497,13 @@ export function renderInvoiceA4Html(data: PrintInvoiceData): string {
         ${totalInWords}
       </span>
     </div>
+
+    ${hasSplitPaymentAmounts(data.splitPayment) ? `
+    <div style="border: 1px solid ${gridBorder}; border-left: 4px solid #047857; margin-bottom: 18px; padding: 6px 12px; background: #ecfdf5; font-size: 11px; color: #064e3b;">
+      <span style="font-weight: 700;">Payment Mode:</span>
+      <span style="font-weight: 700; margin-left: 4px;">${formatPaymentModeDisplay(data.paymentMode, data.splitPayment)}</span>
+    </div>
+    ` : ""}
 
     <!-- 5. THREE SIGNATURE COLUMNS -->
     <div style="display: flex; justify-content: space-between; align-items: flex-start; padding-top: 24px; margin-bottom: 12px;">

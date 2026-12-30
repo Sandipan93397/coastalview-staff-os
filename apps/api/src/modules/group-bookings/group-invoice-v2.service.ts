@@ -2,7 +2,7 @@ import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
-import { isWithoutGstInvoice, PrintFormat } from "@coastal-view/shared";
+import { formatPaymentModeDisplay, hasSplitPaymentAmounts, isWithoutGstInvoice, PrintFormat } from "@coastal-view/shared";
 
 function fmtRs(paise: number): string {
   return `Rs. ${(Number(paise || 0) / 100).toLocaleString("en-IN", {
@@ -252,7 +252,7 @@ export async function generateImprovedGroupInvoicePdf(
         `Status: ${
           invoice.payment_status === "UNPAID"
             ? `UNPAID CREDIT (Due ${invoice.credit_due_date || "-"})`
-            : `PAID (${invoice.payment_mode || "Settled"})`
+            : `PAID (${formatPaymentModeDisplay(invoice.payment_mode || "Settled", invoice.split_payment, { ascii: true })})`
         }`
       );
       if (upiId) doc.text(`UPI ID: ${upiId}`);
@@ -355,7 +355,14 @@ export async function generateImprovedGroupInvoicePdf(
         `Check-In: ${invoice.check_in_date}   |   Check-Out: ${invoice.check_out_date}`,
         `Duration: ${invoice.nights || 1} Night(s)   |   Pax: ${invoice.no_of_pax || "1"}`,
         `Rooms: ${invoice.total_rooms || "-"}`,
-        `Payment Mode: ${invoice.payment_mode || "Cash"}${invoice.payment_reference ? ` (${invoice.payment_reference})` : ""}`
+        ...(hasSplitPaymentAmounts(invoice.split_payment)
+          ? [
+              `Payment Mode: SPLIT${invoice.payment_reference ? ` (${invoice.payment_reference})` : ""}`,
+              `Split: ${formatPaymentModeDisplay(invoice.payment_mode, invoice.split_payment, { ascii: true }).replace(/^SPLIT \(|\)$/g, "")}`
+            ]
+          : [
+              `Payment Mode: ${invoice.payment_mode || "Cash"}${invoice.payment_reference ? ` (${invoice.payment_reference})` : ""}`
+            ])
       ];
 
       const lineH = isA5 ? 10.5 : 12;
@@ -657,7 +664,7 @@ export async function generateImprovedGroupInvoicePdf(
         .text(invoice.total_in_words || "", margin, wordsStartY + 10, { width: leftBoxW });
       const statusText = isUnpaid
         ? `Status: UNPAID (COMPANY CREDIT — Due ${invoice.credit_due_date || "-"})`
-        : `Status: PAID & SETTLED (${invoice.payment_mode || "Settled"})`;
+        : `Status: PAID & SETTLED (${formatPaymentModeDisplay(invoice.payment_mode || "Settled", invoice.split_payment, { ascii: true })})`;
       doc
         .font("Helvetica-Bold")
         .fillColor(isUnpaid ? "#b45309" : "#047857")

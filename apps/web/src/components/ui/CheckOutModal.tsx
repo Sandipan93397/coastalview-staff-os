@@ -10,6 +10,13 @@ import {
 import { X, Receipt, Plus, Trash2, CheckCircle2, AlertCircle } from "lucide-react";
 import { Button } from "./Button";
 import { GstToggleControl } from "./GstToggleControl";
+import {
+  SplitPaymentControl,
+  SplitPaymentDraft,
+  EMPTY_SPLIT_DRAFT,
+  parseSplitDraftPaise,
+  isSplitDraftMatchingDue
+} from "./SplitPaymentControl";
 
 interface CheckOutModalProps {
   isOpen: boolean;
@@ -77,7 +84,8 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
   const [emailTypoSuggestion, setEmailTypoSuggestion] = useState<string | null>(null);
   const [customerGstin, setCustomerGstin] = useState<string>("");
   const [noOfPax, setNoOfPax] = useState<string>("");
-  const [paymentMode, setPaymentMode] = useState<"cash" | "upi" | "card" | "multi">("cash");
+  const [paymentMode, setPaymentMode] = useState<"cash" | "upi" | "card" | "split" | "multi">("cash");
+  const [splitDraft, setSplitDraft] = useState<SplitPaymentDraft>(EMPTY_SPLIT_DRAFT);
   const [gstMode, setGstMode] = useState<GstRateMode>("auto");
   const [paymentReference, setPaymentReference] = useState<string>("");
   const [advanceDeducted, setAdvanceDeducted] = useState<number>(0);
@@ -132,6 +140,7 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
       setCustomerMobile(data.guestMobile);
       setAdvanceDeducted(Math.floor(data.advancePaidPaise / 100));
       setGstMode((data.gstMode as GstRateMode) || "auto");
+      setSplitDraft(EMPTY_SPLIT_DRAFT);
       setNoOfPax("1 Person");
     } catch (err: any) {
       setError(err.message);
@@ -206,8 +215,15 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
   const advanceDeductedPaise = Math.round(advanceDeducted * 100);
   const finalBalanceDuePaise = Math.max(0, totalWithGstPaise - advanceDeductedPaise);
 
+  const isSplitValid = paymentMode !== "split" || isSplitDraftMatchingDue(splitDraft, finalBalanceDuePaise);
+
   const handleSettle = async () => {
     if (!folio) return;
+    const parsedSplit = paymentMode === "split" ? parseSplitDraftPaise(splitDraft) : null;
+    if (paymentMode === "split" && (!parsedSplit?.validNumbers || parsedSplit.totalPaise !== finalBalanceDuePaise)) {
+      setError(`Split Cash + UPI + Card total must equal balance due (${formatPaiseToINR(finalBalanceDuePaise)}).`);
+      return;
+    }
     setSettling(true);
     setError(null);
 
@@ -224,6 +240,14 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
         gstOverridePercent: parseGstOverridePercent(gstMode),
         paymentMode,
         paymentReference: paymentReference.trim() || undefined,
+        splitPayment:
+          paymentMode === "split" && parsedSplit
+            ? {
+                cashPaise: parsedSplit.cashPaise,
+                upiPaise: parsedSplit.upiPaise,
+                cardPaise: parsedSplit.cardPaise
+              }
+            : undefined,
         advanceDeductedPaise,
         extraCharges: extraCharges.map(e => ({
           description: e.description,
@@ -569,20 +593,47 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
             />
 
             {/* Payment Details */}
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="space-y-3 text-xs">
               <div>
-                <label className="font-semibold text-gray-700 block mb-1">Payment Mode</label>
-                <select
-                  value={paymentMode}
-                  onChange={(e) => setPaymentMode(e.target.value as any)}
-                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded focus:ring-1 focus:ring-[#004b87]"
-                >
-                  <option value="cash">Cash</option>
-                  <option value="upi">UPI (GPay / PhonePe / QR)</option>
-                  <option value="card">Card (POS Swiped)</option>
-                  <option value="multi">Multi-Mode / Cheque</option>
-                </select>
+                <label className="font-semibold text-gray-700 block mb-1.5">Payment Mode</label>
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                  {(
+                    [
+                      { id: "cash", label: "Cash" },
+                      { id: "upi", label: "UPI" },
+                      { id: "card", label: "Card" },
+                      { id: "split", label: "Split" },
+                      { id: "multi", label: "Multi / Cheque" }
+                    ] as const
+                  ).map((pm) => (
+                    <button
+                      key={pm.id}
+                      type="button"
+                      onClick={() => setPaymentMode(pm.id)}
+                      className={`py-1.5 px-2 rounded-lg font-bold border text-[11px] transition-colors cursor-pointer ${
+                        paymentMode === pm.id
+                          ? pm.id === "split"
+                            ? "bg-emerald-700 text-white border-emerald-700"
+                            : "bg-[#004b87] text-white border-[#004b87]"
+                          : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                      }`}
+                    >
+                      {pm.label}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {paymentMode === "split" && (
+                <SplitPaymentControl
+                  balanceDuePaise={finalBalanceDuePaise}
+                  value={splitDraft}
+                  onChange={setSplitDraft}
+                  disabled={settling}
+                  compact
+                />
+              )}
+
               <div>
                 <label className="font-semibold text-gray-700 block mb-1">Payment Reference (Txn ID / UTR)</label>
                 <input
@@ -599,8 +650,8 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
             <div className="pt-2">
               <Button
                 onClick={handleSettle}
-                disabled={settling}
-                className="w-full py-3 bg-[#004b87] hover:bg-blue-800 text-white font-bold text-sm rounded-lg shadow-md flex items-center justify-center gap-2"
+                disabled={settling || !isSplitValid}
+                className="w-full py-3 bg-[#004b87] hover:bg-blue-800 disabled:opacity-50 text-white font-bold text-sm rounded-lg shadow-md flex items-center justify-center gap-2"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 {settling

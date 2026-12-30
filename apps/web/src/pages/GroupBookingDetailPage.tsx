@@ -4,6 +4,13 @@ import { useAuth } from "../context/AuthContext";
 import { CancelGroupBookingModal, CancelGroupTarget } from "../components/CancelGroupBookingModal";
 import { DeleteBookingConfirmModal, DeleteBookingTarget } from "../components/DeleteBookingConfirmModal";
 import { GstToggleControl } from "../components/ui/GstToggleControl";
+import {
+  SplitPaymentControl,
+  SplitPaymentDraft,
+  EMPTY_SPLIT_DRAFT,
+  parseSplitDraftPaise,
+  isSplitDraftMatchingDue
+} from "../components/ui/SplitPaymentControl";
 import { GstRateMode, parseGstOverridePercent } from "@coastal-view/shared";
 import {
   ArrowLeft,
@@ -108,6 +115,7 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [checkoutPayMode, setCheckoutPayMode] = useState("UPI");
   const [checkoutPayRef, setCheckoutPayRef] = useState("");
+  const [checkoutSplitDraft, setCheckoutSplitDraft] = useState<SplitPaymentDraft>(EMPTY_SPLIT_DRAFT);
   const [checkoutIsCredit, setCheckoutIsCredit] = useState(false);
   const [checkoutDueDate, setCheckoutDueDate] = useState("");
   const [checkoutGstRateMode, setCheckoutGstRateMode] = useState<GstRateMode>("auto");
@@ -480,6 +488,13 @@ export const GroupBookingDetailPage: React.FC = () => {
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!detail?.group?.id) return;
+    const currentDuePaise = (checkoutPreviewPricing || detail.pricing).balanceDuePaise;
+    const isSplitCheckout = !checkoutIsCredit && checkoutPayMode.toLowerCase() === "split";
+    const parsedSplit = isSplitCheckout ? parseSplitDraftPaise(checkoutSplitDraft) : null;
+    if (isSplitCheckout && (!parsedSplit?.validNumbers || parsedSplit.totalPaise !== currentDuePaise)) {
+      setErr(`Split Cash + UPI + Card total must equal balance due (${fmtRs(currentDuePaise)}).`);
+      return;
+    }
     setCheckoutSubmitting(true);
     setErr(null);
     setMsg(null);
@@ -489,6 +504,14 @@ export const GroupBookingDetailPage: React.FC = () => {
         {
           paymentMode: checkoutPayMode,
           paymentReference: checkoutPayRef.trim() || undefined,
+          splitPayment:
+            isSplitCheckout && parsedSplit
+              ? {
+                  cashPaise: parsedSplit.cashPaise,
+                  upiPaise: parsedSplit.upiPaise,
+                  cardPaise: parsedSplit.cardPaise
+                }
+              : undefined,
           isCreditSale: checkoutIsCredit,
           creditDueDate: checkoutIsCredit && checkoutDueDate ? checkoutDueDate : undefined,
           gstRateMode: checkoutGstRateMode,
@@ -707,6 +730,7 @@ export const GroupBookingDetailPage: React.FC = () => {
             <button
               onClick={() => {
                 setCheckoutPayMode(payMode);
+                setCheckoutSplitDraft(EMPTY_SPLIT_DRAFT);
                 setCheckoutIsCredit(isCreditSale);
                 setCheckoutDueDate((group.check_out_at || "").slice(0, 10));
                 setCheckoutGstRateMode(((group as any).gst_rate_mode as GstRateMode) || "auto");
@@ -2849,22 +2873,42 @@ export const GroupBookingDetailPage: React.FC = () => {
                 compact
               />
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="font-bold text-slate-700">Payment Mode</span>
-                  <select
-                    value={checkoutPayMode}
-                    onChange={e => setCheckoutPayMode(e.target.value)}
-                    disabled={checkoutIsCredit}
-                    className="w-full p-2 border rounded-lg bg-white disabled:bg-slate-100"
-                  >
-                    <option value="UPI">UPI</option>
-                    <option value="Cash">Cash</option>
-                    <option value="Card">Card</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
-                    <option value="Cheque">Cheque</option>
-                  </select>
-                </label>
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <span className="font-bold text-slate-700 block">Payment Mode</span>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                    {["UPI", "Cash", "Card", "Split", "Bank Transfer", "Cheque"].map((pm) => {
+                      const active = checkoutPayMode.toLowerCase() === pm.toLowerCase();
+                      return (
+                        <button
+                          key={pm}
+                          type="button"
+                          disabled={checkoutIsCredit}
+                          onClick={() => setCheckoutPayMode(pm === "Split" ? "split" : pm)}
+                          className={`py-1.5 px-2 rounded-lg font-bold border text-[11px] transition-colors cursor-pointer disabled:opacity-50 ${
+                            active
+                              ? pm === "Split"
+                                ? "bg-emerald-700 text-white border-emerald-700"
+                                : "bg-[#14307a] text-white border-[#14307a]"
+                              : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                          }`}
+                        >
+                          {pm}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {!checkoutIsCredit && checkoutPayMode.toLowerCase() === "split" && (
+                  <SplitPaymentControl
+                    balanceDuePaise={(checkoutPreviewPricing || pricing).balanceDuePaise}
+                    value={checkoutSplitDraft}
+                    onChange={setCheckoutSplitDraft}
+                    disabled={checkoutSubmitting}
+                    compact
+                  />
+                )}
 
                 <label className="block space-y-1">
                   <span className="font-bold text-slate-700">Payment Reference (Optional)</span>
@@ -2914,7 +2958,15 @@ export const GroupBookingDetailPage: React.FC = () => {
               </button>
               <button
                 type="submit"
-                disabled={checkoutSubmitting}
+                disabled={
+                  checkoutSubmitting ||
+                  (!checkoutIsCredit &&
+                    checkoutPayMode.toLowerCase() === "split" &&
+                    !isSplitDraftMatchingDue(
+                      checkoutSplitDraft,
+                      (checkoutPreviewPricing || pricing).balanceDuePaise
+                    ))
+                }
                 className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold disabled:opacity-50"
               >
                 {checkoutSubmitting ? "Issuing Invoice..." : "Confirm Check-Out & Open Invoice"}

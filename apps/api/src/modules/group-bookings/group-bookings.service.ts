@@ -17,7 +17,9 @@ import {
   GstRateMode,
   isWithoutGstMode,
   normalizeGstRateMode,
-  validateGstin
+  SplitPaymentBreakdown,
+  validateGstin,
+  validateSplitPayment
 } from "@coastal-view/shared";
 import { calculateGroupPricing, getNightsBetween } from "./group-bookings.pricing.js";
 
@@ -2222,6 +2224,10 @@ export function checkOutGroup(
   options: {
     paymentMode: string;
     paymentReference?: string;
+    splitPayment?: SplitPaymentBreakdown;
+    cashPaise?: number;
+    upiPaise?: number;
+    cardPaise?: number;
     isCreditSale?: boolean;
     creditDueDate?: string;
     userRole?: string;
@@ -2320,6 +2326,17 @@ export function checkOutGroup(
     return { partial: true, checkedOutRooms: targetRooms.length, remainingRooms: remainingAfter.length, detail: getGroupBookingDetail(groupId) };
   }
 
+  const pricing = detail.pricing;
+  const isUnpaidCredit = Boolean(options.isCreditSale);
+  const totalReceiptPaise = pricing.balanceDuePaise;
+  const isSplitMode = !isUnpaidCredit && String(options.paymentMode || "").toLowerCase() === "split";
+  const rawSplit = options.splitPayment ?? (
+    options.cashPaise !== undefined || options.upiPaise !== undefined || options.cardPaise !== undefined
+      ? { cashPaise: options.cashPaise ?? 0, upiPaise: options.upiPaise ?? 0, cardPaise: options.cardPaise ?? 0 }
+      : null
+  );
+  const validatedSplit = isSplitMode ? validateSplitPayment(totalReceiptPaise, rawSplit) : null;
+
   const financialYear = db.getFinancialYear(now);
   const { invoiceNumber: rawInvoiceNumber, sequenceNumber } = db.getNextInvoiceSequence(financialYear);
   const compactFy = financialYear.replace(/^20(\d{2})-(\d{2})$/, "$1-$2");
@@ -2327,7 +2344,6 @@ export function checkOutGroup(
     rawInvoiceNumber.length <= 16
       ? rawInvoiceNumber
       : `CV/${compactFy}/${String(sequenceNumber).padStart(6, "0")}`;
-  const pricing = detail.pricing;
   const company = detail.company;
   const leadGuest = detail.leadGuest;
 
@@ -2364,8 +2380,7 @@ export function checkOutGroup(
     igstPaise: line.igstPaise
   }));
 
-  const isUnpaidCredit = Boolean(options.isCreditSale);
-  const totalReceiptPaise = pricing.balanceDuePaise;
+  const resolvedPaymentMode = isUnpaidCredit ? "Company Credit" : isSplitMode ? "split" : options.paymentMode;
 
   const invoiceRecord: any = {
     id: "inv_" + crypto.randomUUID(),
@@ -2398,7 +2413,8 @@ export function checkOutGroup(
     cancellation_charges_paise: 0,
     total_receipt_paise: totalReceiptPaise,
     total_in_words: convertPaiseToWords(totalReceiptPaise),
-    payment_mode: isUnpaidCredit ? "Company Credit" : options.paymentMode,
+    payment_mode: resolvedPaymentMode,
+    split_payment: validatedSplit,
     payment_reference: options.paymentReference || null,
     payment_status: isUnpaidCredit ? "UNPAID" : "PAID",
     credit_due_date: isUnpaidCredit ? options.creditDueDate || gb.check_out_at.slice(0, 10) : null,
@@ -2464,7 +2480,8 @@ export function checkOutGroup(
       group_booking_id: groupId,
       booking_reference: gb.group_code,
       amount_paise: totalReceiptPaise,
-      payment_mode: options.paymentMode || "Cash",
+      payment_mode: resolvedPaymentMode || "Cash",
+      split_payment: validatedSplit,
       reference: options.paymentReference || `Invoice ${invoiceNumber}`,
       type: "group_settlement",
       recorded_by: staffUserId || "system",

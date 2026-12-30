@@ -2883,7 +2883,7 @@ export const ReportsPage: React.FC = () => {
                   <StatTile
                     label="Balance Collected at Checkout"
                     value={formatPaiseToINR(checkoutInvoicesReport.totalAmountPaise)}
-                    subtext={`Advance Paid: ${formatPaiseToINR(checkoutInvoicesReport.totalAdvancePaise || 0)} · UPI: ${formatPaiseToINR(checkoutInvoicesReport.upiPaise)} · Cash: ${formatPaiseToINR(checkoutInvoicesReport.cashPaise)}`}
+                    subtext={`Advance Paid: ${formatPaiseToINR(checkoutInvoicesReport.totalAdvancePaise || 0)} · UPI: ${formatPaiseToINR(checkoutInvoicesReport.upiPaise)} · Cash: ${formatPaiseToINR(checkoutInvoicesReport.cashPaise)}${(checkoutInvoicesReport.cardPaise || 0) > 0 ? ` · Card: ${formatPaiseToINR(checkoutInvoicesReport.cardPaise)}` : ""}`}
                   />
                 </div>
 

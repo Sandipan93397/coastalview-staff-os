@@ -87,6 +87,94 @@ export interface PrintStayDetails {
   roomsBreakdown: string; // e.g. "06 Rooms (05 Sea View + 01 Driver)"
 }
 
+export interface SplitPaymentBreakdown {
+  cashPaise: number;
+  upiPaise: number;
+  cardPaise?: number;
+}
+
+export function normalizeSplitPayment(
+  raw?: Partial<SplitPaymentBreakdown> | null
+): { cashPaise: number; upiPaise: number; cardPaise: number } {
+  const toPaise = (v: unknown) => {
+    const n = Number(v ?? 0);
+    return Number.isFinite(n) ? Math.round(n) : NaN;
+  };
+  return {
+    cashPaise: toPaise(raw?.cashPaise),
+    upiPaise: toPaise(raw?.upiPaise),
+    cardPaise: toPaise(raw?.cardPaise)
+  };
+}
+
+export function hasSplitPaymentAmounts(
+  raw?: Partial<SplitPaymentBreakdown> | null
+): boolean {
+  if (!raw) return false;
+  return (
+    Number(raw.cashPaise || 0) > 0 ||
+    Number(raw.upiPaise || 0) > 0 ||
+    Number(raw.cardPaise || 0) > 0
+  );
+}
+
+export function validateSplitPayment(
+  totalDuePaise: number,
+  raw?: Partial<SplitPaymentBreakdown> | null
+): { cashPaise: number; upiPaise: number; cardPaise: number } {
+  const target = Math.max(0, Math.round(Number(totalDuePaise || 0)));
+  const norm = normalizeSplitPayment(raw);
+  if (
+    !Number.isFinite(norm.cashPaise) ||
+    !Number.isFinite(norm.upiPaise) ||
+    !Number.isFinite(norm.cardPaise)
+  ) {
+    throw new Error("Split Cash, UPI, and Card amounts must be valid numbers.");
+  }
+  if (norm.cashPaise < 0 || norm.upiPaise < 0 || norm.cardPaise < 0) {
+    throw new Error("Split payment amounts cannot be negative.");
+  }
+  const sum = norm.cashPaise + norm.upiPaise + norm.cardPaise;
+  if (sum !== target) {
+    const fmt = (p: number) => `Rs. ${(p / 100).toLocaleString("en-IN", { minimumFractionDigits: p % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`;
+    throw new Error(
+      `Split payment total (${fmt(sum)}) must equal balance due (${fmt(target)}).`
+    );
+  }
+  return norm;
+}
+
+export function formatPaymentModeDisplay(
+  paymentMode?: string | null,
+  splitPayment?: Partial<SplitPaymentBreakdown> | null,
+  options?: { ascii?: boolean; uppercaseSingle?: boolean }
+): string {
+  const rawMode = String(paymentMode || "").trim();
+  const norm = normalizeSplitPayment(splitPayment);
+  const hasSplit =
+    Number.isFinite(norm.cashPaise) &&
+    Number.isFinite(norm.upiPaise) &&
+    Number.isFinite(norm.cardPaise) &&
+    (norm.cashPaise > 0 || norm.upiPaise > 0 || norm.cardPaise > 0);
+  if ((rawMode.toLowerCase() === "split" || hasSplit) && hasSplit) {
+    const prefix = options?.ascii ? "Rs. " : "₹";
+    const fmtAmt = (paise: number) =>
+      `${prefix}${(paise / 100).toLocaleString("en-IN", {
+        minimumFractionDigits: paise % 100 === 0 ? 0 : 2,
+        maximumFractionDigits: 2
+      })}`;
+    const parts: string[] = [];
+    if (norm.cashPaise > 0) parts.push(`Cash ${fmtAmt(norm.cashPaise)}`);
+    if (norm.upiPaise > 0) parts.push(`UPI ${fmtAmt(norm.upiPaise)}`);
+    if (norm.cardPaise > 0) parts.push(`Card ${fmtAmt(norm.cardPaise)}`);
+    if (parts.length > 0) {
+      return `SPLIT (${parts.join(" + ")})`;
+    }
+  }
+  const single = rawMode || "Cash";
+  return options?.uppercaseSingle ? single.toUpperCase() : single;
+}
+
 export interface PrintInvoiceData {
   id?: string;
   documentType: DocumentType;
@@ -109,6 +197,7 @@ export interface PrintInvoiceData {
   totalReceiptPaise: number;
   totalInWords?: string;
   paymentMode?: string;
+  splitPayment?: SplitPaymentBreakdown;
   upiId?: string;
   tableNumber?: string;
   compositionDisclaimer?: string;

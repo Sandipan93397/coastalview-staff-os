@@ -3,7 +3,7 @@
  * Scaled layout for ISO A5 portrait paper (148mm x 210mm)
  */
 
-import { PrintInvoiceData, PRINT_TRANSLATIONS } from "./invoice-types.js";
+import { PrintInvoiceData, PRINT_TRANSLATIONS, hasSplitPaymentAmounts, formatPaymentModeDisplay } from "./invoice-types.js";
 import { convertPaiseToWords } from "./amount-to-words.js";
 import { formatPaiseParts, formatRateInt } from "./template-a4.js";
 import { renderGroupedExtrasNotice, renderGroupedRowsTable } from "./grouped-sections.js";
@@ -326,10 +326,17 @@ export function renderInvoiceA5Html(data: PrintInvoiceData): string {
     </table>
 
     <!-- IN WORDS -->
-    <div style="border: 1px solid ${gridBorder}; border-left: 3px solid ${brandColor}; margin-top: 8px; margin-bottom: 14px; padding: 5px 8px; background: #f8fafc; font-size: 8.5px;">
+    <div style="border: 1px solid ${gridBorder}; border-left: 3px solid ${brandColor}; margin-top: 8px; margin-bottom: ${hasSplitPaymentAmounts(data.splitPayment) ? "6px" : "14px"}; padding: 5px 8px; background: #f8fafc; font-size: 8.5px;">
       <span style="font-weight: 700; color: ${navyHeading};">${t("words_prefix")}</span>
       <span style="font-weight: 600; margin-left: 3px;">${totalInWords}</span>
     </div>
+
+    ${hasSplitPaymentAmounts(data.splitPayment) ? `
+    <div style="border: 1px solid ${gridBorder}; border-left: 3px solid #047857; margin-bottom: 10px; padding: 4px 8px; background: #ecfdf5; font-size: 8.5px; color: #064e3b;">
+      <span style="font-weight: 700;">Payment Mode:</span>
+      <span style="font-weight: 700; margin-left: 3px;">${formatPaymentModeDisplay(data.paymentMode, data.splitPayment)}</span>
+    </div>
+    ` : ""}
 
     <!-- SIGNATURES -->
     <div style="display: flex; justify-content: space-between; align-items: flex-start; padding-top: 14px; margin-bottom: 8px;">

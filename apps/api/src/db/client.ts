@@ -93,6 +93,10 @@ import {
   normalizeGstRateMode,
   parseGstOverridePercent,
   splitGstAmount,
+  SplitPaymentBreakdown,
+  validateSplitPayment,
+  formatPaymentModeDisplay,
+  hasSplitPaymentAmounts,
   formatTableLabel
 } from "@coastal-view/shared";
 import type {
@@ -181,7 +185,7 @@ export interface SettlementBillRecord {
   total_paise: number;
   payment_mode: string;
   payment_status: string;
-  split_payment?: { cashPaise: number; upiPaise: number } | null;
+  split_payment?: SplitPaymentBreakdown | null;
   settled_by?: string | null;
   settled_by_name?: string | null;
   settled_at: string;
@@ -241,6 +245,7 @@ export interface CheckoutInvoiceRecord {
   total_receipt_paise: number;
   payment_mode: string;
   payment_status: string;
+  split_payment?: SplitPaymentBreakdown | null;
   settled_by?: string | null;
   settled_by_name?: string | null;
   created_at: string;
@@ -5123,6 +5128,21 @@ export class MemoryDbClient {
     const totalReceiptPaise = Math.max(0, totalBeforeAdvance - advancePaise - cancellationChargesPaise);
     const totalInWords = convertPaiseToWords(totalReceiptPaise);
 
+    const isSplitMode = String(payload.paymentMode || "").toLowerCase() === "split";
+    const rawSplit = payload.splitPayment ?? (
+      (payload as any).cashPaise !== undefined ||
+      (payload as any).upiPaise !== undefined ||
+      (payload as any).cardPaise !== undefined
+        ? {
+            cashPaise: (payload as any).cashPaise,
+            upiPaise: (payload as any).upiPaise,
+            cardPaise: (payload as any).cardPaise
+          }
+        : null
+    );
+    const validatedSplit = isSplitMode ? validateSplitPayment(totalReceiptPaise, rawSplit) : null;
+    const resolvedPaymentMode = isSplitMode ? "split" : payload.paymentMode;
+
     // Financial year and sequential gap-free invoice number
     const today = new Date();
     const financialYear = this.getFinancialYear(today);
@@ -5205,7 +5225,8 @@ export class MemoryDbClient {
       cancellation_charges_paise: cancellationChargesPaise,
       total_receipt_paise: totalReceiptPaise,
       total_in_words: totalInWords,
-      payment_mode: payload.paymentMode,
+      payment_mode: resolvedPaymentMode,
+      split_payment: validatedSplit,
       payment_reference: payload.paymentReference || null,
       payment_status: "PAID",
       hotel_name: hotelName,
@@ -5317,7 +5338,8 @@ export class MemoryDbClient {
         invoiceNumber,
         roomNumber: stay.room_number,
         totalReceiptPaise,
-        paymentMode: payload.paymentMode
+        paymentMode: resolvedPaymentMode,
+        splitPayment: validatedSplit
       }),
       reason: `Folio settled for Room ${stay.room_number}`,
       created_at: today.toISOString()
@@ -5349,6 +5371,7 @@ export class MemoryDbClient {
       totalReceiptPaise: invoiceRecord.total_receipt_paise,
       totalInWords: invoiceRecord.total_in_words,
       paymentMode: invoiceRecord.payment_mode,
+      splitPayment: invoiceRecord.split_payment || null,
       hotelName,
       hotelAddress,
       hotelPhones,
@@ -5701,6 +5724,7 @@ export class MemoryDbClient {
       totalReceiptPaise: Number((inv as any).total_receipt_paise ?? inv.total_paise ?? 0),
       totalInWords: ((inv as any).total_in_words ?? (inv as any).amount_in_words),
       paymentMode: inv.payment_mode || "Cash",
+      splitPayment: (inv as any).split_payment || null,
       hotelName: getVal("hotel_name", "Hotel Coastal View Manage by Ani's"),
       hotelAddress: getVal("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455"),
       hotelPhones: getVal("contact_phone", "78120 27551, +91 96205 36361"),
@@ -5827,7 +5851,7 @@ export class MemoryDbClient {
         sourceLabel: (inv as any).group_booking_id ? "Group Checkout Invoice" : "Checkout Invoice",
         reference: inv.invoice_number,
         party: [inv.customer_name, roomLabel].filter(Boolean).join(" · "),
-        paymentMode: String(inv.payment_mode || "Cash"),
+        paymentMode: formatPaymentModeDisplay(inv.payment_mode, (inv as any).split_payment),
         amountPaise: amt,
         recordedAt: inv.created_at || `${dateStr}T00:00:00.000+05:30`
       });
@@ -5855,7 +5879,7 @@ export class MemoryDbClient {
           : ord.room_number
             ? `Room ${ord.room_number}`
             : String(ord.target_type || "Takeaway"),
-        paymentMode: String(inferredMode),
+        paymentMode: formatPaymentModeDisplay(inferredMode, (ord as any).split_payment),
         amountPaise: amt,
         recordedAt: String((ord as any).settled_at || ord.updated_at || ord.created_at || "")
       });
@@ -5889,7 +5913,7 @@ export class MemoryDbClient {
     for (const ep of extPayments as any[]) {
       const amt = Number(ep.amount_paise || 0);
       if (amt <= 0) continue;
-      addCollection(ep.payment_mode, amt);
+      addCollection(ep.payment_mode, amt, ep.split_payment);
       const gb = ep.group_booking_id
         ? (this.data.groupBookings || []).find((g: any) => g.id === ep.group_booking_id)
         : undefined;
@@ -9797,7 +9821,7 @@ export class MemoryDbClient {
       paymentStatus?: string;
       discountPaise?: number;
       discountReason?: string | null;
-      splitPayment?: { cashPaise: number; upiPaise: number } | null;
+      splitPayment?: SplitPaymentBreakdown | null;
       settledAt?: string;
     }
   ): SettlementBillRecord {
@@ -10034,6 +10058,7 @@ export class MemoryDbClient {
       existing.total_receipt_paise = totalReceiptPaise;
       existing.payment_mode = paymentMode;
       existing.payment_status = paymentStatus;
+      existing.split_payment = (inv as any).split_payment || null;
       return existing;
     }
 
@@ -10064,6 +10089,7 @@ export class MemoryDbClient {
       total_receipt_paise: totalReceiptPaise,
       payment_mode: paymentMode,
       payment_status: paymentStatus,
+      split_payment: (inv as any).split_payment || null,
       settled_by: settledBy,
       settled_by_name: actor?.full_name || null,
       created_at: inv.created_at || new Date().toISOString()
@@ -10124,6 +10150,7 @@ export class MemoryDbClient {
           r.room_number,
           r.total_rooms,
           r.payment_mode,
+          formatPaymentModeDisplay(r.payment_mode, r.split_payment),
           r.checkout_type
         ]
           .join(" ")
@@ -10150,8 +10177,13 @@ export class MemoryDbClient {
       totalAmountPaise += amt;
       totalTaxPaise += Number(r.total_tax_paise || 0);
       const mode = String(r.payment_mode || "").toLowerCase();
+      const split = r.split_payment;
       if (r.payment_status === "UNPAID" || mode.includes("credit")) {
         creditPaise += amt;
+      } else if (split && hasSplitPaymentAmounts(split)) {
+        cashPaise += Number(split.cashPaise || 0);
+        upiPaise += Number(split.upiPaise || 0);
+        cardPaise += Number(split.cardPaise || 0);
       } else if (mode.includes("upi") || mode.includes("qr")) {
         upiPaise += amt;
       } else if (mode.includes("card")) {
@@ -10199,8 +10231,9 @@ export class MemoryDbClient {
         grossTotalPaise: Number(r.subtotal_paise || 0) + Number(r.total_tax_paise || 0),
         advancePaise: r.advance_paise,
         totalReceiptPaise: r.total_receipt_paise,
-        paymentMode: r.payment_mode,
+        paymentMode: formatPaymentModeDisplay(r.payment_mode, r.split_payment),
         paymentStatus: r.payment_status,
+        splitPayment: r.split_payment || undefined,
         settledByName: r.settled_by_name || undefined,
         createdAt: r.created_at
       }))
