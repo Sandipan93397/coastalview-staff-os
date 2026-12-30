@@ -866,4 +866,156 @@ describe("With GST / Without GST Universal Toggle & Billing Parity", () => {
       .set("Cookie", receptionCookie);
     expect(cancelledPdf.status).toBe(400);
   });
+
+  it("8. Legacy pre-fix 0%-GST invoice records (with stored hotel_gstin & missing flags) also hide GSTIN, GST title & CGST/SGST across DTO, preview & PdfKit", async () => {
+    const legRes = await request(app)
+      .post("/api/v1/reservations")
+      .set("Cookie", receptionCookie)
+      .send({
+        roomId: "rm_205",
+        checkInDate: "2027-05-01",
+        checkOutDate: "2027-05-03",
+        guestName: "Legacy Bapi Guest",
+        mobile: "6290018647",
+        ratePerNightPaise: 100000,
+        advancePaidPaise: 200000,
+        paymentMode: "UPI",
+        gstRateMode: "0",
+        gstOverridePercent: 0
+      });
+    expect(legRes.status).toBe(201);
+    const legResId = legRes.body.reservationId as string;
+
+    const stayId = "sty_legacy_zero_1";
+    db.data.stays.push({
+      id: stayId,
+      reservation_id: legResId,
+      room_id: "rm_205",
+      room_number: "205",
+      stay_type: "overnight",
+      rent_per_night_paise: 100000,
+      discount_value: 0,
+      discount_type: "%" as any,
+      gst_inclusive: false,
+      gst_percent: 0,
+      gst_rate_mode: "0",
+      check_in_date: "2027-05-01",
+      check_out_date: "2027-05-03",
+      bed_charge_paise: 0,
+      bed_charge_mode: "fixed",
+      other_charge_paise: 0,
+      other_charge_mode: "fixed",
+      status: "checked_out",
+      created_at: new Date().toISOString()
+    } as any);
+
+    const legacyInvId = "inv_legacy_zero_1";
+    db.data.invoices.push({
+      id: legacyInvId,
+      invoice_number: "CV/2026-27/000999",
+      financial_year: "2026-27",
+      sequence_number: 999,
+      stay_id: stayId,
+      room_number: "205",
+      checkout_type: "individual",
+      customer_name: "Legacy Bapi Guest",
+      customer_mobile: "6290018647",
+      customer_gstin: "19AABCS1429B1ZR",
+      no_of_pax: "1 Person",
+      total_rooms: "01 Room (Executive Suite)",
+      invoice_date: "03.05.2027",
+      check_in_date: "01.05.2027",
+      check_out_date: "03.05.2027",
+      stay_type: "overnight",
+      nights: 2,
+      items: [
+        {
+          description: "Accommodation Charges — Executive Suite",
+          subtext: "01 Executive Suite × 2 Night (01.05.2027 to 03.05.2027)",
+          ratePaise: 100000,
+          quantity: 2,
+          amountPaise: 200000,
+          taxRatePercent: 0,
+          cgstPaise: 0,
+          sgstPaise: 0,
+          sacCode: "996311"
+        }
+      ],
+      subtotal_paise: 200000,
+      cgst_paise: 0,
+      sgst_paise: 0,
+      igst_paise: 0,
+      advance_paise: 200000,
+      guest_charges_paise: 0,
+      cancellation_charges_paise: 0,
+      total_receipt_paise: 0,
+      total_in_words: "Rupees Zero Only",
+      payment_mode: "upi",
+      hotel_name: "Hotel Coastal View Manage by Ani's",
+      hotel_address: "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455",
+      hotel_phones: "78120 27551",
+      hotel_email: "coastalviewbyanis@gmail.com",
+      hotel_gstin: "19BDJPD6308M1Z9",
+      checkout_time: "9:30 A.M.",
+      created_at: new Date().toISOString()
+    } as any);
+
+    const dtoRes = await request(app)
+      .get(`/api/v1/checkout/invoice/${legacyInvId}`)
+      .set("Cookie", receptionCookie);
+    expect(dtoRes.status).toBe(200);
+    expect(dtoRes.body.invoice.isWithoutGst).toBe(true);
+    expect(dtoRes.body.invoice.hotelGstin).toBe("");
+    expect(dtoRes.body.invoice.gstin).toBe("");
+    expect(dtoRes.body.invoice.customerGstin).toBeUndefined();
+    expect(dtoRes.body.invoice.documentTitle).toBe("INVOICE");
+
+    const prevRes = await request(app)
+      .get(`/api/v1/printing/preview/${legacyInvId}?format=a4`)
+      .set("Cookie", receptionCookie);
+    expect(prevRes.status).toBe(200);
+    expect(prevRes.body.invoice.isWithoutGst).toBe(true);
+    expect(prevRes.body.invoice.hotel.gstin).toBe("");
+    expect(prevRes.body.invoice.customer.gstin).toBeUndefined();
+    expect(prevRes.body.invoice.taxBreakdown).toEqual([]);
+    expect(prevRes.body.html).toContain("CV/2026-27/000999");
+    expect(prevRes.body.html).toContain("INVOICE");
+    expect(prevRes.body.html).not.toContain("19BDJPD6308M1Z9");
+    expect(prevRes.body.html).not.toContain("19AABCS1429B1ZR");
+    expect(prevRes.body.html).not.toContain("GSTIN");
+    expect(prevRes.body.html).not.toContain("CGST");
+    expect(prevRes.body.html).not.toContain("SGST");
+    expect(prevRes.body.html).not.toContain("GST INVOICE");
+
+    const pdfKitMod = await import("../src/modules/printing/pdf-generator.service.js");
+    const pdfKitBuf = await pdfKitMod.generateInvoicePdfWithPdfKit(prevRes.body.invoice, "a4");
+    expect(pdfKitBuf.subarray(0, 4).toString()).toBe("%PDF");
+
+    // Decompress PdfKit content streams to confirm zero GSTIN/GST/CGST/SGST text in actual PDF
+    const zlib = await import("zlib");
+    let decodedPdfText = pdfKitBuf.toString("latin1");
+    let pos = 0;
+    while (true) {
+      const sIdx = pdfKitBuf.indexOf("stream\n", pos, "latin1");
+      if (sIdx === -1) break;
+      const eIdx = pdfKitBuf.indexOf("\nendstream", sIdx + 7, "latin1");
+      if (eIdx === -1) break;
+      try {
+        decodedPdfText += "\n" + zlib.inflateSync(pdfKitBuf.subarray(sIdx + 7, eIdx)).toString("latin1");
+      } catch {}
+      pos = eIdx + 10;
+    }
+    expect(decodedPdfText).not.toContain("19BDJPD6308M1Z9");
+    expect(decodedPdfText).not.toContain("19AABCS1429B1ZR");
+    expect(decodedPdfText).not.toContain("GSTIN");
+    expect(decodedPdfText).not.toContain("CGST");
+    expect(decodedPdfText).not.toContain("SGST");
+    expect(decodedPdfText).not.toContain("GST INVOICE");
+
+    const dlRes = await request(app)
+      .get(`/api/v1/reservations/${legResId}/invoice/pdf?format=a4`)
+      .set("Cookie", receptionCookie);
+    expect(dlRes.status).toBe(200);
+    expect(Buffer.from(dlRes.body).subarray(0, 4).toString()).toBe("%PDF");
+  });
 });

@@ -3431,7 +3431,27 @@ export class MemoryDbClient {
       const extraCharges = (alloc.bedChargeMode === "daily" ? Math.max(1, nights) : 1) * (alloc.bedChargePaise || 0) +
         (alloc.otherChargeMode === "daily" ? Math.max(1, nights) : 1) * (alloc.otherChargePaise || 0);
 
-      let effectiveGstPercent = alloc.gstPercent;
+      const linkedReservationId = matchedResIdByRoom.get(alloc.roomId) || null;
+      const linkedRes = linkedReservationId ? this.findReservationById(linkedReservationId) : undefined;
+      const linkedRR = linkedReservationId
+        ? (this.data.reservationRooms || []).find(rr => rr.reservation_id === linkedReservationId && rr.room_id === alloc.roomId)
+        : undefined;
+      const rawAllocGstMode =
+        (alloc as any).gstRateMode ??
+        (alloc as any).gst_rate_mode ??
+        (alloc.gstPercent === 0 ? "0" : (linkedRR as any)?.gst_rate_mode || (linkedRes as any)?.gst_rate_mode || "auto");
+      const rawAllocOverride =
+        (alloc as any).gstOverridePercent ??
+        (alloc as any).gst_override_percent ??
+        (alloc.gstPercent === 0 ? 0 : (linkedRR as any)?.gst_override_percent ?? (linkedRes as any)?.gst_override_percent ?? null);
+      const effectiveAllocGstMode = normalizeGstRateMode(rawAllocGstMode, rawAllocOverride);
+      const allocWithoutGst = isWithoutGstMode(effectiveAllocGstMode, rawAllocOverride);
+      const effectiveAllocOverride =
+        effectiveAllocGstMode !== "auto" ? parseGstOverridePercent(effectiveAllocGstMode, rawAllocOverride) : null;
+
+      let effectiveGstPercent = allocWithoutGst
+        ? 0
+        : (effectiveAllocOverride !== null ? effectiveAllocOverride : alloc.gstPercent);
       if (isHourly) {
         const taxResult = computeGstTaxes(
           [{
@@ -3440,13 +3460,14 @@ export class MemoryDbClient {
             unitPricePaise: netTariff,
             quantity: 1,
             isInclusive: alloc.gstInclusive,
+            itemOverridePercent: allocWithoutGst ? 0 : (effectiveAllocOverride ?? undefined),
             declaredTariffPerRoomPerNightPaise: netTariff
           }],
           this.getGstEngineConfig(),
           this.getTaxCategories(),
           this.getAccommodationSlabs()
         );
-        effectiveGstPercent = taxResult.lines[0]?.ratePercent ?? alloc.gstPercent;
+        effectiveGstPercent = allocWithoutGst ? 0 : (taxResult.lines[0]?.ratePercent ?? effectiveGstPercent);
       }
 
       const gstPaise = alloc.gstInclusive
@@ -3466,7 +3487,6 @@ export class MemoryDbClient {
         ? (alloc.expectedCheckOutAt || new Date(new Date(expectedCheckInIso).getTime() + (hoursBooked || 3) * 3600 * 1000).toISOString())
         : new Date(`${alloc.checkOutDate}T${checkoutTime}:00+05:30`).toISOString();
 
-      const linkedReservationId = matchedResIdByRoom.get(alloc.roomId) || null;
       this.data.stays.push({
         id: stayId,
         group_booking_id: groupBookingId,
@@ -3489,8 +3509,8 @@ export class MemoryDbClient {
         discount_type: alloc.discountType as any,
         gst_inclusive: alloc.gstInclusive,
         gst_percent: effectiveGstPercent,
-        gst_rate_mode: (alloc as any).gstRateMode || "auto",
-        gst_override_percent: (alloc as any).gstOverridePercent ?? null,
+        gst_rate_mode: effectiveAllocGstMode,
+        gst_override_percent: effectiveAllocGstMode === "auto" ? null : effectiveAllocOverride,
         check_in_date: alloc.checkInDate,
         check_out_date: alloc.checkOutDate,
         check_in_at: expectedCheckInIso,
@@ -5640,7 +5660,20 @@ export class MemoryDbClient {
       if (!match) return fallback;
       try { return JSON.parse(match.value); } catch { return match.value; }
     };
-    const invWithoutGst = isWithoutGstInvoice(inv);
+    const linkedStay = inv.stay_id ? this.data.stays.find(s => s.id === inv.stay_id) : undefined;
+    const linkedRes = linkedStay && (linkedStay as any).reservation_id
+      ? this.findReservationById((linkedStay as any).reservation_id)
+      : undefined;
+    const linkedGroup = (inv.group_booking_id || (linkedStay as any)?.group_booking_id)
+      ? this.data.groupBookings.find(g => g.id === (inv.group_booking_id || (linkedStay as any)?.group_booking_id))
+      : undefined;
+    const totalTax = Number(inv.cgst_paise || 0) + Number(inv.sgst_paise || 0) + Number(inv.igst_paise || 0);
+    const linkedWithoutGst =
+      totalTax === 0 &&
+      (isWithoutGstInvoice(linkedStay as any) ||
+        isWithoutGstInvoice(linkedRes as any) ||
+        isWithoutGstInvoice(linkedGroup as any));
+    const invWithoutGst = isWithoutGstInvoice(inv) || linkedWithoutGst;
     const invGstMode = ((inv as any).gst_rate_mode as GstRateMode) || (invWithoutGst ? "0" : "auto");
 
     return {

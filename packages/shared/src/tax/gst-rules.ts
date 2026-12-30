@@ -86,9 +86,22 @@ export function isWithoutGstInvoice(inv?: {
   is_without_gst?: boolean;
   gstRateMode?: GstRateMode | string | null;
   gst_rate_mode?: GstRateMode | string | null;
+  registrationType?: string | null;
+  registration_type?: string | null;
+  documentType?: string | null;
   hotel?: { gstin?: string | null };
   hotelGstin?: string | null;
   hotel_gstin?: string | null;
+  subtotalPaise?: number;
+  subtotal_paise?: number;
+  cgstPaise?: number;
+  cgst_paise?: number;
+  sgstPaise?: number;
+  sgst_paise?: number;
+  igstPaise?: number;
+  igst_paise?: number;
+  items?: Array<{ taxRatePercent?: number; taxTreatment?: string | null }>;
+  taxBreakdown?: Array<{ ratePercent?: number; totalTaxPaise?: number }>;
   [key: string]: any;
 } | null): boolean {
   if (!inv) return false;
@@ -97,6 +110,45 @@ export function isWithoutGstInvoice(inv?: {
   if (mode === "0") return true;
   if (inv.hotel && !inv.hotel.gstin) return true;
   if (inv.hotelGstin === "" || inv.hotel_gstin === "") return true;
+
+  // Backward-compatible detection for previously issued 0%-GST hotel/group invoices
+  const regType = inv.registrationType ?? inv.registration_type;
+  const docType = inv.documentType;
+  if (
+    regType !== "composition" &&
+    regType !== "unregistered" &&
+    docType !== "bill_of_supply" &&
+    docType !== "proforma" &&
+    docType !== "restaurant_bill"
+  ) {
+    const subtotal = Number(inv.subtotalPaise ?? inv.subtotal_paise ?? 0);
+    const totalTax =
+      Number(inv.cgstPaise ?? inv.cgst_paise ?? 0) +
+      Number(inv.sgstPaise ?? inv.sgst_paise ?? 0) +
+      Number(inv.igstPaise ?? inv.igst_paise ?? 0);
+    if (subtotal > 0 && totalTax === 0) {
+      if (
+        Array.isArray(inv.items) &&
+        inv.items.length > 0 &&
+        inv.items.every(
+          it =>
+            typeof it.taxRatePercent === "number" &&
+            it.taxRatePercent === 0 &&
+            it.taxTreatment !== "exempt_nil" &&
+            it.taxTreatment !== "non_gst_pass_through"
+        )
+      ) {
+        return true;
+      }
+      if (
+        Array.isArray(inv.taxBreakdown) &&
+        inv.taxBreakdown.length > 0 &&
+        inv.taxBreakdown.every(tb => Number(tb.ratePercent ?? -1) === 0 && Number(tb.totalTaxPaise ?? 0) === 0)
+      ) {
+        return true;
+      }
+    }
+  }
   return false;
 }
 

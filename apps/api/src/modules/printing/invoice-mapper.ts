@@ -24,7 +24,26 @@ export function mapInvoiceRecordToPrintData(
   if (invoice.registration_type === "composition" || invoice.registration_type === "unregistered") {
     docType = "bill_of_supply";
   }
-  const withoutGst = isWithoutGstInvoice(invoice);
+  const linkedStay = invoice.stay_id ? db.data.stays.find(s => s.id === invoice.stay_id) : undefined;
+  const linkedRes = linkedStay && (linkedStay as any).reservation_id
+    ? db.findReservationById((linkedStay as any).reservation_id)
+    : undefined;
+  const linkedRR = linkedStay && (linkedStay as any).reservation_id
+    ? (db.data.reservationRooms || []).find(
+        rr => rr.reservation_id === (linkedStay as any).reservation_id && rr.room_id === linkedStay.room_id
+      )
+    : undefined;
+  const linkedGroup = (invoice.group_booking_id || (linkedStay as any)?.group_booking_id)
+    ? db.data.groupBookings.find(g => g.id === (invoice.group_booking_id || (linkedStay as any)?.group_booking_id))
+    : undefined;
+  const totalTax = Number(invoice.cgst_paise || 0) + Number(invoice.sgst_paise || 0) + Number(invoice.igst_paise || 0);
+  const linkedWithoutGst =
+    totalTax === 0 &&
+    (isWithoutGstInvoice(linkedStay as any) ||
+      isWithoutGstInvoice(linkedRes as any) ||
+      isWithoutGstInvoice(linkedRR as any) ||
+      isWithoutGstInvoice(linkedGroup as any));
+  const withoutGst = isWithoutGstInvoice(invoice) || linkedWithoutGst;
   const gstRateMode: GstRateMode = ((invoice as any).gst_rate_mode as GstRateMode) || (withoutGst ? "0" : "auto");
 
   // Derive tax breakdown per unique tax rate

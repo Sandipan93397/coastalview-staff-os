@@ -735,12 +735,24 @@ reservationsRouter.get("/:id/invoice/pdf", requireAuth, requirePermission(Permis
     let docFileRef = resObj.booking_reference || resObj.id.slice(-8).toUpperCase();
 
     if (issuedInvoice) {
-      const rawPrint = mapInvoiceRecordToPrintData(issuedInvoice, {
+      const firstRR = rRooms[0];
+      const totalIssuedTax =
+        Number(issuedInvoice.cgst_paise || 0) +
+        Number(issuedInvoice.sgst_paise || 0) +
+        Number(issuedInvoice.igst_paise || 0);
+      const resHasWithoutGst =
+        totalIssuedTax === 0 &&
+        (isWithoutGstMode((firstRR as any)?.gst_rate_mode || (resObj as any).gst_rate_mode, (firstRR as any)?.gst_override_percent) ||
+          firstRR?.gst_rate_percent === 0);
+      const invoiceForMapping = resHasWithoutGst
+        ? { ...issuedInvoice, is_without_gst: true, gst_rate_mode: "0", hotel_gstin: "", customer_gstin: null, document_title: "INVOICE" }
+        : issuedInvoice;
+      const rawPrint = mapInvoiceRecordToPrintData(invoiceForMapping, {
         format,
         language: "en",
         isDuplicate: (issuedInvoice.reprint_count || 0) > 0
       });
-      printData = attachGroupedSectionsToInvoicePrintData(issuedInvoice, rawPrint, false).printData;
+      printData = attachGroupedSectionsToInvoicePrintData(invoiceForMapping, rawPrint, false).printData;
       docFileRef = issuedInvoice.invoice_number;
     } else {
       const guest = db.findGuestById(resObj.guest_id);
