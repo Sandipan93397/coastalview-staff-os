@@ -830,6 +830,15 @@ export const DashboardPage: React.FC = () => {
             )}
             {["owner", "manager", "reception"].includes(user?.role || "") && (
               <ColourTile
+                title="Checked-In Guests"
+                icon="🪪"
+                colorHex="#1d4ed8"
+                badgeCount={roomStatusCounts.occupied}
+                onClick={() => navigate("/checked-in-guests")}
+              />
+            )}
+            {["owner", "manager", "reception"].includes(user?.role || "") && (
+              <ColourTile
                 title="Availability Calendar"
                 icon="🗓️"
                 colorHex="#0d9488"

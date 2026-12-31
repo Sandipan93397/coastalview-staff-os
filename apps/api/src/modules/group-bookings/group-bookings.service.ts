@@ -81,7 +81,7 @@ function appendStatusHistory(
   });
 }
 
-function encryptSensitiveField(value: string | undefined | null): string | null {
+export function encryptSensitiveField(value: string | undefined | null): string | null {
   if (!value) return null;
   const key = crypto.createHash("sha256").update(process.env.ID_ENCRYPTION_KEY || "coastal-view-id-key").digest();
   const iv = crypto.randomBytes(12);
@@ -1173,7 +1173,8 @@ export function updateGroupBooking(
       const free = db.isRoomAvailableForStay(effectiveRoomId, inDate, outDate, gb.reservation_id || null, null, {
         checkInTime: inTime,
         checkOutTime: outTime,
-        excludeGroupBookingId: groupId
+        excludeGroupBookingId: groupId,
+        excludeStayId: rl.stay_id || undefined
       });
       if (!free) {
         throw new Error(`Room ${effRoom?.room_number || effectiveRoomId} is not available for ${inDate} to ${outDate}.`);
@@ -1199,12 +1200,40 @@ export function updateGroupBooking(
           rr.check_out_date = outDate;
         }
       }
+      const linkedStay = (
+        rl.stay_id
+          ? db.data.stays.find((s: any) => s.id === rl.stay_id)
+          : db.data.stays.find(
+              (s: any) =>
+                s.status === "active" &&
+                s.room_id === rl.room_id &&
+                s.group_booking_id === groupId
+            )
+      ) as any;
+      if (linkedStay && linkedStay.status === "active") {
+        linkedStay.check_in_date = inDate;
+        linkedStay.check_out_date = outDate;
+        linkedStay.expected_check_in_at = rl.check_in_at;
+        linkedStay.expected_check_out_at = rl.check_out_at;
+        linkedStay.nights = newNights;
+        linkedStay.updated_at = new Date().toISOString();
+      }
     }
     if (gb.reservation_id) {
       const res = db.findReservationById(gb.reservation_id);
       if (res) {
         res.check_in_date = inDate;
         res.check_out_date = outDate;
+      }
+    }
+  }
+
+  if (payload.gstRateMode !== undefined || payload.gstOverridePercent !== undefined) {
+    for (const stay of db.data.stays as any[]) {
+      if (stay.group_booking_id === groupId && stay.status === "active") {
+        if (payload.gstRateMode !== undefined) stay.gst_rate_mode = payload.gstRateMode;
+        if (payload.gstOverridePercent !== undefined) stay.gst_override_percent = payload.gstOverridePercent;
+        stay.updated_at = new Date().toISOString();
       }
     }
   }
@@ -1227,10 +1256,28 @@ export function updateGroupBooking(
         const linkedRes = db.findReservationById(gb.reservation_id);
         if (linkedRes) linkedRes.guest_id = resolvedLead.id;
       }
-      for (const gg of (db.data.groupGuests || []).filter((g: any) => g.group_booking_id === groupId && g.is_lead)) {
-        gg.guest_id = resolvedLead.id;
-        gg.full_name = resolvedLead.full_name;
-        gg.mobile = resolvedLead.mobile;
+    }
+    for (const gg of (db.data.groupGuests || []).filter((g: any) => g.group_booking_id === groupId && g.is_lead)) {
+      gg.guest_id = resolvedLead.id;
+      gg.full_name = resolvedLead.full_name;
+      gg.mobile = resolvedLead.mobile;
+      if (resolvedLead.email !== undefined) gg.email = resolvedLead.email;
+    }
+    for (const gm of (db.data.groupMembers || []).filter(
+      (m: any) => m.group_booking_id === groupId && (m.is_lead || m.guest_id === prevLeadId)
+    )) {
+      gm.guest_id = resolvedLead.id;
+      gm.full_name = resolvedLead.full_name;
+      gm.mobile = resolvedLead.mobile;
+      if (resolvedLead.email !== undefined) gm.email = resolvedLead.email;
+      gm.updated_at = new Date().toISOString();
+    }
+    for (const st of (db.data.stays as any[]).filter(s => s.group_booking_id === groupId && s.status === "active")) {
+      const occ = (db.data.stayOccupants || []).find(
+        o => o.stay_id === st.id && (o.guest_id === prevLeadId || o.role.toLowerCase() === "lead")
+      );
+      if (occ) {
+        occ.guest_id = resolvedLead.id;
       }
     }
   }
@@ -1374,15 +1421,21 @@ export function updateGroupBooking(
       }
     }
     if (rl.stay_id) {
-      const stay = db.data.stays.find((s: any) => s.id === rl.stay_id);
+      const stay = db.data.stays.find((s: any) => s.id === rl.stay_id) as any;
       if (stay && stay.status === "active") {
         stay.check_in_date = String(rl.check_in_at).slice(0, 10);
         stay.check_out_date = String(rl.check_out_at).slice(0, 10);
         stay.expected_check_in_at = rl.check_in_at;
         stay.expected_check_out_at = rl.check_out_at;
+        stay.nights = rl.nights;
         stay.rent_per_night_paise = rl.applied_rate_paise;
         stay.rate_paise = rl.applied_rate_paise;
         stay.bed_charge_paise = rl.extra_bed ? rl.extra_bed_charge_paise : 0;
+        if (rUpdate.roomNote !== undefined) {
+          stay.remarks = rl.room_note;
+          stay.notes = rl.room_note;
+        }
+        stay.updated_at = new Date().toISOString();
       }
     }
   }
@@ -1834,26 +1887,111 @@ export function upsertGroupGuest(
   const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
   if (!gb) throw new Error("Group booking not found.");
   if (!guestInput.full_name || !guestInput.full_name.trim()) throw new Error("Guest full name is required.");
+  if (guestInput.id_type && /aadhaa?r|uidai/i.test(guestInput.id_type)) {
+    throw new Error("Aadhaar card is not accepted per hotel ID policy. Please use Passport, Driving License, or Voter ID.");
+  }
+  if (guestInput.idNumber && (!guestInput.id_type || /id document|aadhaa?r|uidai/i.test(guestInput.id_type)) && /^\d{12}$/.test(guestInput.idNumber.replace(/[\s-]/g, "").trim())) {
+    throw new Error("Aadhaar card is not accepted per hotel ID policy. Please use Passport, Driving License, or Voter ID.");
+  }
   if (guestInput.is_lead && guestInput.age !== undefined && guestInput.age !== null && guestInput.age < 18) {
     throw new Error("A minor (< 18) cannot be Lead Guest.");
   }
 
+  const targetRoomLine = guestInput.group_room_id
+    ? (db.data.groupRooms || []).find(r => r.id === guestInput.group_room_id && r.group_booking_id === groupId && r.status !== "cancelled")
+    : undefined;
+
   if (guestInput.id) {
     const existing = (db.data.groupGuests || []).find(g => g.id === guestInput.id && g.group_booking_id === groupId);
     if (!existing) throw new Error("Guest entry not found.");
+    const prevGroupRoomId = existing.group_room_id;
+    const prevNameLower = String(existing.full_name || "").trim().toLowerCase();
     Object.assign(existing, {
       ...guestInput,
+      room_id: targetRoomLine ? targetRoomLine.room_id : (guestInput.group_room_id === null ? null : existing.room_id ?? null),
+      room_number: targetRoomLine ? targetRoomLine.room_number : (guestInput.group_room_id === null ? null : existing.room_number ?? null),
       id_number_masked: guestInput.idNumber ? maskIdNumber(guestInput.idNumber) : existing.id_number_masked,
       id_number_encrypted: guestInput.idNumber ? encryptSensitiveField(guestInput.idNumber) : existing.id_number_encrypted,
       passport_encrypted: guestInput.passportNumber ? encryptSensitiveField(guestInput.passportNumber) : existing.passport_encrypted,
       visa_encrypted: guestInput.visaNumber ? encryptSensitiveField(guestInput.visaNumber) : existing.visa_encrypted,
       id_verification_status: guestInput.idNumber ? "verified" : (guestInput.id_verification_status || existing.id_verification_status)
     });
+
+    if (existing.guest_id) {
+      const resolved = db.resolveOrCreateGuest({
+        id: existing.guest_id,
+        fullName: existing.full_name,
+        mobile: existing.mobile || "",
+        email: existing.email !== undefined ? existing.email : undefined,
+        age: existing.age ?? null,
+        dob: existing.dob || null,
+        idType: existing.id_type || null,
+        idNumberMasked: existing.id_number_masked || null,
+        idNumberEncrypted: existing.id_number_encrypted || null,
+        excludeGroupBookingId: groupId,
+        excludeReservationId: gb.reservation_id || undefined
+      });
+      if (resolved.id !== existing.guest_id) {
+        const oldGuestId = existing.guest_id;
+        existing.guest_id = resolved.id;
+        for (const st of (db.data.stays as any[]).filter(s => s.group_booking_id === groupId && s.status === "active")) {
+          const occ = (db.data.stayOccupants || []).find(o => o.stay_id === st.id && o.guest_id === oldGuestId);
+          if (occ) occ.guest_id = resolved.id;
+        }
+      }
+      if (existing.is_lead) {
+        gb.lead_guest_id = resolved.id;
+        if (gb.reservation_id) {
+          const linkedRes = db.findReservationById(gb.reservation_id);
+          if (linkedRes) linkedRes.guest_id = resolved.id;
+        }
+      }
+    }
+
+    for (const gm of (db.data.groupMembers || []) as any[]) {
+      if (gm.group_booking_id !== groupId) continue;
+      const matchesMember =
+        (existing.guest_id && gm.guest_id === existing.guest_id) ||
+        (gm.group_room_id === prevGroupRoomId &&
+          String(gm.full_name || "").trim().toLowerCase() === prevNameLower);
+      if (matchesMember) {
+        gm.full_name = existing.full_name;
+        gm.mobile = existing.mobile || null;
+        gm.email = existing.email || null;
+        gm.age = existing.age ?? null;
+        gm.dob = existing.dob || null;
+        gm.id_type = existing.id_type || null;
+        if (existing.id_number_masked) gm.id_number_masked = existing.id_number_masked;
+        if (existing.id_number_encrypted) gm.id_number_encrypted = existing.id_number_encrypted;
+        if (existing.id_verification_status === "verified") gm.id_status = "verified";
+        gm.updated_at = new Date().toISOString();
+      }
+    }
   } else {
+    let createdGuestId: string | null = null;
+    if (targetRoomLine?.stay_id) {
+      const resolvedNew = db.resolveOrCreateGuest({
+        fullName: guestInput.full_name.trim(),
+        mobile: guestInput.mobile || "",
+        email: guestInput.email || null,
+        age: guestInput.age ?? null,
+        dob: guestInput.dob || null,
+        nationality: guestInput.is_foreign_national ? "Foreign" : "Indian",
+        idType: guestInput.id_type || null,
+        idNumberMasked: maskIdNumber(guestInput.idNumber),
+        idNumberEncrypted: encryptSensitiveField(guestInput.idNumber),
+        excludeGroupBookingId: groupId
+      });
+      createdGuestId = resolvedNew.id;
+    }
+
     db.data.groupGuests!.push({
       id: "gg_" + crypto.randomUUID(),
       group_booking_id: groupId,
       group_room_id: guestInput.group_room_id || null,
+      room_id: targetRoomLine?.room_id || null,
+      room_number: targetRoomLine?.room_number || null,
+      guest_id: createdGuestId,
       full_name: guestInput.full_name.trim(),
       mobile: guestInput.mobile || null,
       email: guestInput.email || null,
@@ -1872,6 +2010,21 @@ export function upsertGroupGuest(
       id_verification_status: guestInput.idNumber ? "verified" : (guestInput.id_verification_status || "pending"),
       consent_captured_at: new Date().toISOString()
     });
+
+    if (targetRoomLine?.stay_id && createdGuestId) {
+      if (!db.data.stayOccupants.some(o => o.stay_id === targetRoomLine.stay_id && o.guest_id === createdGuestId)) {
+        db.data.stayOccupants.push({
+          id: "occ_" + crypto.randomUUID(),
+          stay_id: targetRoomLine.stay_id,
+          guest_id: createdGuestId,
+          role: guestInput.is_lead ? "Lead" : "Guest",
+          dob: guestInput.dob || null,
+          is_under_18:
+            guestInput.guest_category === "child" ||
+            (guestInput.age !== null && guestInput.age !== undefined && Number(guestInput.age) < 18)
+        } as any);
+      }
+    }
   }
   db.save();
   logAudit({ userId: staffUserId, action: "group_guest:upserted", entityType: "group_booking", entityId: groupId, reason: `Updated rooming list guest ${guestInput.full_name}` });
@@ -1882,9 +2035,37 @@ export function removeGroupGuest(groupId: string, guestId: string, staffUserId?:
   ensureGroupCollections();
   const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
   if (!gb) throw new Error("Group booking not found.");
+  const existing = (db.data.groupGuests || []).find(g => g.id === guestId && g.group_booking_id === groupId);
+  if (!existing) throw new Error("Guest entry not found.");
+  if (existing.is_lead) {
+    throw new Error("Cannot remove the Lead Guest from a group booking.");
+  }
+  if (["checked_in", "partly_checked_in"].includes(gb.status) && existing.group_room_id) {
+    const remainingInRoom = (db.data.groupGuests || []).filter(
+      g => g.group_booking_id === groupId && g.group_room_id === existing.group_room_id && g.id !== guestId
+    );
+    const hasMinor = remainingInRoom.some(
+      g => g.guest_category === "child" || (g.age !== null && g.age !== undefined && Number(g.age) < 18)
+    );
+    const hasAdult = remainingInRoom.some(
+      g => g.guest_category !== "child" && (g.age === null || g.age === undefined || Number(g.age) >= 18)
+    );
+    if (hasMinor && !hasAdult) {
+      throw new Error("Cannot remove the last adult from a checked-in room that contains a minor.");
+    }
+  }
   const idx = (db.data.groupGuests || []).findIndex(g => g.id === guestId && g.group_booking_id === groupId);
-  if (idx === -1) throw new Error("Guest entry not found.");
   const [removed] = db.data.groupGuests!.splice(idx, 1);
+  if (removed?.guest_id) {
+    const roomLine = removed.group_room_id
+      ? (db.data.groupRooms || []).find((r: any) => r.id === removed.group_room_id)
+      : undefined;
+    if (roomLine?.stay_id) {
+      db.data.stayOccupants = (db.data.stayOccupants || []).filter(
+        o => !(o.stay_id === roomLine.stay_id && o.guest_id === removed.guest_id)
+      );
+    }
+  }
   db.save();
   logAudit({ userId: staffUserId, action: "group_guest:removed", entityType: "group_booking", entityId: groupId, reason: `Removed guest ${removed.full_name}` });
   return getGroupBookingDetail(groupId);

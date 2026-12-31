@@ -11521,6 +11521,7 @@ export class MemoryDbClient {
       if (res && ["cancelled", "rejected", "expired", "checked_out", "no_show"].includes(res.status)) continue;
       const gb = (this.data.groupBookings || []).find(
         (g: any) =>
+          g.id === rr.reservation_id ||
           g.reservation_id === rr.reservation_id ||
           (res?.booking_reference && g.group_code === res.booking_reference) ||
           (res as any)?.group_booking_id === g.id
@@ -11602,6 +11603,7 @@ export class MemoryDbClient {
     // 3. Active Stays (overnight & hourly)
     for (const s of this.data.stays || []) {
       if (excludeStayId && s.id === excludeStayId) continue;
+      if (options?.excludeGroupBookingId && (s as any).group_booking_id === options.excludeGroupBookingId) continue;
       if (s.status !== "active") continue;
       if (s.room_id !== roomId && s.room_number !== room.room_number) continue;
       const isHourly = s.stay_type === "hourly";

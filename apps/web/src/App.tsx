@@ -7,6 +7,7 @@ import { AppShell } from "./layout/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DesignPreviewPage } from "./pages/DesignPreviewPage";
 import { CheckInPage } from "./pages/CheckInPage";
+import { CheckedInGuestsPage } from "./pages/CheckedInGuestsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ManagerLoginPage } from "./pages/ManagerLoginPage";
 import { StaffLoginPage } from "./pages/StaffLoginPage";
@@ -215,6 +216,16 @@ export const App: React.FC = () => {
                   <ProtectedLayout>
                     <RequireRole allowedRoles={["owner", "manager", "reception"]}>
                       <CheckInPage stayType="hourly" />
+                    </RequireRole>
+                  </ProtectedLayout>
+                }
+              />
+              <Route
+                path="/checked-in-guests"
+                element={
+                  <ProtectedLayout>
+                    <RequireRole allowedRoles={["owner", "manager", "reception"]}>
+                      <CheckedInGuestsPage />
                     </RequireRole>
                   </ProtectedLayout>
                 }

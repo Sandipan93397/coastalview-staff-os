@@ -9,6 +9,10 @@ import { logAudit } from "../audit/audit.service.js";
 
 import { ocrService } from "../ocr/ocr.service.js";
 import { getActiveOcrProvider } from "../ocr/providers/provider-factory.js";
+import {
+  listCheckedInGuests,
+  updateCheckedInIndividualStay
+} from "./checked-in-guests.service.js";
 
 export const checkinRouter = Router();
 
@@ -475,4 +479,28 @@ checkinRouter.get("/check-availability", requireAuth, requireRole(["owner", "man
 
   const result = db.checkRoomAvailabilityDetailed(roomId, checkInDate, checkOutDate, excludeStayId, excludeReservationId);
   res.json(result);
+});
+
+// 6. Checked-In Guests List (Individual + Group)
+checkinRouter.get("/checked-in", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
+  const rawType = typeof req.query.type === "string" ? req.query.type : "all";
+  const type = (rawType === "individual" || rawType === "group" ? rawType : "all") as "all" | "individual" | "group";
+  const q = typeof req.query.q === "string" ? req.query.q : undefined;
+  const result = listCheckedInGuests({ type, q });
+  res.json(result);
+});
+
+// 7. Edit Checked-In Individual Stay & Guest Details
+checkinRouter.patch("/stays/:stayId", requireAuth, requireRole(["owner", "manager", "reception"]), async (req: Request, res: Response) => {
+  const stayId = String(req.params.stayId);
+  const staffUserId = (req as any).user?.id || "usr_staff";
+  const userRole = String((req as any).user?.role || "");
+  try {
+    const stay = updateCheckedInIndividualStay(stayId, req.body || {}, staffUserId, userRole);
+    await flushPostgresWrites(db, { timeoutMs: 2500 });
+    res.json({ success: true, stay });
+  } catch (err: any) {
+    const status = err.statusCode || (String(err.message || "").includes("overlapping") ? 409 : 400);
+    res.status(status).json({ error: err.message || "Failed to update checked-in guest details." });
+  }
 });

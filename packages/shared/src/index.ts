@@ -2113,6 +2113,201 @@ export function formatTableLabel(tableNumber?: string | null): string {
   return raw;
 }
 
+export interface CheckedInOccupantDTO {
+  occupantId: string;
+  guestId: string;
+  role: string;
+  fullName: string;
+  mobile: string;
+  email?: string | null;
+  dob?: string | null;
+  age?: number | null;
+  gender?: string | null;
+  nationality?: string | null;
+  address?: string | null;
+  idType?: string | null;
+  idNumberMasked?: string | null;
+  hasIdPhoto: boolean;
+  isUnder18: boolean;
+  linkedAdultGuestName?: string | null;
+}
+
+export interface CheckedInIndividualItemDTO {
+  stayId: string;
+  roomId: string;
+  roomNumber: string;
+  roomTypeName: string;
+  floor: number;
+  stayType: StayType;
+  bookingSource: "walk_in" | "reservation" | "online";
+  reservationId?: string | null;
+  bookingReference?: string | null;
+  groupBookingId?: string | null;
+  siblingRoomNumbers?: string[];
+  checkInDate: string;
+  checkOutDate: string;
+  checkInAt?: string | null;
+  expectedCheckOutAt?: string | null;
+  lateCheckoutTime?: string | null;
+  nights: number;
+  hoursBooked?: number | null;
+  overdue: boolean;
+  leadGuest: CheckedInOccupantDTO | null;
+  occupants: CheckedInOccupantDTO[];
+  paxCount: number;
+  rentPerNightPaise: number;
+  ratePaise: number;
+  discountValue: number;
+  discountType?: string | null;
+  gstInclusive: boolean;
+  gstRateMode: GstRateMode;
+  gstOverridePercent: number | null;
+  isWithoutGst: boolean;
+  gstPercent: number;
+  bedChargePaise: number;
+  bedChargeMode: "one_time" | "daily";
+  otherChargePaise: number;
+  otherChargeMode: "one_time" | "daily";
+  advancePaidPaise: number;
+  paymentMode?: string | null;
+  folioTotalPaise: number;
+  folioPaidPaise: number;
+  folioBalancePaise: number;
+  remarks?: string | null;
+}
+
+export interface CheckedInGroupRoomDTO {
+  roomLineId: string;
+  roomId: string;
+  roomNumber: string;
+  roomTypeName: string;
+  status: string;
+  stayId?: string | null;
+  checkInAt: string;
+  checkOutAt: string;
+  nights: number;
+  appliedRatePaise: number;
+  adultsCount: number;
+  childrenCount: number;
+  extraBed: boolean;
+  extraBedChargePaise: number;
+  isDriverRoom: boolean;
+  roomNote?: string | null;
+}
+
+export interface CheckedInGroupGuestDTO {
+  id: string;
+  guestId?: string | null;
+  groupRoomId?: string | null;
+  roomNumber?: string | null;
+  fullName: string;
+  mobile?: string | null;
+  email?: string | null;
+  dob?: string | null;
+  age?: number | null;
+  guestCategory: "adult" | "child" | "driver";
+  relation?: string | null;
+  isLead: boolean;
+  isForeignNational: boolean;
+  idType?: string | null;
+  idNumberMasked?: string | null;
+  idVerificationStatus: string;
+}
+
+export interface CheckedInGroupItemDTO {
+  groupBookingId: string;
+  groupCode: string;
+  groupName: string;
+  purpose: string;
+  source: string;
+  status: string;
+  billToType: "lead_guest" | "company";
+  company?: {
+    id: string;
+    name: string;
+    gstin?: string | null;
+    billingAddress?: string | null;
+  } | null;
+  poNumber?: string | null;
+  creditTermsDays?: number | null;
+  checkInAt: string;
+  checkOutAt: string;
+  gstRateMode: GstRateMode;
+  gstOverridePercent: number | null;
+  isWithoutGst: boolean;
+  notes?: string | null;
+  leadGuest: {
+    guestId?: string | null;
+    fullName: string;
+    mobile: string;
+    email?: string | null;
+    address?: string | null;
+  };
+  rooms: CheckedInGroupRoomDTO[];
+  guests: CheckedInGroupGuestDTO[];
+  checkedInRoomsCount: number;
+  totalRoomLines: number;
+  totalPax: number;
+  grandTotalPaise: number;
+  advancePaidPaise: number;
+  balanceDuePaise: number;
+}
+
+export interface CheckedInListSummaryDTO {
+  totalActiveStays: number;
+  individualCount: number;
+  groupCount: number;
+  totalGroupRoomsCheckedIn: number;
+  totalGuestsInHouse: number;
+  overdueCount: number;
+  withoutGstCount: number;
+}
+
+export interface CheckedInListResponseDTO {
+  summary: CheckedInListSummaryDTO;
+  individual: CheckedInIndividualItemDTO[];
+  groups: CheckedInGroupItemDTO[];
+}
+
+export interface UpdateCheckedInGuestInput {
+  occupantId?: string;
+  guestId?: string;
+  role: string;
+  fullName: string;
+  mobile: string;
+  email?: string | null;
+  dob?: string | null;
+  age?: number | string | null;
+  gender?: string | null;
+  nationality?: string | null;
+  address?: string | null;
+  idType?: string | null;
+  idNumber?: string | null;
+  linkedAdultGuestName?: string | null;
+}
+
+export interface UpdateCheckedInStayPayload {
+  guests?: UpdateCheckedInGuestInput[];
+  checkOutDate?: string;
+  checkOutTime?: string;
+  gstRateMode?: GstRateMode;
+  gstOverridePercent?: number | null;
+  gstInclusive?: boolean;
+  bedChargePaise?: number;
+  bedChargeMode?: "one_time" | "daily";
+  otherChargePaise?: number;
+  otherChargeMode?: "one_time" | "daily";
+  discountValue?: number;
+  discountType?: "Rs" | "%" | "none" | "flat" | "percent" | "manager_courtesy";
+  remarks?: string | null;
+  rentPerNightPaise?: number;
+  priceReason?: string;
+  minorOverrideReason?: string;
+  minorGuardianContact?: string;
+  editReason?: string;
+}
+
+
 
 
 
