@@ -47,7 +47,6 @@ export const DashboardPage: React.FC = () => {
   // Stage 8 Reservations Modal State & Website Bookings
   const [reservationsModalOpen, setReservationsModalOpen] = useState(false);
   const [reservationsList, setReservationsList] = useState<any[]>([]);
-  const [onlineNewCount, setOnlineNewCount] = useState<number>(0);
 
   // KDS & Waiter tickets
   const [kitchenOrders, setKitchenOrders] = useState<OrderDTO[]>([]);
@@ -255,16 +254,6 @@ export const DashboardPage: React.FC = () => {
       if (resRes?.ok) {
         const rData = await resRes.json();
         setReservationsList(rData.reservations || []);
-      }
-
-      if (["owner", "manager", "reception"].includes(user?.role || "")) {
-        try {
-          const obRes = await fetch("/api/v1/online-bookings/counts");
-          if (obRes.ok) {
-            const obData = await obRes.json();
-            setOnlineNewCount(obData.newCount || 0);
-          }
-        } catch {}
       }
     } catch {
       setRoomsError("Network error: Unable to connect to Coastal View OS server.");
@@ -856,11 +845,10 @@ export const DashboardPage: React.FC = () => {
             )}
             {["owner", "manager", "reception"].includes(user?.role || "") && (
               <ColourTile
-                title="Online Bookings"
+                title="Channel Manager"
                 icon="🌐"
                 colorHex="#0284c7"
-                badgeCount={onlineNewCount}
-                onClick={() => navigate("/online-bookings")}
+                onClick={() => window.open("https://live.aiosell.com/", "_blank", "noopener,noreferrer")}
               />
             )}
             <ColourTile

@@ -7,7 +7,7 @@ import { useSettings } from "../context/SettingsContext";
 import { AlarmBanner } from "../components/ui/AlarmBanner";
 import { StationModeModal } from "../components/ui/StationModeModal";
 import { ProfileMenu } from "../components/ui/ProfileMenu";
-import { Bell, Search, Sparkles, Monitor, LayoutGrid, Inbox, Calendar, Clock } from "lucide-react";
+import { Bell, Search, Sparkles, Monitor, LayoutGrid, Globe, Calendar, Clock } from "lucide-react";
 import { startVisibilityPoll } from "../utils/visibilityPoll";
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -18,21 +18,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const location = useLocation();
 
   const [timeIST, setTimeIST] = useState("");
-  const [onlineNewCount, setOnlineNewCount] = useState<number>(0);
   const [guestOrderCounts, setGuestOrderCounts] = useState<{ new: number; on_hold: number }>({ new: 0, on_hold: 0 });
 
   useEffect(() => {
     if (user && ["owner", "manager", "reception"].includes(user.role)) {
       const fetchCounts = async () => {
         try {
-          const [obRes, goRes] = await Promise.all([
-            fetch("/api/v1/online-bookings/counts"),
-            fetch("/api/v1/orders/guest-orders")
-          ]);
-          if (obRes.ok) {
-            const data = await obRes.json();
-            setOnlineNewCount(data.newCount || 0);
-          }
+          const goRes = await fetch("/api/v1/orders/guest-orders");
           if (goRes.ok) {
             const goData = await goRes.json();
             setGuestOrderCounts(
@@ -186,18 +178,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 <span>Checked-In Guests</span>
               </Link>
 
-              <Link
-                to="/online-bookings"
+              <a
+                href="https://live.aiosell.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="nav-channel-manager"
                 className="bg-white border border-[#14307a] text-[#14307a] hover:bg-[#14307a]/5 px-2.5 py-1.5 rounded-md font-semibold text-xs flex items-center gap-1.5 min-h-[36px] relative"
               >
-                <Inbox size={14} />
-                <span>Online Bookings</span>
-                {onlineNewCount > 0 && (
-                  <span className="bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full animate-pulse">
-                    {onlineNewCount}
-                  </span>
-                )}
-              </Link>
+                <Globe size={14} />
+                <span>Channel Manager</span>
+              </a>
             </>
           )}
 
@@ -301,19 +291,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <Calendar size={20} />
               <span>Calendar</span>
             </Link>
-            <Link
-              to="/online-bookings"
-              className={`flex flex-col items-center gap-0.5 text-[10px] font-semibold relative ${location.pathname.startsWith("/online-bookings") ? "text-[#14307a]" : "text-[#6b7468]"
-                }`}
+            <a
+              href="https://live.aiosell.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex flex-col items-center gap-0.5 text-[10px] font-semibold relative text-[#6b7468] hover:text-[#14307a]"
             >
-              <Inbox size={20} />
-              <span>Online</span>
-              {onlineNewCount > 0 && (
-                <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[9px] font-bold px-1 rounded-full">
-                  {onlineNewCount}
-                </span>
-              )}
-            </Link>
+              <Globe size={20} />
+              <span>Channel</span>
+            </a>
           </>
         )}
         <Link
