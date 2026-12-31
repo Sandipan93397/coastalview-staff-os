@@ -4,6 +4,35 @@ import { db } from "../../db/client.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
 import { whatsappProvider } from "../reminders/whatsapp.provider.js";
+import { getGroupBookingDetail } from "../group-bookings/group-bookings.service.js";
+
+function enrichAutofillWithGroupPricing(details: ReturnType<typeof db.getWhatsAppGuestAutofill>, templateKey?: string) {
+  if (!details.matchedGroupId) return details;
+  try {
+    const detail = getGroupBookingDetail(details.matchedGroupId);
+    const totalPaise = Number(detail.pricing.grandTotalPaise || 0);
+    const formattedAmount = (totalPaise / 100).toLocaleString("en-IN", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+    const nextPlaceholders = {
+      ...details.placeholders,
+      amount: formattedAmount
+    };
+    let summary = details.summary;
+    if (templateKey === "invoice" && details.placeholders.invoice_number) {
+      const roomPart = details.placeholders.room_number ? ` · Room ${details.placeholders.room_number}` : "";
+      summary = `Proforma Estimate ${details.placeholders.invoice_number}${roomPart} · ₹${formattedAmount}`;
+    }
+    return {
+      ...details,
+      summary,
+      placeholders: nextPlaceholders
+    };
+  } catch {
+    return details;
+  }
+}
 
 export const whatsappRouter = Router();
 
@@ -140,10 +169,11 @@ whatsappRouter.get("/guest-details", requireAuth, requireRole(ALLOWED_ROLES), (r
   const templateKey = typeof req.query.templateKey === "string" ? req.query.templateKey : undefined;
   const reservationId = typeof req.query.bookingId === "string" ? req.query.bookingId : undefined;
   const origin = `${req.protocol}://${req.get("host") || ""}`;
-  const details = db.getWhatsAppGuestAutofill(mobile, origin.endsWith("://") ? "" : origin, {
+  const rawDetails = db.getWhatsAppGuestAutofill(mobile, origin.endsWith("://") ? "" : origin, {
     templateKey,
     reservationId
   });
+  const details = enrichAutofillWithGroupPricing(rawDetails, templateKey);
   res.json({
     success: true,
     ...details
@@ -207,10 +237,11 @@ whatsappRouter.post("/send", requireAuth, requireRole(ALLOWED_ROLES), async (req
   let parsedHotelName = String(hotelNameSetting);
   try { parsedHotelName = JSON.parse(parsedHotelName); } catch {}
   const origin = `${req.protocol}://${req.get("host") || ""}`;
-  const autofill = db.getWhatsAppGuestAutofill(cleanMobile, origin.endsWith("://") ? "" : origin, {
+  const rawAutofill = db.getWhatsAppGuestAutofill(cleanMobile, origin.endsWith("://") ? "" : origin, {
     templateKey: tplKey,
     reservationId: typeof req.body.bookingId === "string" ? req.body.bookingId : undefined
   });
+  const autofill = enrichAutofillWithGroupPricing(rawAutofill, tplKey);
   const nonEmptyPlaceholders: Record<string, string> = {};
   for (const [k, v] of Object.entries(autofill.placeholders || {})) {
     if (v) nonEmptyPlaceholders[k] = String(v);

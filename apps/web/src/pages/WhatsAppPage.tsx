@@ -647,11 +647,13 @@ export default function WhatsAppPage() {
                               setRecipientMobile(b.guestMobile);
                               setRecipientName(b.guestName);
                               const nextTpl =
-                                b.status === "checked_out"
-                                  ? "checkout_thanks"
-                                  : ["confirmed", "pending", "pending_confirmation", "held", "tentative"].includes(b.status)
-                                    ? "booking_confirmation"
-                                    : selectedTemplateKey;
+                                selectedTemplateKey === "invoice"
+                                  ? "invoice"
+                                  : b.status === "checked_out"
+                                    ? "checkout_thanks"
+                                    : ["confirmed", "pending", "pending_confirmation", "held", "tentative"].includes(b.status)
+                                      ? "booking_confirmation"
+                                      : selectedTemplateKey;
                               setSelectedTemplateKey(nextTpl);
                               setPlaceholders(prev => ({
                                 ...prev,

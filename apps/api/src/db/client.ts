@@ -12379,7 +12379,16 @@ export class MemoryDbClient {
     const bestRes = matchingReservations[0];
     const bestOnline = matchingOnlineBookings[0];
     const bestGroup: any = matchingGroups[0];
-    const bestInv = matchingInvoices[0];
+    const bestInvRaw: any =
+      matchingInvoices[0] ||
+      (this.data.checkoutInvoices || [])
+        .filter(
+          c =>
+            matchesMobile(c.customer_mobile) ||
+            (c.stay_id && stayIds.has(c.stay_id)) ||
+            (c.group_booking_id && groupIds.has(c.group_booking_id))
+        )
+        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0];
     const consent = targetLast10.length >= 10 ? this.getWhatsAppConsentByMobile(targetLast10) : undefined;
 
     const resRooms = bestRes
@@ -12407,12 +12416,12 @@ export class MemoryDbClient {
       ? roomTypes.find(rt => rt.id === bestOnline.requested_room_type_id)
       : undefined;
 
-    const groupRoomNumbers = bestGroup
-      ? (this.data.groupRooms || [])
-        .filter((gr: any) => gr.group_booking_id === bestGroup.id && gr.status !== "cancelled")
-        .map((gr: any) => String(gr.room_number || "").trim())
-        .filter(Boolean)
+    const groupRoomLines = bestGroup
+      ? (this.data.groupRooms || []).filter((gr: any) => gr.group_booking_id === bestGroup.id && gr.status !== "cancelled")
       : [];
+    const groupRoomNumbers = groupRoomLines
+      .map((gr: any) => String(gr.room_number || "").trim())
+      .filter(Boolean);
 
     const stayRoomObj = bestStay
       ? rooms.find(r => r.id === bestStay.room_id || r.room_number === bestStay.room_number)
@@ -12444,9 +12453,9 @@ export class MemoryDbClient {
       (bestGroup?.check_out_at ? String(bestGroup.check_out_at).slice(0, 10) : "") ||
       "";
     const bookingRef =
+      bestGroup?.group_code ||
       bestRes?.booking_reference ||
       bestOnline?.reference ||
-      bestGroup?.group_code ||
       (bestRes ? bestRes.id.slice(-8) : "");
 
     const stayRoomNumber = bestStay?.room_number || "";
@@ -12465,28 +12474,86 @@ export class MemoryDbClient {
       ? resRoomType || stayRoomType || ""
       : stayRoomType || resRoomType || "";
     const checkInDate = preferReservation
-      ? resCheckInDate || bestStay?.check_in_date || bestInv?.check_in_date || ""
-      : bestStay?.check_in_date || resCheckInDate || bestInv?.check_in_date || "";
+      ? resCheckInDate || bestStay?.check_in_date || bestInvRaw?.check_in_date || ""
+      : bestStay?.check_in_date || resCheckInDate || bestInvRaw?.check_in_date || "";
     const checkOutDate = preferReservation
-      ? resCheckOutDate || bestStay?.check_out_date || bestInv?.check_out_date || ""
-      : bestStay?.check_out_date || resCheckOutDate || bestInv?.check_out_date || "";
+      ? resCheckOutDate || bestStay?.check_out_date || bestInvRaw?.check_out_date || ""
+      : bestStay?.check_out_date || resCheckOutDate || bestInvRaw?.check_out_date || "";
 
-    const invoiceNumber = bestInv?.invoice_number || "";
-    const totalPaise = Number((bestInv as any)?.total_receipt_paise ?? bestInv?.total_paise ?? 0);
-    const amount = bestInv
+    const cleanOrigin = baseOrigin ? baseOrigin.replace(/\/$/, "") : "";
+    const hasIssuedInvoice = Boolean(bestInvRaw?.invoice_number);
+    let invoiceNumber = bestInvRaw?.invoice_number || "";
+    let totalPaise = 0;
+
+    if (bestInvRaw) {
+      const invSub = Number(bestInvRaw.subtotal_paise ?? bestInvRaw.subtotalPaise ?? 0);
+      const invTax =
+        Number(bestInvRaw.cgst_paise ?? bestInvRaw.cgstPaise ?? 0) +
+        Number(bestInvRaw.sgst_paise ?? bestInvRaw.sgstPaise ?? 0) +
+        Number(bestInvRaw.igst_paise ?? bestInvRaw.igstPaise ?? 0);
+      const invGrand =
+        invSub +
+        invTax +
+        Number(bestInvRaw.guest_charges_paise ?? bestInvRaw.guestChargesPaise ?? 0) +
+        Number(bestInvRaw.cancellation_charges_paise ?? bestInvRaw.cancellationChargesPaise ?? 0) +
+        Number(bestInvRaw.round_off_paise ?? bestInvRaw.roundOffPaise ?? 0);
+      const invReceipt = Number(bestInvRaw.total_receipt_paise ?? bestInvRaw.total_paise ?? 0);
+      totalPaise = invReceipt > 0 ? invReceipt : invGrand;
+    } else if (bestStay?.status === "active") {
+      const folio = this.getFolioForRoom(bestStay.room_number);
+      if (folio) {
+        totalPaise = Number(folio.subtotalPaise || 0) + Number(folio.totalGstPaise || 0);
+      }
+      if (bookingRef || bestStay.room_number) {
+        invoiceNumber = `PROFORMA-${bookingRef || bestStay.room_number}`;
+      }
+    } else if (bestGroup) {
+      let groupEstPaise = 0;
+      const gIsNoGst = isWithoutGstInvoice(bestGroup);
+      for (const gr of groupRoomLines) {
+        const gIn = String(gr.check_in_at || bestGroup.check_in_at || "").slice(0, 10);
+        const gOut = String(gr.check_out_at || bestGroup.check_out_at || "").slice(0, 10);
+        const gNights =
+          Number(gr.nights) ||
+          (gIn && gOut ? Math.max(1, Math.round((new Date(gOut).getTime() - new Date(gIn).getTime()) / 86400000)) : 1);
+        const rate = Number(gr.negotiated_rate_paise ?? gr.standard_rate_paise ?? 0);
+        const lineBase = rate * gNights;
+        const gstPct = gIsNoGst ? 0 : this.getEffectiveTaxRate("room_accommodation", rate);
+        groupEstPaise += lineBase + Math.round((lineBase * gstPct) / 100);
+      }
+      totalPaise = groupEstPaise;
+      invoiceNumber = `PROFORMA-${bestGroup.group_code}`;
+    } else if (bestOnline) {
+      totalPaise = Number(bestOnline.quoted_total_paise || 0);
+      invoiceNumber = `PROFORMA-${bestOnline.reference}`;
+    } else if (bestRes && resRooms.length > 0) {
+      let resEstPaise = 0;
+      for (const rr of resRooms) {
+        const n = rr.check_in_date && rr.check_out_date
+          ? Math.max(1, Math.round((new Date(rr.check_out_date).getTime() - new Date(rr.check_in_date).getTime()) / 86400000))
+          : 1;
+        const base = Number(rr.rate_per_night_paise || 0) * n;
+        const pct = Number(rr.gst_rate_percent ?? 0);
+        resEstPaise += base + Math.round((base * pct) / 100);
+      }
+      totalPaise = resEstPaise;
+      invoiceNumber = `PROFORMA-${bookingRef}`;
+    }
+
+    const amount = invoiceNumber
       ? (totalPaise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       : "";
-    const cleanOrigin = baseOrigin ? baseOrigin.replace(/\/$/, "") : "";
     const invoiceLink = invoiceNumber ? `${cleanOrigin}/verify-invoice/${encodeURIComponent(invoiceNumber)}` : "";
 
     const guestName =
       bestGuest?.full_name ||
       bestOnline?.guest_name ||
-      bestInv?.customer_name ||
+      bestInvRaw?.customer_name ||
+      bestInvRaw?.guest_name ||
       consent?.guest_name ||
       "";
     const suggestedTemplate: "welcome" | "booking_confirmation" | "invoice" | "checkout_thanks" =
-      bestStay?.status === "checked_out" || (bestInv && !bestStay && !bestRes && !bestOnline)
+      bestStay?.status === "checked_out" || (hasIssuedInvoice && !bestStay && !bestRes && !bestOnline)
         ? "checkout_thanks"
         : bestStay?.status === "active"
           ? "welcome"
@@ -12495,31 +12562,36 @@ export class MemoryDbClient {
             : "welcome";
 
     const summaryParts: string[] = [];
-    if (preferReservation && (bestRes || bestOnline || bestGroup)) {
-      if (bestRes) summaryParts.push(`Reservation (${String(bestRes.status).replace(/_/g, " ")})`);
+    if (opts?.templateKey === "invoice") {
+      summaryParts.push(hasIssuedInvoice ? `Issued Invoice ${invoiceNumber}` : `Proforma Estimate ${invoiceNumber}`);
+    } else if (preferReservation && (bestRes || bestOnline || bestGroup)) {
+      if (bestGroup) summaryParts.push(`Group ${bestGroup.group_code} (${String(bestGroup.status || "").replace(/_/g, " ")})`);
+      else if (bestRes) summaryParts.push(`Reservation (${String(bestRes.status).replace(/_/g, " ")})`);
       else if (bestOnline) summaryParts.push(`Online Booking (${String(bestOnline.status).replace(/_/g, " ")})`);
-      else if (bestGroup) summaryParts.push(`Group ${bestGroup.group_code}`);
     } else if (bestStay?.status === "checked_out") {
       summaryParts.push("Checked Out");
     } else if (bestStay?.status === "active") {
       summaryParts.push("Currently Checked In");
+    } else if (bestGroup) {
+      summaryParts.push(`Group ${bestGroup.group_code}`);
     } else if (bestRes) {
       summaryParts.push(`Reservation (${String(bestRes.status).replace(/_/g, " ")})`);
     } else if (bestOnline) {
       summaryParts.push(`Online Booking (${String(bestOnline.status).replace(/_/g, " ")})`);
-    } else if (bestGroup) {
-      summaryParts.push(`Group ${bestGroup.group_code}`);
     }
 
-    if (bookingRef && preferReservation) summaryParts.push(`Ref ${bookingRef}`);
+    if (bookingRef && preferReservation && !bestGroup) summaryParts.push(`Ref ${bookingRef}`);
     if (roomNumber) summaryParts.push(`Room ${roomNumber}`);
-    if (!preferReservation && invoiceNumber) summaryParts.push(`Inv ${invoiceNumber}`);
+    if (opts?.templateKey === "invoice" && amount) summaryParts.push(`₹${amount}`);
+    else if (!preferReservation && hasIssuedInvoice) summaryParts.push(`Inv ${invoiceNumber}`);
     else if (checkInDate && checkOutDate) summaryParts.push(`${checkInDate} → ${checkOutDate}`);
 
     return {
-      found: Boolean(bestGuest || bestStay || bestRes || bestOnline || bestGroup || bestInv),
+      found: Boolean(bestGuest || bestStay || bestRes || bestOnline || bestGroup || bestInvRaw),
+      hasIssuedInvoice,
+      matchedGroupId: !hasIssuedInvoice && bestGroup ? String(bestGroup.id) : undefined,
       guestName,
-      guestMobile: bestGuest?.mobile || bestOnline?.guest_mobile || bestInv?.customer_mobile || "",
+      guestMobile: bestGuest?.mobile || bestOnline?.guest_mobile || bestInvRaw?.customer_mobile || "",
       guestId: bestGuest?.id,
       suggestedTemplate,
       summary: summaryParts.join(" · "),

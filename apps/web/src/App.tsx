@@ -44,6 +44,7 @@ import { GroupBookingDetailPage } from "./pages/GroupBookingDetailPage";
 import { PublicRoomingListPage } from "./pages/PublicRoomingListPage";
 import { SystemStatusPage } from "./pages/SystemStatusPage";
 import { InvoiceGeneratorPage } from "./pages/InvoiceGeneratorPage";
+import { VerifyInvoicePage } from "./pages/VerifyInvoicePage";
 import { SettingsProvider } from "./context/SettingsContext";
 import { RoleName } from "@coastal-view/shared";
 import { OnboardingGate } from "./components/auth/OnboardingGate";
@@ -151,6 +152,7 @@ export const App: React.FC = () => {
               <Route path="/guest" element={<Navigate to="/order" replace />} />
               <Route path="/pre-arrival/:token" element={<PreArrivalGuestPage />} />
               <Route path="/request-extension/:token" element={<RequestExtensionPage />} />
+              <Route path="/verify-invoice/*" element={<VerifyInvoicePage />} />
               <Route path="/dev/scan-lab" element={<ScanLabPage />} />
 
               {/* Protected Role Routes */}

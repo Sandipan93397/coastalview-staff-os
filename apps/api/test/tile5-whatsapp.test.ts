@@ -317,5 +317,76 @@ describe("Tile 5: WhatsApp Templates, Message Log, Consent & Manual Send Tests",
       expect(sendRes.body.log.message_text).toContain("2027-02-12");
       expect(sendRes.body.log.message_text).toContain(`Room ${room.room_number}`);
     });
+
+    it("auto-fetches proforma for uninvoiced bookings and issued invoice for checked-out stays, both verifiable publicly without PII", async () => {
+      // 1) Confirmed uninvoiced booking -> Proforma estimate autofill & public verification
+      const profLookup = await request(app)
+        .get("/api/v1/whatsapp/guest-details?mobile=9811122334&templateKey=invoice")
+        .set("Cookie", receptionCookie);
+      expect(profLookup.status).toBe(200);
+      expect(profLookup.body.hasIssuedInvoice).toBe(false);
+      expect(profLookup.body.placeholders.invoice_number).toBe("PROFORMA-RES-2027-KV");
+      expect(Number(String(profLookup.body.placeholders.amount).replace(/,/g, ""))).toBeGreaterThan(0);
+      expect(profLookup.body.placeholders.invoice_link).toContain("/verify-invoice/PROFORMA-RES-2027-KV");
+
+      const profSend = await request(app)
+        .post("/api/v1/whatsapp/send")
+        .set("Cookie", receptionCookie)
+        .send({ recipientMobile: "9811122334", templateKey: "invoice", language: "en" });
+      expect(profSend.status).toBe(200);
+      expect(profSend.body.log.message_text).toContain("PROFORMA-RES-2027-KV");
+      expect(profSend.body.log.message_text).toContain(profLookup.body.placeholders.amount);
+
+      const pubProfRes = await request(app).get("/api/v1/public/verify-invoice/PROFORMA-RES-2027-KV");
+      expect(pubProfRes.status).toBe(200);
+      expect(pubProfRes.body.verified).toBe(true);
+      expect(pubProfRes.body.isProforma).toBe(true);
+      expect(JSON.stringify(pubProfRes.body)).not.toContain("9811122334");
+      expect(JSON.stringify(pubProfRes.body)).not.toContain("Kiran Verma");
+
+      // 2) Checked-out stay with issued invoice -> real invoice number, amount & public verification
+      db.data.invoices.push({
+        id: "inv_wa_test_1",
+        invoice_number: "CV/2026-27/000999",
+        financial_year: "2026-27",
+        sequence_number: 999,
+        stay_id: "stay_wa_999",
+        customer_name: "Meera Sen",
+        customer_mobile: "9830011223",
+        no_of_pax: "2 Persons",
+        total_rooms: "01 Room (Deluxe Room)",
+        invoice_date: "31.12.2026",
+        check_in_date: "30.12.2026",
+        check_out_date: "31.12.2026",
+        nights: 1,
+        subtotal_paise: 300000,
+        cgst_paise: 7500,
+        sgst_paise: 7500,
+        igst_paise: 0,
+        total_receipt_paise: 315000,
+        created_by: "usr_manager",
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      });
+      db.save();
+
+      const invLookup = await request(app)
+        .get("/api/v1/whatsapp/guest-details?mobile=9830011223&templateKey=invoice")
+        .set("Cookie", receptionCookie);
+      expect(invLookup.status).toBe(200);
+      expect(invLookup.body.hasIssuedInvoice).toBe(true);
+      expect(invLookup.body.placeholders.invoice_number).toBe("CV/2026-27/000999");
+      expect(invLookup.body.placeholders.amount).toBe("3,150.00");
+      expect(invLookup.body.placeholders.invoice_link).toContain("/verify-invoice/CV%2F2026-27%2F000999");
+
+      const pubInvRes = await request(app).get("/api/v1/public/verify-invoice/CV%2F2026-27%2F000999");
+      expect(pubInvRes.status).toBe(200);
+      expect(pubInvRes.body.verified).toBe(true);
+      expect(pubInvRes.body.isProforma).toBe(false);
+      expect(pubInvRes.body.invoiceNumber).toBe("CV/2026-27/000999");
+      expect(pubInvRes.body.grandTotalPaise).toBe(315000);
+      expect(JSON.stringify(pubInvRes.body)).not.toContain("Meera Sen");
+      expect(JSON.stringify(pubInvRes.body)).not.toContain("9830011223");
+    });
   });
 });

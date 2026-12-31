@@ -648,6 +648,16 @@ publicVerifyInvoiceRouter.get("/:invoiceNumber", verifyLimiter, (req: Request, r
   }
 });
 
+publicVerifyInvoiceRouter.get("/*", verifyLimiter, (req: Request, res: Response) => {
+  try {
+    const rawPath = String((req.params as any)[0] || req.path.replace(/^\//, ""));
+    const data = getPublicInvoiceVerificationData(rawPath);
+    res.json({ success: true, ...data });
+  } catch (err: any) {
+    res.status(404).json({ error: err.message || "Invoice not found" });
+  }
+});
+
 publicMemberUploadRouter.get("/:token", roomingLimiter, (req: Request, res: Response) => {
   try {
     res.json({ success: true, ...getMemberUploadByToken(String(req.params.token)) });
