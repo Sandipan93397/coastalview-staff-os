@@ -128,11 +128,22 @@ whatsappRouter.get("/consents", requireAuth, requireRole(ALLOWED_ROLES), (req: R
   res.json({ success: true, consents });
 });
 
-// 4b. GET /api/v1/whatsapp/guest-details — Auto-fetch stay, reservation & invoice details for template placeholders
+// 4b. GET /api/v1/whatsapp/bookings — List active/upcoming Reservations, Online Bookings & Group Bookings for quick-pick
+whatsappRouter.get("/bookings", requireAuth, requireRole(ALLOWED_ROLES), (_req: Request, res: Response) => {
+  const bookings = db.getWhatsAppUpcomingAndRecentBookings();
+  res.json({ success: true, bookings });
+});
+
+// 4c. GET /api/v1/whatsapp/guest-details — Auto-fetch stay, reservation & invoice details for template placeholders
 whatsappRouter.get("/guest-details", requireAuth, requireRole(ALLOWED_ROLES), (req: Request, res: Response) => {
   const mobile = typeof req.query.mobile === "string" ? req.query.mobile : "";
+  const templateKey = typeof req.query.templateKey === "string" ? req.query.templateKey : undefined;
+  const reservationId = typeof req.query.bookingId === "string" ? req.query.bookingId : undefined;
   const origin = `${req.protocol}://${req.get("host") || ""}`;
-  const details = db.getWhatsAppGuestAutofill(mobile, origin.endsWith("://") ? "" : origin);
+  const details = db.getWhatsAppGuestAutofill(mobile, origin.endsWith("://") ? "" : origin, {
+    templateKey,
+    reservationId
+  });
   res.json({
     success: true,
     ...details
@@ -196,7 +207,10 @@ whatsappRouter.post("/send", requireAuth, requireRole(ALLOWED_ROLES), async (req
   let parsedHotelName = String(hotelNameSetting);
   try { parsedHotelName = JSON.parse(parsedHotelName); } catch {}
   const origin = `${req.protocol}://${req.get("host") || ""}`;
-  const autofill = db.getWhatsAppGuestAutofill(cleanMobile, origin.endsWith("://") ? "" : origin);
+  const autofill = db.getWhatsAppGuestAutofill(cleanMobile, origin.endsWith("://") ? "" : origin, {
+    templateKey: tplKey,
+    reservationId: typeof req.body.bookingId === "string" ? req.body.bookingId : undefined
+  });
   const nonEmptyPlaceholders: Record<string, string> = {};
   for (const [k, v] of Object.entries(autofill.placeholders || {})) {
     if (v) nonEmptyPlaceholders[k] = String(v);

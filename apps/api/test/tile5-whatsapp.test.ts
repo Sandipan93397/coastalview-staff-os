@@ -268,5 +268,54 @@ describe("Tile 5: WhatsApp Templates, Message Log, Consent & Manual Send Tests",
       expect(sendRes.body.log.message_text).toContain(firstStay.room_number);
       expect(sendRes.body.log.message_text).toContain("https://maps.app.goo.gl/xgaDe7bycUQSDMvt9");
     });
+
+    it("prioritizes upcoming reservation details for booking_confirmation and lists quick-pick bookings", async () => {
+      const room = db.getRooms()[db.getRooms().length - 1];
+      const guest = db.resolveOrCreateGuest({ fullName: "Kiran Verma", mobile: "9811122334" });
+      const created = db.createReservation(
+        guest.id,
+        room.id,
+        "2027-02-10",
+        "2027-02-12",
+        250000
+      );
+      created.reservation.booking_reference = "RES-2027-KV";
+      db.save();
+
+      const bookingsRes = await request(app)
+        .get("/api/v1/whatsapp/bookings")
+        .set("Cookie", receptionCookie);
+      expect(bookingsRes.status).toBe(200);
+      const matchBooking = bookingsRes.body.bookings.find((b: any) => b.id === created.reservation.id);
+      expect(matchBooking).toBeDefined();
+      expect(matchBooking.bookingRef).toBe("RES-2027-KV");
+      expect(matchBooking.checkInDate).toBe("2027-02-10");
+      expect(matchBooking.checkOutDate).toBe("2027-02-12");
+      expect(matchBooking.roomNumber).toBe(room.room_number);
+
+      const lookupRes = await request(app)
+        .get("/api/v1/whatsapp/guest-details?mobile=9811122334&templateKey=booking_confirmation")
+        .set("Cookie", receptionCookie);
+      expect(lookupRes.status).toBe(200);
+      expect(lookupRes.body.found).toBe(true);
+      expect(lookupRes.body.placeholders.booking_ref).toBe("RES-2027-KV");
+      expect(lookupRes.body.placeholders.check_in_date).toBe("2027-02-10");
+      expect(lookupRes.body.placeholders.check_out_date).toBe("2027-02-12");
+      expect(lookupRes.body.placeholders.room_type).toContain(`Room ${room.room_number}`);
+
+      const sendRes = await request(app)
+        .post("/api/v1/whatsapp/send")
+        .set("Cookie", receptionCookie)
+        .send({
+          recipientMobile: "9811122334",
+          templateKey: "booking_confirmation",
+          language: "en"
+        });
+      expect(sendRes.status).toBe(200);
+      expect(sendRes.body.log.message_text).toContain("RES-2027-KV");
+      expect(sendRes.body.log.message_text).toContain("2027-02-10");
+      expect(sendRes.body.log.message_text).toContain("2027-02-12");
+      expect(sendRes.body.log.message_text).toContain(`Room ${room.room_number}`);
+    });
   });
 });

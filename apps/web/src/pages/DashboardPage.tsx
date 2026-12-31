@@ -13,6 +13,7 @@ import { CheckOutModal } from "../components/ui/CheckOutModal";
 import { FinalInvoiceModal } from "../components/ui/FinalInvoiceModal";
 import { ExtendOrMoveModal } from "../components/ui/ExtendOrMoveModal";
 import { RoomDTO, RoomStatus, OrderDTO, formatPaiseToINR, InvoiceDTO } from "@coastal-view/shared";
+import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
@@ -1984,6 +1985,33 @@ export const DashboardPage: React.FC = () => {
                           📄 Print Voucher
                         </Button>
                       )}
+                      <Button
+                        size="sm"
+                        variant="muted"
+                        className="text-xs border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                        onClick={() => {
+                          const refCode = res.bookingReference || res.id;
+                          const cIn = res.rooms?.[0]?.checkInDate || "";
+                          const cOut = res.rooms?.[0]?.checkOutDate || "";
+                          const rNum = res.rooms?.map((rm: any) => rm.roomNumber).filter(Boolean).join(", ") || "";
+                          const rType = res.rooms?.[0]?.roomTypeName || "Room";
+                          const roomLabel = rNum ? `Room ${rNum} (${rType})` : rType;
+                          void dispatchClickToWhatsApp({
+                            recipientMobile: res.guestMobile,
+                            recipientName: res.guestName,
+                            templateKey: "booking_confirmation",
+                            placeholders: {
+                              booking_ref: refCode,
+                              check_in_date: cIn,
+                              check_out_date: cOut,
+                              room_type: roomLabel
+                            },
+                            messageText: `Dear ${res.guestName}, your booking at Hotel Coastal View is confirmed! Ref: ${refCode} | Check-in: ${cIn} | Check-out: ${cOut} | Room: ${roomLabel}.`
+                          });
+                        }}
+                      >
+                        💬 WhatsApp
+                      </Button>
                     </div>
                   </div>
 

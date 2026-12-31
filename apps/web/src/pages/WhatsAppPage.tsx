@@ -66,6 +66,20 @@ interface WhatsAppStats {
   deliveryChannel?: "cloud_api" | "click_to_chat";
 }
 
+interface WhatsAppBookingQuickPick {
+  id: string;
+  kind: "reservation" | "online" | "group";
+  label: string;
+  guestName: string;
+  guestMobile: string;
+  status: string;
+  bookingRef: string;
+  checkInDate: string;
+  checkOutDate: string;
+  roomNumber: string;
+  roomType: string;
+}
+
 function renderPreview(text: string, placeholders: Record<string, string>): string {
   return text.replace(/\{\{(\w+)\}\}/g, (_, key) => placeholders[key] || `[${key}]`);
 }
@@ -76,6 +90,8 @@ export default function WhatsAppPage() {
   const [templates, setTemplates] = useState<WhatsAppTemplate[]>([]);
   const [logs, setLogs] = useState<WhatsAppLog[]>([]);
   const [consents, setConsents] = useState<WhatsAppConsent[]>([]);
+  const [bookings, setBookings] = useState<WhatsAppBookingQuickPick[]>([]);
+  const [selectedBookingId, setSelectedBookingId] = useState<string>("");
   const [stats, setStats] = useState<WhatsAppStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -126,10 +142,11 @@ export default function WhatsAppPage() {
   const fetchAll = async () => {
     setLoading(true);
     try {
-      const [tplRes, logRes, conRes] = await Promise.all([
+      const [tplRes, logRes, conRes, bkgRes] = await Promise.all([
         fetch("/api/v1/whatsapp/templates"),
         fetch(`/api/v1/whatsapp/logs?status=${encodeURIComponent(logStatusFilter)}&search=${encodeURIComponent(logSearch)}`),
-        fetch(`/api/v1/whatsapp/consents?search=${encodeURIComponent(consentSearch)}`)
+        fetch(`/api/v1/whatsapp/consents?search=${encodeURIComponent(consentSearch)}`),
+        fetch("/api/v1/whatsapp/bookings")
       ]);
 
       if (tplRes.ok) {
@@ -157,6 +174,10 @@ export default function WhatsAppPage() {
         const cData = await conRes.json();
         setConsents(cData.consents || []);
       }
+      if (bkgRes.ok) {
+        const bData = await bkgRes.json();
+        setBookings(bData.bookings || []);
+      }
     } catch {
       showBanner("err", "Failed to load WhatsApp data.");
     } finally {
@@ -168,22 +189,35 @@ export default function WhatsAppPage() {
     fetchAll();
   }, [logStatusFilter]);
 
-  const fetchGuestDetails = async (mobile: string, opts?: { overwriteName?: boolean; force?: boolean }) => {
+  const fetchGuestDetails = async (
+    mobile: string,
+    opts?: { overwriteName?: boolean; force?: boolean; templateKey?: string; bookingId?: string }
+  ) => {
     const digits = mobile.replace(/\D/g, "");
     const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
-    if (last10.length < 10) {
+    if (last10.length < 10 && !opts?.bookingId) {
       setAutofillSummary("");
       return;
     }
-    if (!opts?.force && lastFetchedDigitsRef.current === last10) {
+    const tplKey = opts?.templateKey || selectedTemplateKey;
+    const cacheKey = `${last10}|${tplKey}|${opts?.bookingId || ""}`;
+    if (!opts?.force && lastFetchedDigitsRef.current === cacheKey) {
       return;
     }
-    lastFetchedDigitsRef.current = last10;
+    lastFetchedDigitsRef.current = cacheKey;
     setAutofillLoading(true);
     try {
-      const res = await fetch(`/api/v1/whatsapp/guest-details?mobile=${encodeURIComponent(mobile)}`);
+      const qs = new URLSearchParams({
+        mobile,
+        templateKey: tplKey,
+        ...(opts?.bookingId ? { bookingId: opts.bookingId } : {})
+      });
+      const res = await fetch(`/api/v1/whatsapp/guest-details?${qs.toString()}`);
       if (!res.ok) return;
       const data = await res.json();
+      if (data.guestMobile && !mobile.trim()) {
+        setRecipientMobile(data.guestMobile);
+      }
       if (data.guestName && (opts?.overwriteName || !recipientName.trim())) {
         setRecipientName(data.guestName);
       }
@@ -206,7 +240,7 @@ export default function WhatsAppPage() {
         data.summary
           ? `Auto-fetched: ${data.summary}`
           : data.found
-            ? "Guest record found (no room/invoice linked yet)"
+            ? "Guest record found (no room/booking linked yet)"
             : ""
       );
     } catch {
@@ -218,16 +252,19 @@ export default function WhatsAppPage() {
 
   useEffect(() => {
     const digits = recipientMobile.replace(/\D/g, "");
-    if (digits.length < 10) {
+    if (digits.length < 10 && !selectedBookingId) {
       lastFetchedDigitsRef.current = "";
       setAutofillSummary("");
       return;
     }
     const timer = setTimeout(() => {
-      void fetchGuestDetails(recipientMobile);
+      void fetchGuestDetails(recipientMobile, {
+        templateKey: selectedTemplateKey,
+        bookingId: selectedBookingId || undefined
+      });
     }, 250);
     return () => clearTimeout(timer);
-  }, [recipientMobile]);
+  }, [recipientMobile, selectedTemplateKey]);
 
   const currentTemplate = useMemo(
     () => templates.find(t => t.key === selectedTemplateKey) || null,
@@ -509,7 +546,14 @@ export default function WhatsAppPage() {
                       {recipientMobile.replace(/\D/g, "").length >= 10 && (
                         <button
                           type="button"
-                          onClick={() => void fetchGuestDetails(recipientMobile, { overwriteName: true, force: true })}
+                          onClick={() =>
+                            void fetchGuestDetails(recipientMobile, {
+                              overwriteName: true,
+                              force: true,
+                              templateKey: selectedTemplateKey,
+                              bookingId: selectedBookingId || undefined
+                            })
+                          }
                           className="text-[11px] font-semibold text-[#14307a] hover:underline flex items-center gap-1"
                         >
                           <RefreshCw size={11} className={autofillLoading ? "animate-spin" : ""} />
@@ -520,7 +564,10 @@ export default function WhatsAppPage() {
                     <input
                       type="tel"
                       value={recipientMobile}
-                      onChange={e => setRecipientMobile(e.target.value)}
+                      onChange={e => {
+                        setRecipientMobile(e.target.value);
+                        setSelectedBookingId("");
+                      }}
                       placeholder="e.g. 9876543210"
                       className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg focus:outline-none focus:border-[#14307a]"
                       required
@@ -563,30 +610,87 @@ export default function WhatsAppPage() {
                   </div>
                 )}
 
-                {consents.length > 0 && (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
-                      Quick-Pick from Guest Directory
-                    </label>
-                    <select
-                      value=""
-                      onChange={e => {
-                        const found = consents.find(c => c.id === e.target.value);
-                        if (found) {
-                          setRecipientMobile(found.mobile);
-                          setRecipientName(found.guest_name);
-                          void fetchGuestDetails(found.mobile, { overwriteName: true, force: true });
-                        }
-                      }}
-                      className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-neutral-50"
-                    >
-                      <option value="">-- Select an existing guest --</option>
-                      {consents.map(c => (
-                        <option key={c.id} value={c.id}>
-                          {c.guest_name} ({c.mobile}) {c.opted_in ? "✓ Opted In" : "✗ Opted Out"}
-                        </option>
-                      ))}
-                    </select>
+                {(bookings.length > 0 || consents.length > 0) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {bookings.length > 0 && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
+                          Quick-Pick Reservation / Booking
+                        </label>
+                        <select
+                          value={selectedBookingId}
+                          onChange={e => {
+                            const bid = e.target.value;
+                            setSelectedBookingId(bid);
+                            const b = bookings.find(x => x.id === bid);
+                            if (b) {
+                              setRecipientMobile(b.guestMobile);
+                              setRecipientName(b.guestName);
+                              const nextTpl =
+                                b.status === "checked_out"
+                                  ? "checkout_thanks"
+                                  : ["confirmed", "pending", "pending_confirmation", "held", "tentative"].includes(b.status)
+                                    ? "booking_confirmation"
+                                    : selectedTemplateKey;
+                              setSelectedTemplateKey(nextTpl);
+                              setPlaceholders(prev => ({
+                                ...prev,
+                                booking_ref: b.bookingRef,
+                                check_in_date: b.checkInDate,
+                                check_out_date: b.checkOutDate,
+                                room_number: b.roomNumber,
+                                room_type: b.roomType
+                              }));
+                              void fetchGuestDetails(b.guestMobile, {
+                                overwriteName: true,
+                                force: true,
+                                templateKey: nextTpl,
+                                bookingId: b.id
+                              });
+                            }
+                          }}
+                          className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-blue-50/40"
+                        >
+                          <option value="">-- Select a reservation / booking --</option>
+                          {bookings.map(b => (
+                            <option key={b.id} value={b.id}>
+                              {b.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {consents.length > 0 && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-neutral-500 mb-1">
+                          Quick-Pick from Guest Directory
+                        </label>
+                        <select
+                          value=""
+                          onChange={e => {
+                            const found = consents.find(c => c.id === e.target.value);
+                            if (found) {
+                              setSelectedBookingId("");
+                              setRecipientMobile(found.mobile);
+                              setRecipientName(found.guest_name);
+                              void fetchGuestDetails(found.mobile, {
+                                overwriteName: true,
+                                force: true,
+                                templateKey: selectedTemplateKey
+                              });
+                            }
+                          }}
+                          className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-neutral-50"
+                        >
+                          <option value="">-- Select an existing guest --</option>
+                          {consents.map(c => (
+                            <option key={c.id} value={c.id}>
+                              {c.guest_name} ({c.mobile}) {c.opted_in ? "✓ Opted In" : "✗ Opted Out"}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                 )}
 

@@ -11990,6 +11990,26 @@ export class MemoryDbClient {
       }
     }
     if (added) this.save();
+    // Also sync online booking guests that aren't yet in whatsappConsents
+    let addedOnline = false;
+    for (const obr of this.data.onlineBookingRequests || []) {
+      if (obr.guest_mobile) {
+        const norm = this.normalizeMobile(obr.guest_mobile);
+        if (norm && !existingMobiles.has(norm)) {
+          existingMobiles.add(norm);
+          this.data.whatsappConsents.push({
+            id: "wa_con_" + crypto.randomUUID(),
+            mobile: obr.guest_mobile,
+            guest_name: obr.guest_name || "Guest",
+            opted_in: true,
+            source: "manual",
+            updated_at: now
+          });
+          addedOnline = true;
+        }
+      }
+    }
+    if (addedOnline) this.save();
   }
 
   getWhatsAppTemplates(): WhatsAppTemplateRecord[] {
@@ -12082,14 +12102,147 @@ export class MemoryDbClient {
     return rec;
   }
 
-  getWhatsAppGuestAutofill(mobile: string, baseOrigin = "") {
+  getWhatsAppUpcomingAndRecentBookings(limit = 60) {
+    this.ensureWhatsAppDefaults();
+    const rooms = this.getRooms();
+    const roomTypes = this.getRoomTypes();
+    const guests = this.getGuests();
+    const reservationRooms = this.getReservationRooms();
+    const groupResIds = new Set(
+      (this.data.groupBookings || []).map((g: any) => g.reservation_id).filter(Boolean)
+    );
+
+    const results: Array<{
+      id: string;
+      kind: "reservation" | "online" | "group";
+      label: string;
+      guestName: string;
+      guestMobile: string;
+      status: string;
+      bookingRef: string;
+      checkInDate: string;
+      checkOutDate: string;
+      roomNumber: string;
+      roomType: string;
+      sortKey: string;
+    }> = [];
+
+    for (const r of this.getReservations()) {
+      if (["cancelled", "rejected", "expired"].includes(String(r.status || ""))) continue;
+      if (groupResIds.has(r.id) || (r as any).group_booking_id || String(r.booking_reference || "").startsWith("GRP-")) continue;
+      const guest = guests.find(g => g.id === r.guest_id);
+      const rRooms = reservationRooms.filter(rr => rr.reservation_id === r.id && rr.status !== "cancelled");
+      const firstRR = rRooms[0];
+      const roomNums = rRooms
+        .map(rr => rooms.find(rm => rm.id === rr.room_id)?.room_number)
+        .filter(Boolean) as string[];
+      const roomTypeNames = [
+        ...new Set(
+          rRooms
+            .map(rr => {
+              const rm = rooms.find(x => x.id === rr.room_id);
+              return rm ? roomTypes.find(rt => rt.id === rm.room_type_id)?.name : undefined;
+            })
+            .filter(Boolean)
+        )
+      ] as string[];
+      const roomNumber = roomNums.join(", ");
+      const typeLabel = roomTypeNames.join(", ") || "Room";
+      const roomType = roomNumber ? `Room ${roomNumber} (${typeLabel})` : typeLabel;
+      const bookingRef = r.booking_reference || r.id.slice(-8);
+      const checkInDate = firstRR?.check_in_date || "";
+      const checkOutDate = firstRR?.check_out_date || "";
+      const guestName = guest?.full_name || "Guest";
+      results.push({
+        id: r.id,
+        kind: "reservation",
+        label: `${guestName} · ${roomNumber ? `Rm ${roomNumber}` : typeLabel} · ${checkInDate || bookingRef} [${String(r.status).replace(/_/g, " ")}]`,
+        guestName,
+        guestMobile: guest?.mobile || "",
+        status: r.status,
+        bookingRef,
+        checkInDate,
+        checkOutDate,
+        roomNumber,
+        roomType,
+        sortKey: String(r.updated_at || r.created_at || "")
+      });
+    }
+
+    for (const obr of this.data.onlineBookingRequests || []) {
+      if (["cancelled", "rejected", "expired"].includes(String(obr.status || "")) || obr.assigned_reservation_id) continue;
+      const rm = obr.assigned_room_id ? rooms.find(r => r.id === obr.assigned_room_id) : undefined;
+      const rt = roomTypes.find(t => t.id === obr.requested_room_type_id);
+      const roomNumber = rm?.room_number || "";
+      const typeLabel = rt?.name || "Room";
+      const roomType = roomNumber ? `Room ${roomNumber} (${typeLabel})` : typeLabel;
+      results.push({
+        id: obr.id,
+        kind: "online",
+        label: `${obr.guest_name} · ${obr.reference} · ${obr.check_in_date} [online ${String(obr.status).replace(/_/g, " ")}]`,
+        guestName: obr.guest_name,
+        guestMobile: obr.guest_mobile || "",
+        status: obr.status,
+        bookingRef: obr.reference,
+        checkInDate: obr.check_in_date,
+        checkOutDate: obr.check_out_date,
+        roomNumber,
+        roomType,
+        sortKey: String(obr.updated_at || obr.created_at || "")
+      });
+    }
+
+    for (const g of (this.data.groupBookings || []) as any[]) {
+      if (String(g.status || "") === "cancelled") continue;
+      const lead = guests.find(x => x.id === g.lead_guest_id);
+      const gRooms = (this.data.groupRooms || [])
+        .filter((gr: any) => gr.group_booking_id === g.id && gr.status !== "cancelled")
+        .map((gr: any) => String(gr.room_number || "").trim())
+        .filter(Boolean);
+      const roomNumber = gRooms.join(", ");
+      const roomType = roomNumber ? `Rooms ${roomNumber} (${gRooms.length} Room(s))` : `Group ${g.group_code}`;
+      const checkInDate = g.check_in_at ? String(g.check_in_at).slice(0, 10) : "";
+      const checkOutDate = g.check_out_at ? String(g.check_out_at).slice(0, 10) : "";
+      const guestName = lead?.full_name || g.group_name || "Group";
+      results.push({
+        id: g.id,
+        kind: "group",
+        label: `${guestName} · ${g.group_code} · ${checkInDate} [${String(g.status).replace(/_/g, " ")}]`,
+        guestName,
+        guestMobile: lead?.mobile || "",
+        status: g.status,
+        bookingRef: g.group_code,
+        checkInDate,
+        checkOutDate,
+        roomNumber,
+        roomType,
+        sortKey: String(g.updated_at || g.created_at || "")
+      });
+    }
+
+    const statusPriority = (s: string) => {
+      if (["confirmed", "pending", "pending_confirmation", "held", "tentative"].includes(s)) return 0;
+      if (["checked_in", "partly_checked_in", "active"].includes(s)) return 1;
+      return 2;
+    };
+
+    return results
+      .sort((a, b) => statusPriority(a.status) - statusPriority(b.status) || b.sortKey.localeCompare(a.sortKey))
+      .slice(0, limit);
+  }
+
+  getWhatsAppGuestAutofill(
+    mobile: string,
+    baseOrigin = "",
+    opts?: { templateKey?: string; reservationId?: string }
+  ) {
     this.ensureWhatsAppDefaults();
     const rawDigits = String(mobile || "").replace(/\D/g, "");
     const targetLast10 = rawDigits.length >= 10 ? rawDigits.slice(-10) : rawDigits;
     const hotelName = String(this.getSettingValue("hotel_name", "Coastal View Hotel") || "Coastal View Hotel");
     const reviewLink = String(this.getSettingValue("google_review_url", DEFAULT_GOOGLE_REVIEW_URL) || DEFAULT_GOOGLE_REVIEW_URL);
 
-    if (targetLast10.length < 10) {
+    if (targetLast10.length < 10 && !opts?.reservationId) {
       return {
         found: false,
         guestName: "",
@@ -12112,23 +12265,66 @@ export class MemoryDbClient {
     }
 
     const matchesMobile = (val?: string | null) => {
+      if (targetLast10.length < 10) return false;
       const d = String(val || "").replace(/\D/g, "");
       return d.length >= 10 && d.slice(-10) === targetLast10;
     };
 
     const rooms = this.getRooms();
     const roomTypes = this.getRoomTypes();
-    const matchingGuests = (this.data.guests || []).filter(g => matchesMobile(g.mobile || (g as any).phone));
+    let matchingGuests = (this.data.guests || []).filter(g => matchesMobile(g.mobile || (g as any).phone));
+    const explicitId = opts?.reservationId ? String(opts.reservationId).trim() : "";
+
+    const explicitRes = explicitId
+      ? (this.data.reservations || []).find(r => r.id === explicitId || r.booking_reference === explicitId)
+      : undefined;
+    const explicitOnline = explicitId
+      ? (this.data.onlineBookingRequests || []).find(o => o.id === explicitId || o.reference === explicitId)
+      : undefined;
+    const explicitGroup: any = explicitId
+      ? (this.data.groupBookings || []).find((g: any) => g.id === explicitId || g.group_code === explicitId)
+      : undefined;
+
+    if (explicitRes) {
+      const eg = this.findGuestById(explicitRes.guest_id);
+      if (eg && !matchingGuests.some(x => x.id === eg.id)) matchingGuests = [...matchingGuests, eg];
+    }
+    if (explicitGroup?.lead_guest_id) {
+      const eg = this.findGuestById(explicitGroup.lead_guest_id);
+      if (eg && !matchingGuests.some(x => x.id === eg.id)) matchingGuests = [...matchingGuests, eg];
+    }
+
     const guestIds = new Set(matchingGuests.map(g => g.id));
 
-    const matchingReservations = (this.data.reservations || [])
-      .filter(r => guestIds.has(r.guest_id) && !["cancelled", "rejected", "expired"].includes(String(r.status || "")))
-      .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+    const resStatusRank = (s: string) =>
+      ["confirmed", "pending", "pending_confirmation", "held"].includes(s)
+        ? 0
+        : s === "checked_in"
+          ? 1
+          : 2;
+
+    const matchingReservations = explicitRes
+      ? [explicitRes]
+      : (this.data.reservations || [])
+          .filter(r => guestIds.has(r.guest_id) && !["cancelled", "rejected", "expired"].includes(String(r.status || "")))
+          .sort(
+            (a, b) =>
+              resStatusRank(String(a.status || "")) - resStatusRank(String(b.status || "")) ||
+              String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || ""))
+          );
     const resIds = new Set(matchingReservations.map(r => r.id));
 
-    const matchingGroups = (this.data.groupBookings || [])
-      .filter((g: any) => guestIds.has(g.lead_guest_id) && String(g.status || "") !== "cancelled")
-      .sort((a: any, b: any) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+    const matchingOnlineBookings = explicitOnline
+      ? [explicitOnline]
+      : (this.data.onlineBookingRequests || [])
+          .filter(o => matchesMobile(o.guest_mobile) && !["cancelled", "rejected", "expired"].includes(String(o.status || "")))
+          .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+
+    const matchingGroups = explicitGroup
+      ? [explicitGroup]
+      : (this.data.groupBookings || [])
+          .filter((g: any) => guestIds.has(g.lead_guest_id) && String(g.status || "") !== "cancelled")
+          .sort((a: any, b: any) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
     const groupIds = new Set(matchingGroups.map((g: any) => g.id));
 
     const occupantStayIds = new Set(
@@ -12161,13 +12357,36 @@ export class MemoryDbClient {
     const bestGuest = matchingGuests[matchingGuests.length - 1];
     const bestStay = matchingStays[0];
     const bestRes = matchingReservations[0];
+    const bestOnline = matchingOnlineBookings[0];
     const bestGroup: any = matchingGroups[0];
     const bestInv = matchingInvoices[0];
-    const consent = this.getWhatsAppConsentByMobile(targetLast10);
+    const consent = targetLast10.length >= 10 ? this.getWhatsAppConsentByMobile(targetLast10) : undefined;
 
-    const resRoom = bestRes
-      ? (this.data.reservationRooms || []).find(rr => rr.reservation_id === bestRes.id && rr.status !== "cancelled")
+    const resRooms = bestRes
+      ? (this.data.reservationRooms || []).filter(rr => rr.reservation_id === bestRes.id && rr.status !== "cancelled")
+      : [];
+    const firstResRoom = resRooms[0];
+    const resRoomNums = resRooms
+      .map(rr => rooms.find(r => r.id === rr.room_id)?.room_number)
+      .filter(Boolean) as string[];
+    const resRoomTypeNames = [
+      ...new Set(
+        resRooms
+          .map(rr => {
+            const rm = rooms.find(r => r.id === rr.room_id);
+            return rm ? roomTypes.find(rt => rt.id === rm.room_type_id)?.name : undefined;
+          })
+          .filter(Boolean)
+      )
+    ] as string[];
+
+    const onlineAssignedRoom = bestOnline?.assigned_room_id
+      ? rooms.find(r => r.id === bestOnline.assigned_room_id)
       : undefined;
+    const onlineReqType = bestOnline?.requested_room_type_id
+      ? roomTypes.find(rt => rt.id === bestOnline.requested_room_type_id)
+      : undefined;
+
     const groupRoomNumbers = bestGroup
       ? (this.data.groupRooms || [])
           .filter((gr: any) => gr.group_booking_id === bestGroup.id && gr.status !== "cancelled")
@@ -12175,32 +12394,63 @@ export class MemoryDbClient {
           .filter(Boolean)
       : [];
 
-    const roomObj = bestStay
+    const stayRoomObj = bestStay
       ? rooms.find(r => r.id === bestStay.room_id || r.room_number === bestStay.room_number)
-      : resRoom
-        ? rooms.find(r => r.id === resRoom.room_id)
-        : undefined;
-    const roomTypeObj = roomObj ? roomTypes.find(rt => rt.id === roomObj.room_type_id) : undefined;
+      : undefined;
+    const stayRoomTypeObj = stayRoomObj ? roomTypes.find(rt => rt.id === stayRoomObj.room_type_id) : undefined;
 
-    const roomNumber =
-      bestStay?.room_number ||
-      roomObj?.room_number ||
-      (groupRoomNumbers.length > 0 ? groupRoomNumbers.join(", ") : "") ||
-      "";
-    const roomType = roomTypeObj?.name || (groupRoomNumbers.length > 0 ? `${groupRoomNumbers.length} Room(s)` : "");
-    const bookingRef = bestRes?.booking_reference || bestGroup?.group_code || (bestRes ? bestRes.id.slice(-8) : "");
-    const checkInDate =
-      bestStay?.check_in_date ||
-      resRoom?.check_in_date ||
-      bestInv?.check_in_date ||
+    // Resolve Reservation/Booking fields vs Stay fields cleanly according to template context
+    const resRoomNumber =
+      (resRoomNums.length > 0 ? resRoomNums.join(", ") : "") ||
+      onlineAssignedRoom?.room_number ||
+      (groupRoomNumbers.length > 0 ? groupRoomNumbers.join(", ") : "");
+    const resRoomTypeOnly =
+      resRoomTypeNames.join(", ") ||
+      onlineReqType?.name ||
+      (groupRoomNumbers.length > 0 ? `${groupRoomNumbers.length} Room(s)` : "");
+    const resRoomType = resRoomNumber
+      ? resRoomTypeOnly
+        ? `Room ${resRoomNumber} (${resRoomTypeOnly})`
+        : `Room ${resRoomNumber}`
+      : resRoomTypeOnly;
+    const resCheckInDate =
+      firstResRoom?.check_in_date ||
+      bestOnline?.check_in_date ||
       (bestGroup?.check_in_at ? String(bestGroup.check_in_at).slice(0, 10) : "") ||
       "";
-    const checkOutDate =
-      bestStay?.check_out_date ||
-      resRoom?.check_out_date ||
-      bestInv?.check_out_date ||
+    const resCheckOutDate =
+      firstResRoom?.check_out_date ||
+      bestOnline?.check_out_date ||
       (bestGroup?.check_out_at ? String(bestGroup.check_out_at).slice(0, 10) : "") ||
       "";
+    const bookingRef =
+      bestRes?.booking_reference ||
+      bestOnline?.reference ||
+      bestGroup?.group_code ||
+      (bestRes ? bestRes.id.slice(-8) : "");
+
+    const stayRoomNumber = bestStay?.room_number || "";
+    const stayRoomType = stayRoomNumber
+      ? stayRoomTypeObj?.name
+        ? `Room ${stayRoomNumber} (${stayRoomTypeObj.name})`
+        : `Room ${stayRoomNumber}`
+      : stayRoomTypeObj?.name || "";
+
+    const preferReservation = opts?.templateKey === "booking_confirmation" || !bestStay;
+
+    const roomNumber = preferReservation
+      ? resRoomNumber || stayRoomNumber || ""
+      : stayRoomNumber || resRoomNumber || "";
+    const roomType = preferReservation
+      ? resRoomType || stayRoomType || ""
+      : stayRoomType || resRoomType || "";
+    const checkInDate = preferReservation
+      ? resCheckInDate || bestStay?.check_in_date || bestInv?.check_in_date || ""
+      : bestStay?.check_in_date || resCheckInDate || bestInv?.check_in_date || "";
+    const checkOutDate = preferReservation
+      ? resCheckOutDate || bestStay?.check_out_date || bestInv?.check_out_date || ""
+      : bestStay?.check_out_date || resCheckOutDate || bestInv?.check_out_date || "";
+
     const invoiceNumber = bestInv?.invoice_number || "";
     const totalPaise = Number((bestInv as any)?.total_receipt_paise ?? bestInv?.total_paise ?? 0);
     const amount = bestInv
@@ -12209,28 +12459,47 @@ export class MemoryDbClient {
     const cleanOrigin = baseOrigin ? baseOrigin.replace(/\/$/, "") : "";
     const invoiceLink = invoiceNumber ? `${cleanOrigin}/verify-invoice/${encodeURIComponent(invoiceNumber)}` : "";
 
-    const guestName = bestGuest?.full_name || bestInv?.customer_name || consent?.guest_name || "";
+    const guestName =
+      bestGuest?.full_name ||
+      bestOnline?.guest_name ||
+      bestInv?.customer_name ||
+      consent?.guest_name ||
+      "";
     const suggestedTemplate: "welcome" | "booking_confirmation" | "invoice" | "checkout_thanks" =
-      bestStay?.status === "checked_out" || (bestInv && !bestStay)
+      bestStay?.status === "checked_out" || (bestInv && !bestStay && !bestRes && !bestOnline)
         ? "checkout_thanks"
         : bestStay?.status === "active"
           ? "welcome"
-          : bestRes || bestGroup
+          : bestRes || bestOnline || bestGroup
             ? "booking_confirmation"
             : "welcome";
 
     const summaryParts: string[] = [];
-    if (bestStay?.status === "checked_out") summaryParts.push("Checked Out");
-    else if (bestStay?.status === "active") summaryParts.push("Currently Checked In");
-    else if (bestRes) summaryParts.push(`Reservation (${String(bestRes.status).replace(/_/g, " ")})`);
-    else if (bestGroup) summaryParts.push(`Group ${bestGroup.group_code}`);
+    if (preferReservation && (bestRes || bestOnline || bestGroup)) {
+      if (bestRes) summaryParts.push(`Reservation (${String(bestRes.status).replace(/_/g, " ")})`);
+      else if (bestOnline) summaryParts.push(`Online Booking (${String(bestOnline.status).replace(/_/g, " ")})`);
+      else if (bestGroup) summaryParts.push(`Group ${bestGroup.group_code}`);
+    } else if (bestStay?.status === "checked_out") {
+      summaryParts.push("Checked Out");
+    } else if (bestStay?.status === "active") {
+      summaryParts.push("Currently Checked In");
+    } else if (bestRes) {
+      summaryParts.push(`Reservation (${String(bestRes.status).replace(/_/g, " ")})`);
+    } else if (bestOnline) {
+      summaryParts.push(`Online Booking (${String(bestOnline.status).replace(/_/g, " ")})`);
+    } else if (bestGroup) {
+      summaryParts.push(`Group ${bestGroup.group_code}`);
+    }
+
+    if (bookingRef && preferReservation) summaryParts.push(`Ref ${bookingRef}`);
     if (roomNumber) summaryParts.push(`Room ${roomNumber}`);
-    if (invoiceNumber) summaryParts.push(`Inv ${invoiceNumber}`);
+    if (!preferReservation && invoiceNumber) summaryParts.push(`Inv ${invoiceNumber}`);
     else if (checkInDate && checkOutDate) summaryParts.push(`${checkInDate} → ${checkOutDate}`);
 
     return {
-      found: Boolean(bestGuest || bestStay || bestRes || bestGroup || bestInv),
+      found: Boolean(bestGuest || bestStay || bestRes || bestOnline || bestGroup || bestInv),
       guestName,
+      guestMobile: bestGuest?.mobile || bestOnline?.guest_mobile || bestInv?.customer_mobile || "",
       guestId: bestGuest?.id,
       suggestedTemplate,
       summary: summaryParts.join(" · "),
