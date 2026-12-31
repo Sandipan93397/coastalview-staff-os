@@ -97,7 +97,8 @@ import {
   validateSplitPayment,
   formatPaymentModeDisplay,
   hasSplitPaymentAmounts,
-  formatTableLabel
+  formatTableLabel,
+  DEFAULT_GOOGLE_REVIEW_URL
 } from "@coastal-view/shared";
 import type {
   InventoryCategoryRecord,
@@ -11935,13 +11936,30 @@ export class MemoryDbClient {
           key: "checkout_thanks",
           name: "Checkout Thanks & Feedback",
           category: "checkout_thanks",
-          body_en: "Safe travels {{guest_name}}! Thank you for choosing {{hotel_name}}. We hope you enjoyed your stay in Room {{room_number}}. Please share your feedback!",
-          body_hi: "शुभ यात्रा {{guest_name}}! {{hotel_name}} को चुनने के लिए धन्यवाद। हमें उम्मीद है कि कमरा {{room_number}} में आपका प्रवास सुखद रहा। कृपया अपना फीडबैक साझा करें!",
-          variables: ["guest_name", "hotel_name", "room_number"],
+          body_en: "Safe travels {{guest_name}}! Thank you for choosing {{hotel_name}}. We hope you enjoyed your stay in Room {{room_number}}. Please share your Google review: {{review_link}}",
+          body_hi: "शुभ यात्रा {{guest_name}}! {{hotel_name}} को चुनने के लिए धन्यवाद। हमें उम्मीद है कि कमरा {{room_number}} में आपका प्रवास सुखद रहा। कृपया Google पर अपना अनुभव साझा करें: {{review_link}}",
+          variables: ["guest_name", "hotel_name", "room_number", "review_link"],
           is_active: true,
           updated_at: now
         }
       ];
+    }
+    const existingCheckoutTpl = (this.data.whatsappTemplates || []).find(t => t.key === "checkout_thanks");
+    if (
+      existingCheckoutTpl &&
+      !existingCheckoutTpl.variables?.includes("review_link") &&
+      !existingCheckoutTpl.body_en.includes("{{review_link}}") &&
+      existingCheckoutTpl.body_en.includes("Please share your feedback")
+    ) {
+      existingCheckoutTpl.body_en =
+        "Safe travels {{guest_name}}! Thank you for choosing {{hotel_name}}. We hope you enjoyed your stay in Room {{room_number}}. Please share your Google review: {{review_link}}";
+      if (existingCheckoutTpl.body_hi.includes("कृपया अपना फीडबैक साझा करें")) {
+        existingCheckoutTpl.body_hi =
+          "शुभ यात्रा {{guest_name}}! {{hotel_name}} को चुनने के लिए धन्यवाद। हमें उम्मीद है कि कमरा {{room_number}} में आपका प्रवास सुखद रहा। कृपया Google पर अपना अनुभव साझा करें: {{review_link}}";
+      }
+      existingCheckoutTpl.variables = ["guest_name", "hotel_name", "room_number", "review_link"];
+      existingCheckoutTpl.updated_at = now;
+      this.save();
     }
     if (!this.data.whatsappLogs) {
       this.data.whatsappLogs = [];
@@ -12062,6 +12080,173 @@ export class MemoryDbClient {
     }
     this.save();
     return rec;
+  }
+
+  getWhatsAppGuestAutofill(mobile: string, baseOrigin = "") {
+    this.ensureWhatsAppDefaults();
+    const rawDigits = String(mobile || "").replace(/\D/g, "");
+    const targetLast10 = rawDigits.length >= 10 ? rawDigits.slice(-10) : rawDigits;
+    const hotelName = String(this.getSettingValue("hotel_name", "Coastal View Hotel") || "Coastal View Hotel");
+    const reviewLink = String(this.getSettingValue("google_review_url", DEFAULT_GOOGLE_REVIEW_URL) || DEFAULT_GOOGLE_REVIEW_URL);
+
+    if (targetLast10.length < 10) {
+      return {
+        found: false,
+        guestName: "",
+        guestId: undefined as string | undefined,
+        suggestedTemplate: "welcome" as const,
+        summary: "",
+        placeholders: {
+          hotel_name: hotelName,
+          room_number: "",
+          booking_ref: "",
+          check_in_date: "",
+          check_out_date: "",
+          room_type: "",
+          invoice_number: "",
+          amount: "",
+          invoice_link: "",
+          review_link: reviewLink
+        }
+      };
+    }
+
+    const matchesMobile = (val?: string | null) => {
+      const d = String(val || "").replace(/\D/g, "");
+      return d.length >= 10 && d.slice(-10) === targetLast10;
+    };
+
+    const rooms = this.getRooms();
+    const roomTypes = this.getRoomTypes();
+    const matchingGuests = (this.data.guests || []).filter(g => matchesMobile(g.mobile || (g as any).phone));
+    const guestIds = new Set(matchingGuests.map(g => g.id));
+
+    const matchingReservations = (this.data.reservations || [])
+      .filter(r => guestIds.has(r.guest_id) && !["cancelled", "rejected", "expired"].includes(String(r.status || "")))
+      .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+    const resIds = new Set(matchingReservations.map(r => r.id));
+
+    const matchingGroups = (this.data.groupBookings || [])
+      .filter((g: any) => guestIds.has(g.lead_guest_id) && String(g.status || "") !== "cancelled")
+      .sort((a: any, b: any) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+    const groupIds = new Set(matchingGroups.map((g: any) => g.id));
+
+    const occupantStayIds = new Set(
+      (this.data.stayOccupants || []).filter(o => guestIds.has(o.guest_id)).map(o => o.stay_id)
+    );
+    const matchingStays = (this.data.stays || [])
+      .filter(
+        s =>
+          occupantStayIds.has(s.id) ||
+          ((s as any).reservation_id && resIds.has((s as any).reservation_id)) ||
+          ((s as any).group_booking_id && groupIds.has((s as any).group_booking_id))
+      )
+      .sort((a, b) =>
+        String(b.actual_check_out_at || b.updated_at || b.created_at || "").localeCompare(
+          String(a.actual_check_out_at || a.updated_at || a.created_at || "")
+        )
+      );
+
+    const stayIds = new Set(matchingStays.map(s => s.id));
+    const matchingInvoices = (this.data.invoices || [])
+      .filter(
+        inv =>
+          !["voided", "cancelled"].includes(String((inv as any).status || "")) &&
+          (matchesMobile(inv.customer_mobile) ||
+            stayIds.has(inv.stay_id) ||
+            (inv.group_booking_id && groupIds.has(inv.group_booking_id)))
+      )
+      .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+
+    const bestGuest = matchingGuests[matchingGuests.length - 1];
+    const bestStay = matchingStays[0];
+    const bestRes = matchingReservations[0];
+    const bestGroup: any = matchingGroups[0];
+    const bestInv = matchingInvoices[0];
+    const consent = this.getWhatsAppConsentByMobile(targetLast10);
+
+    const resRoom = bestRes
+      ? (this.data.reservationRooms || []).find(rr => rr.reservation_id === bestRes.id && rr.status !== "cancelled")
+      : undefined;
+    const groupRoomNumbers = bestGroup
+      ? (this.data.groupRooms || [])
+          .filter((gr: any) => gr.group_booking_id === bestGroup.id && gr.status !== "cancelled")
+          .map((gr: any) => String(gr.room_number || "").trim())
+          .filter(Boolean)
+      : [];
+
+    const roomObj = bestStay
+      ? rooms.find(r => r.id === bestStay.room_id || r.room_number === bestStay.room_number)
+      : resRoom
+        ? rooms.find(r => r.id === resRoom.room_id)
+        : undefined;
+    const roomTypeObj = roomObj ? roomTypes.find(rt => rt.id === roomObj.room_type_id) : undefined;
+
+    const roomNumber =
+      bestStay?.room_number ||
+      roomObj?.room_number ||
+      (groupRoomNumbers.length > 0 ? groupRoomNumbers.join(", ") : "") ||
+      "";
+    const roomType = roomTypeObj?.name || (groupRoomNumbers.length > 0 ? `${groupRoomNumbers.length} Room(s)` : "");
+    const bookingRef = bestRes?.booking_reference || bestGroup?.group_code || (bestRes ? bestRes.id.slice(-8) : "");
+    const checkInDate =
+      bestStay?.check_in_date ||
+      resRoom?.check_in_date ||
+      bestInv?.check_in_date ||
+      (bestGroup?.check_in_at ? String(bestGroup.check_in_at).slice(0, 10) : "") ||
+      "";
+    const checkOutDate =
+      bestStay?.check_out_date ||
+      resRoom?.check_out_date ||
+      bestInv?.check_out_date ||
+      (bestGroup?.check_out_at ? String(bestGroup.check_out_at).slice(0, 10) : "") ||
+      "";
+    const invoiceNumber = bestInv?.invoice_number || "";
+    const totalPaise = Number((bestInv as any)?.total_receipt_paise ?? bestInv?.total_paise ?? 0);
+    const amount = bestInv
+      ? (totalPaise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : "";
+    const cleanOrigin = baseOrigin ? baseOrigin.replace(/\/$/, "") : "";
+    const invoiceLink = invoiceNumber ? `${cleanOrigin}/verify-invoice/${encodeURIComponent(invoiceNumber)}` : "";
+
+    const guestName = bestGuest?.full_name || bestInv?.customer_name || consent?.guest_name || "";
+    const suggestedTemplate: "welcome" | "booking_confirmation" | "invoice" | "checkout_thanks" =
+      bestStay?.status === "checked_out" || (bestInv && !bestStay)
+        ? "checkout_thanks"
+        : bestStay?.status === "active"
+          ? "welcome"
+          : bestRes || bestGroup
+            ? "booking_confirmation"
+            : "welcome";
+
+    const summaryParts: string[] = [];
+    if (bestStay?.status === "checked_out") summaryParts.push("Checked Out");
+    else if (bestStay?.status === "active") summaryParts.push("Currently Checked In");
+    else if (bestRes) summaryParts.push(`Reservation (${String(bestRes.status).replace(/_/g, " ")})`);
+    else if (bestGroup) summaryParts.push(`Group ${bestGroup.group_code}`);
+    if (roomNumber) summaryParts.push(`Room ${roomNumber}`);
+    if (invoiceNumber) summaryParts.push(`Inv ${invoiceNumber}`);
+    else if (checkInDate && checkOutDate) summaryParts.push(`${checkInDate} → ${checkOutDate}`);
+
+    return {
+      found: Boolean(bestGuest || bestStay || bestRes || bestGroup || bestInv),
+      guestName,
+      guestId: bestGuest?.id,
+      suggestedTemplate,
+      summary: summaryParts.join(" · "),
+      placeholders: {
+        hotel_name: hotelName,
+        room_number: roomNumber,
+        booking_ref: bookingRef,
+        check_in_date: checkInDate,
+        check_out_date: checkOutDate,
+        room_type: roomType,
+        invoice_number: invoiceNumber,
+        amount,
+        invoice_link: invoiceLink,
+        review_link: reviewLink
+      }
+    };
   }
 
   // ==========================================

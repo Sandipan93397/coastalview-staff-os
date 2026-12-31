@@ -11,7 +11,7 @@ import {
   parseSplitDraftPaise,
   isSplitDraftMatchingDue
 } from "../components/ui/SplitPaymentControl";
-import { GstRateMode, parseGstOverridePercent } from "@coastal-view/shared";
+import { GstRateMode, parseGstOverridePercent, DEFAULT_GOOGLE_REVIEW_URL } from "@coastal-view/shared";
 import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 import {
   ArrowLeft,
@@ -692,16 +692,20 @@ export const GroupBookingDetailPage: React.FC = () => {
               const cIn = (group.check_in_at || "").slice(0, 10);
               const cOut = (group.check_out_at || "").slice(0, 10);
               const guestLabel = leadGuest?.fullName || company?.name || group.group_name;
-              const msg = `Dear ${guestLabel}, greetings from Hotel Coastal View! Group Booking ${group.group_code} (${activeRoomLines.length} room(s), ${cIn} to ${cOut}) — Total: ${fmtRs(pricing.grandTotalPaise)}, Balance Due: ${fmtRs(pricing.balanceDuePaise)}.`;
+              const msg =
+                group.status === "checked_out"
+                  ? `Safe travels ${guestLabel}! Thank you for choosing Hotel Coastal View for Group ${group.group_code} (${activeRoomLines.length} room(s), ${cIn} to ${cOut}). Please share your Google review: ${DEFAULT_GOOGLE_REVIEW_URL}`
+                  : `Dear ${guestLabel}, greetings from Hotel Coastal View! Group Booking ${group.group_code} (${activeRoomLines.length} room(s), ${cIn} to ${cOut}) — Total: ${fmtRs(pricing.grandTotalPaise)}, Balance Due: ${fmtRs(pricing.balanceDuePaise)}.`;
               void dispatchClickToWhatsApp({
                 recipientMobile: leadGuest?.mobile || "",
                 recipientName: guestLabel,
-                templateKey: "booking_confirmation",
+                templateKey: group.status === "checked_out" ? "checkout_thanks" : "booking_confirmation",
                 placeholders: {
                   booking_ref: group.group_code,
                   check_in_date: cIn,
                   check_out_date: cOut,
-                  room_type: `${activeRoomLines.length} Rooms`
+                  room_type: `${activeRoomLines.length} Rooms`,
+                  review_link: DEFAULT_GOOGLE_REVIEW_URL
                 },
                 messageText: msg
               });
@@ -2563,9 +2567,10 @@ export const GroupBookingDetailPage: React.FC = () => {
                                 placeholders: {
                                   invoice_number: inv.invoice_number,
                                   amount: amtStr,
-                                  invoice_link: verifyUrl
+                                  invoice_link: verifyUrl,
+                                  review_link: DEFAULT_GOOGLE_REVIEW_URL
                                 },
-                                messageText: `Thank you for staying at Hotel Coastal View, ${guestLabel}. Your ${isNoGstInv ? "Invoice" : "GST Tax Invoice"} #${inv.invoice_number} for Rs. ${amtStr} is ready. View/Verify: ${verifyUrl}`
+                                messageText: `Thank you for staying at Hotel Coastal View, ${guestLabel}. Your ${isNoGstInv ? "Invoice" : "GST Tax Invoice"} #${inv.invoice_number} for Rs. ${amtStr} is ready. View/Verify: ${verifyUrl} | Please share your Google review: ${DEFAULT_GOOGLE_REVIEW_URL}`
                               });
                             }}
                             className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold flex items-center gap-1"

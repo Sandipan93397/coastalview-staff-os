@@ -17,7 +17,8 @@ import {
   getSpecialCalendarDay,
   GstRateMode,
   parseGstOverridePercent,
-  resolveAccommodationGstRateFromTariff
+  resolveAccommodationGstRateFromTariff,
+  DEFAULT_GOOGLE_REVIEW_URL
 } from "@coastal-view/shared";
 import { GstToggleControl } from "../components/ui/GstToggleControl";
 import {
@@ -1290,7 +1291,7 @@ export const ReservationsPage: React.FC = () => {
                               const rNum = firstRoom?.roomNumber || res.assignedRoomNumber || "";
                               const rType = firstRoom?.roomTypeName || "Room";
                               const msg = isCheckedOut
-                                ? `Safe travels ${res.guestName}! Thank you for choosing Hotel Coastal View.${res.invoiceNumber ? ` Your Invoice #${res.invoiceNumber} is settled.` : ""} Please share your feedback!`
+                                ? `Safe travels ${res.guestName}! Thank you for choosing Hotel Coastal View.${rNum ? ` We hope you enjoyed your stay in Room ${rNum}.` : ""}${res.invoiceNumber ? ` Invoice #${res.invoiceNumber} is settled.` : ""} Please share your Google review: ${DEFAULT_GOOGLE_REVIEW_URL}`
                                 : isCheckedIn
                                   ? `Namaste ${res.guestName}! Welcome to Hotel Coastal View. Your Room ${rNum || "is ready"} (${cIn} to ${cOut}). Reply here or call reception anytime.`
                                   : `Dear ${res.guestName}, your booking at Hotel Coastal View is confirmed! Ref: ${refCode} | Check-in: ${cIn} | Check-out: ${cOut} | Room: ${rNum ? `Room ${rNum} (${rType})` : rType}.`;
@@ -1304,7 +1305,8 @@ export const ReservationsPage: React.FC = () => {
                                   check_in_date: cIn,
                                   check_out_date: cOut,
                                   room_number: rNum,
-                                  room_type: rType
+                                  room_type: rType,
+                                  review_link: DEFAULT_GOOGLE_REVIEW_URL
                                 },
                                 messageText: msg
                               });

@@ -8,7 +8,8 @@ import {
   validateGSTIN,
   validateInvoicePrefix,
   GstTaxCategory,
-  AccommodationSlabRule
+  AccommodationSlabRule,
+  DEFAULT_GOOGLE_REVIEW_URL
 } from "@coastal-view/shared";
 import { mailProvider } from "../email/nodemailer.provider.js";
 import { whatsappProvider } from "../reminders/whatsapp.provider.js";
@@ -104,7 +105,8 @@ settingsRouter.get("/", requireAuth, checkSettingsAccess, (req: Request, res: Re
       metaCredentialsPresent: whatsappProvider.isMetaCredentialsPresent(),
       clickToChatEnabled: whatsappClickToChatEnabled,
       businessNumber: String(settingsObj.whatsapp_business_number || settingsObj.contact_phone || ""),
-      defaultLanguage: settingsObj.whatsapp_default_language === "hi" ? "hi" : "en"
+      defaultLanguage: settingsObj.whatsapp_default_language === "hi" ? "hi" : "en",
+      googleReviewUrl: String(settingsObj.google_review_url || DEFAULT_GOOGLE_REVIEW_URL)
     },
     emailConfigured: emailStatus.configured,
     emailDetails: emailStatus,

@@ -8,7 +8,8 @@ import {
   renderInvoice80mmHtml,
   buildTaxBreakdownFromInvoice,
   isWithoutGstInvoice,
-  InvoiceDTO
+  InvoiceDTO,
+  DEFAULT_GOOGLE_REVIEW_URL
 } from "@coastal-view/shared";
 import { Printer, Download, MessageCircle, Mail, X, FileText, Smartphone } from "lucide-react";
 import { useSettings } from "../../context/SettingsContext";
@@ -171,12 +172,13 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       maximumFractionDigits: 2
     });
     const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(invoice.invoiceNumber)}`;
+    const reviewUrl = String((settings as any).google_review_url || DEFAULT_GOOGLE_REVIEW_URL);
     const hotelLabel = invoice.hotelName || settings.hotel_name || "Hotel Coastal View";
     const docLabel = hideGst ? "Invoice" : "GST Tax Invoice";
     const messageText =
       language === "hi"
-        ? `नमस्ते ${invoice.customerName},\n${hotelLabel} में ठहरने के लिए धन्यवाद। आपका ${docLabel} #${invoice.invoiceNumber} (राशि ₹${amountStr}) तैयार है।\nचेक-इन: ${invoice.checkInDate} | चेक-आउट: ${invoice.checkOutDate}\nसत्यापन / विवरण: ${verifyUrl}`
-        : `Namaste ${invoice.customerName},\nThank you for staying at ${hotelLabel}. Your ${docLabel} #${invoice.invoiceNumber} for Rs. ${amountStr} is ready.\nStay: ${invoice.checkInDate} to ${invoice.checkOutDate}\nVerify Invoice: ${verifyUrl}`;
+        ? `नमस्ते ${invoice.customerName},\n${hotelLabel} में ठहरने के लिए धन्यवाद। आपका ${docLabel} #${invoice.invoiceNumber} (राशि ₹${amountStr}) तैयार है।\nचेक-इन: ${invoice.checkInDate} | चेक-आउट: ${invoice.checkOutDate}\nसत्यापन / विवरण: ${verifyUrl}\nकृपया Google पर अपना अनुभव साझा करें: ${reviewUrl}`
+        : `Namaste ${invoice.customerName},\nThank you for staying at ${hotelLabel}. Your ${docLabel} #${invoice.invoiceNumber} for Rs. ${amountStr} is ready.\nStay: ${invoice.checkInDate} to ${invoice.checkOutDate}\nVerify Invoice: ${verifyUrl}\nPlease share your Google review: ${reviewUrl}`;
 
     const result = await dispatchClickToWhatsApp({
       recipientMobile: invoice.customerMobile,
@@ -187,7 +189,8 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
         hotel_name: hotelLabel,
         invoice_number: invoice.invoiceNumber,
         amount: amountStr,
-        invoice_link: verifyUrl
+        invoice_link: verifyUrl,
+        review_link: reviewUrl
       },
       messageText
     });

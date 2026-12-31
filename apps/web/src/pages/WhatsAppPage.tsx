@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { DEFAULT_GOOGLE_REVIEW_URL } from "@coastal-view/shared";
 import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 import {
   ArrowLeft,
@@ -93,8 +94,12 @@ export default function WhatsAppPage() {
     room_type: "",
     invoice_number: "",
     amount: "",
-    invoice_link: ""
+    invoice_link: "",
+    review_link: DEFAULT_GOOGLE_REVIEW_URL
   });
+  const [autofillSummary, setAutofillSummary] = useState<string>("");
+  const [autofillLoading, setAutofillLoading] = useState<boolean>(false);
+  const lastFetchedDigitsRef = useRef<string>("");
   const [customMessage, setCustomMessage] = useState("");
   const [sending, setSending] = useState(false);
   const [lastClickUrl, setLastClickUrl] = useState<string | null>(null);
@@ -130,6 +135,13 @@ export default function WhatsAppPage() {
       if (tplRes.ok) {
         const tData = await tplRes.json();
         setTemplates(tData.templates || []);
+        if (tData.provider?.hotelName || tData.provider?.reviewUrl) {
+          setPlaceholders(prev => ({
+            ...prev,
+            ...(tData.provider?.hotelName ? { hotel_name: tData.provider.hotelName } : {}),
+            ...(tData.provider?.reviewUrl ? { review_link: tData.provider.reviewUrl } : {})
+          }));
+        }
         const drafts: Record<string, { body_en: string; body_hi: string; is_active: boolean }> = {};
         for (const t of tData.templates || []) {
           drafts[t.id] = { body_en: t.body_en, body_hi: t.body_hi, is_active: t.is_active };
@@ -155,6 +167,67 @@ export default function WhatsAppPage() {
   useEffect(() => {
     fetchAll();
   }, [logStatusFilter]);
+
+  const fetchGuestDetails = async (mobile: string, opts?: { overwriteName?: boolean; force?: boolean }) => {
+    const digits = mobile.replace(/\D/g, "");
+    const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+    if (last10.length < 10) {
+      setAutofillSummary("");
+      return;
+    }
+    if (!opts?.force && lastFetchedDigitsRef.current === last10) {
+      return;
+    }
+    lastFetchedDigitsRef.current = last10;
+    setAutofillLoading(true);
+    try {
+      const res = await fetch(`/api/v1/whatsapp/guest-details?mobile=${encodeURIComponent(mobile)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.guestName && (opts?.overwriteName || !recipientName.trim())) {
+        setRecipientName(data.guestName);
+      }
+      if (data.placeholders) {
+        setPlaceholders(prev => ({
+          ...prev,
+          hotel_name: data.placeholders.hotel_name || prev.hotel_name,
+          room_number: data.placeholders.room_number || "",
+          booking_ref: data.placeholders.booking_ref || "",
+          check_in_date: data.placeholders.check_in_date || "",
+          check_out_date: data.placeholders.check_out_date || "",
+          room_type: data.placeholders.room_type || "",
+          invoice_number: data.placeholders.invoice_number || "",
+          amount: data.placeholders.amount || "",
+          invoice_link: data.placeholders.invoice_link || "",
+          review_link: data.placeholders.review_link || prev.review_link || DEFAULT_GOOGLE_REVIEW_URL
+        }));
+      }
+      setAutofillSummary(
+        data.summary
+          ? `Auto-fetched: ${data.summary}`
+          : data.found
+            ? "Guest record found (no room/invoice linked yet)"
+            : ""
+      );
+    } catch {
+      // Ignore transient autofill network errors
+    } finally {
+      setAutofillLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const digits = recipientMobile.replace(/\D/g, "");
+    if (digits.length < 10) {
+      lastFetchedDigitsRef.current = "";
+      setAutofillSummary("");
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchGuestDetails(recipientMobile);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [recipientMobile]);
 
   const currentTemplate = useMemo(
     () => templates.find(t => t.key === selectedTemplateKey) || null,
@@ -429,9 +502,21 @@ export default function WhatsAppPage() {
               <form onSubmit={handleSend} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                      Guest Mobile *
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-semibold text-neutral-700">
+                        Guest Mobile *
+                      </label>
+                      {recipientMobile.replace(/\D/g, "").length >= 10 && (
+                        <button
+                          type="button"
+                          onClick={() => void fetchGuestDetails(recipientMobile, { overwriteName: true, force: true })}
+                          className="text-[11px] font-semibold text-[#14307a] hover:underline flex items-center gap-1"
+                        >
+                          <RefreshCw size={11} className={autofillLoading ? "animate-spin" : ""} />
+                          {autofillLoading ? "Fetching..." : "Auto-Fetch Details"}
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="tel"
                       value={recipientMobile}
@@ -454,6 +539,13 @@ export default function WhatsAppPage() {
                     />
                   </div>
                 </div>
+
+                {autofillSummary && (
+                  <div className="p-2 rounded-lg text-xs font-semibold bg-blue-50 text-[#14307a] border border-blue-200 flex items-center gap-1.5">
+                    <CheckCircle2 size={14} className="text-blue-600 shrink-0" />
+                    <span>{autofillSummary}</span>
+                  </div>
+                )}
 
                 {recipientConsent && (
                   <div
@@ -483,6 +575,7 @@ export default function WhatsAppPage() {
                         if (found) {
                           setRecipientMobile(found.mobile);
                           setRecipientName(found.guest_name);
+                          void fetchGuestDetails(found.mobile, { overwriteName: true, force: true });
                         }
                       }}
                       className="w-full px-3 py-2 text-xs border border-neutral-300 rounded-lg bg-neutral-50"

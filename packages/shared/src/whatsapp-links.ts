@@ -3,6 +3,8 @@
  * Enables zero-cost, Meta-App-free dispatch directly through WhatsApp Web / Business App.
  */
 
+export const DEFAULT_GOOGLE_REVIEW_URL = "https://maps.app.goo.gl/xgaDe7bycUQSDMvt9";
+
 export function normalizeWhatsAppPhone(
   mobile?: string | null,
   defaultCountryCode = "91"

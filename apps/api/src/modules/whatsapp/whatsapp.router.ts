@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import { DEFAULT_GOOGLE_REVIEW_URL } from "@coastal-view/shared";
 import { db } from "../../db/client.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { logAudit } from "../audit/audit.service.js";
@@ -19,6 +20,8 @@ whatsappRouter.get("/templates", requireAuth, requireRole(ALLOWED_ROLES), (_req:
   const templates = db.getWhatsAppTemplates();
   const whatsappDefaultLang = String(db.getSettingValue("whatsapp_default_language", "en"));
   const whatsappBusinessNumber = String(db.getSettingValue("whatsapp_business_number", ""));
+  const hotelName = String(db.getSettingValue("hotel_name", "Coastal View Hotel") || "Coastal View Hotel");
+  const reviewUrl = String(db.getSettingValue("google_review_url", DEFAULT_GOOGLE_REVIEW_URL) || DEFAULT_GOOGLE_REVIEW_URL);
   res.json({
     success: true,
     templates,
@@ -27,7 +30,9 @@ whatsappRouter.get("/templates", requireAuth, requireRole(ALLOWED_ROLES), (_req:
       mode: whatsappProvider.isConfigured() ? "live" : "mock",
       deliveryChannel: whatsappProvider.isConfigured() ? "cloud_api" : "click_to_chat",
       defaultLanguage: whatsappDefaultLang === "hi" ? "hi" : "en",
-      businessNumber: whatsappBusinessNumber
+      businessNumber: whatsappBusinessNumber,
+      hotelName,
+      reviewUrl
     }
   });
 });
@@ -123,6 +128,17 @@ whatsappRouter.get("/consents", requireAuth, requireRole(ALLOWED_ROLES), (req: R
   res.json({ success: true, consents });
 });
 
+// 4b. GET /api/v1/whatsapp/guest-details — Auto-fetch stay, reservation & invoice details for template placeholders
+whatsappRouter.get("/guest-details", requireAuth, requireRole(ALLOWED_ROLES), (req: Request, res: Response) => {
+  const mobile = typeof req.query.mobile === "string" ? req.query.mobile : "";
+  const origin = `${req.protocol}://${req.get("host") || ""}`;
+  const details = db.getWhatsAppGuestAutofill(mobile, origin.endsWith("://") ? "" : origin);
+  res.json({
+    success: true,
+    ...details
+  });
+});
+
 // 5. PATCH /api/v1/whatsapp/consents — Update or add guest consent status
 whatsappRouter.patch("/consents", requireAuth, requireRole(ALLOWED_ROLES), (req: Request, res: Response) => {
   const { mobile, guestName, optedIn, source, guestId } = req.body;
@@ -177,10 +193,24 @@ whatsappRouter.post("/send", requireAuth, requireRole(ALLOWED_ROLES), async (req
   const tplKey = templateKey ? String(templateKey) : "custom";
 
   const hotelNameSetting = db.getSettings().find((s: any) => s.key === "hotel_name")?.value || "Coastal View Hotel";
+  let parsedHotelName = String(hotelNameSetting);
+  try { parsedHotelName = JSON.parse(parsedHotelName); } catch {}
+  const origin = `${req.protocol}://${req.get("host") || ""}`;
+  const autofill = db.getWhatsAppGuestAutofill(cleanMobile, origin.endsWith("://") ? "" : origin);
+  const nonEmptyPlaceholders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(autofill.placeholders || {})) {
+    if (v) nonEmptyPlaceholders[k] = String(v);
+  }
+  for (const [k, v] of Object.entries(placeholders || {})) {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      nonEmptyPlaceholders[k] = String(v);
+    }
+  }
   const mergedPlaceholders: Record<string, string> = {
-    hotel_name: String(hotelNameSetting),
-    guest_name: String(recipientName || "Guest"),
-    ...placeholders
+    hotel_name: parsedHotelName,
+    review_link: String(db.getSettingValue("google_review_url", DEFAULT_GOOGLE_REVIEW_URL) || DEFAULT_GOOGLE_REVIEW_URL),
+    guest_name: String(recipientName || autofill.guestName || "Guest"),
+    ...nonEmptyPlaceholders
   };
 
   if (!finalMessage && tplKey !== "custom") {

@@ -12,7 +12,8 @@ import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 import {
   GstTaxCategory,
   AccommodationSlabRule,
-  ReportsLockSettingsDTO
+  ReportsLockSettingsDTO,
+  DEFAULT_GOOGLE_REVIEW_URL
 } from "@coastal-view/shared";
 import {
   Building,
@@ -2019,7 +2020,7 @@ export const SettingsPage: React.FC = () => {
                           </Link>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-white p-3 rounded border border-gray-200">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-white p-3 rounded border border-gray-200">
                           <div>
                             <label className="text-[11px] text-gray-500 block mb-1">WhatsApp Dispatch Mode</label>
                             <select
@@ -2059,6 +2060,17 @@ export const SettingsPage: React.FC = () => {
                               <option value="en">English</option>
                               <option value="hi">हिन्दी (Hindi)</option>
                             </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-gray-500 block mb-1">Google Review / Feedback Link</label>
+                            <input
+                              type="url"
+                              disabled={isReception}
+                              value={settings.google_review_url ?? DEFAULT_GOOGLE_REVIEW_URL}
+                              onChange={(e) => handleSettingChange("google_review_url", e.target.value)}
+                              placeholder={DEFAULT_GOOGLE_REVIEW_URL}
+                              className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs font-mono"
+                            />
                           </div>
                         </div>
 

@@ -227,6 +227,46 @@ describe("Tile 5: WhatsApp Templates, Message Log, Consent & Manual Send Tests",
       expect(settingsRes.status).toBe(200);
       expect(settingsRes.body.integrationsStatus.whatsappConfigured).toBe(true);
       expect(settingsRes.body.integrationsStatus.whatsappDetails?.mode).toBe("click_to_chat");
+      expect(settingsRes.body.integrationsStatus.whatsappDetails?.googleReviewUrl).toBe("https://maps.app.goo.gl/xgaDe7bycUQSDMvt9");
+    });
+
+    it("includes Google review link in checkout_thanks template and auto-fetches stay room details by mobile", async () => {
+      const tplRes = await request(app)
+        .get("/api/v1/whatsapp/templates")
+        .set("Cookie", receptionCookie);
+      expect(tplRes.status).toBe(200);
+      expect(tplRes.body.provider.reviewUrl).toBe("https://maps.app.goo.gl/xgaDe7bycUQSDMvt9");
+      const checkoutTpl = tplRes.body.templates.find((t: any) => t.key === "checkout_thanks");
+      expect(checkoutTpl.variables).toContain("review_link");
+      expect(checkoutTpl.body_en).toContain("{{review_link}}");
+      expect(checkoutTpl.body_hi).toContain("{{review_link}}");
+
+      const firstStay = db.getStays()[0];
+      expect(firstStay).toBeDefined();
+      const occ = (db as any).data.stayOccupants.find((o: any) => o.stay_id === firstStay.id);
+      const guest = occ ? db.findGuestById(occ.guest_id) : undefined;
+      expect(guest?.mobile).toBeTruthy();
+
+      const lookupRes = await request(app)
+        .get(`/api/v1/whatsapp/guest-details?mobile=${encodeURIComponent(guest!.mobile)}`)
+        .set("Cookie", receptionCookie);
+      expect(lookupRes.status).toBe(200);
+      expect(lookupRes.body.found).toBe(true);
+      expect(lookupRes.body.guestName).toBe(guest!.full_name);
+      expect(lookupRes.body.placeholders.room_number).toBe(firstStay.room_number);
+      expect(lookupRes.body.placeholders.review_link).toBe("https://maps.app.goo.gl/xgaDe7bycUQSDMvt9");
+
+      const sendRes = await request(app)
+        .post("/api/v1/whatsapp/send")
+        .set("Cookie", receptionCookie)
+        .send({
+          recipientMobile: guest!.mobile,
+          templateKey: "checkout_thanks",
+          language: "en"
+        });
+      expect(sendRes.status).toBe(200);
+      expect(sendRes.body.log.message_text).toContain(firstStay.room_number);
+      expect(sendRes.body.log.message_text).toContain("https://maps.app.goo.gl/xgaDe7bycUQSDMvt9");
     });
   });
 });

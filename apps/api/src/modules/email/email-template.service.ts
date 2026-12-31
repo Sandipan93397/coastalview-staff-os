@@ -1,3 +1,5 @@
+import { DEFAULT_GOOGLE_REVIEW_URL } from "@coastal-view/shared";
+
 export interface CheckoutEmailVariables {
   guest_name: string;
   hotel_name: string;
@@ -292,7 +294,7 @@ export function renderCheckoutEmail(
   // Review URL fallback
   const variablesWithDefaults: CheckoutEmailVariables = {
     ...vars,
-    review_url: vars.review_url || "https://g.page/r/coastal-view-review",
+    review_url: vars.review_url || DEFAULT_GOOGLE_REVIEW_URL,
     property_address: vars.property_address || "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455"
   };
 
