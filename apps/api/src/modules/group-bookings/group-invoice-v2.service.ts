@@ -1,9 +1,9 @@
 import PDFDocument from "pdfkit";
+import QRCode from "qrcode";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
 import { formatPaymentModeDisplay, hasSplitPaymentAmounts, isWithoutGstInvoice, PrintFormat } from "@coastal-view/shared";
 import { getGroupBookingDetail } from "./group-bookings.service.js";
-import { drawSocialQrBannerPdfKit, getSocialQrBannerHeightPdfKit } from "../printing/pdfkit-social-qr.js";
 
 function fmtRs(paise: number): string {
   return `Rs. ${(Number(paise || 0) / 100).toLocaleString("en-IN", {
@@ -268,6 +268,19 @@ export async function generateImprovedGroupInvoicePdf(
   const isA5 = format === "a5";
 
   const upiId = db.getSettingValue("upi_id", "");
+  const verifyUrl = `${process.env.PUBLIC_APP_URL || "https://hotelcoastalview.online"}/verify-invoice/${encodeURIComponent(
+    invoice.invoice_number
+  )}`;
+  const verifyQrPng = await QRCode.toBuffer(verifyUrl, { width: 84, margin: 1 });
+  const upiQrPng =
+    upiId && !is80mm
+      ? await QRCode.toBuffer(
+          `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(
+            invoice.hotel_name || "Hotel Coastal View"
+          )}&am=${(Math.max(0, invoice.total_receipt_paise || 0) / 100).toFixed(2)}&cu=INR`,
+          { width: 84, margin: 1 }
+        )
+      : null;
 
   const buffer = await new Promise<Buffer>((resolve, reject) => {
     const pageSize: [number, number] | "A4" | "A5" = is80mm ? [226.77, 820] : isA5 ? "A5" : "A4";
@@ -396,10 +409,11 @@ export async function generateImprovedGroupInvoicePdf(
       );
       if (upiId) doc.text(`UPI ID: ${upiId}`);
       doc.moveDown(0.3);
-      const social80H = getSocialQrBannerHeightPdfKit("80mm", contentW);
-      ensurePageSpace(doc, social80H + 18, bottomReserve);
-      doc.y = drawSocialQrBannerPdfKit(doc, { x: margin, y: doc.y, maxWidth: contentW, format: "80mm" }) + 5;
-      doc.fontSize(6).fillColor(slate).text("Thank you for staying with us!", margin, doc.y, { width: contentW, align: "center" });
+      const qrX = margin + (contentW - 56) / 2;
+      doc.image(verifyQrPng, qrX, doc.y, { width: 56 });
+      doc.y += 58;
+      doc.fontSize(6).fillColor(slate).text("Scan to Verify Invoice (No PII)", { align: "center" });
+      doc.text("Thank you for staying with us!", { align: "center" });
     } else {
       // ==================== A4 & A5 STRUCTURED INVOICE ====================
       const fsBase = isA5 ? 7.5 : 8.5;
@@ -870,31 +884,44 @@ export async function generateImprovedGroupInvoicePdf(
 
       doc.y = Math.max(leftEndY, sumStartY + totBoxH) + 10;
 
-      // ==================== COMPLIANCE NOTES & SOCIAL QR BANNER ====================
-      const compBoxH = isA5 ? 28 : 30;
-      const socialBannerH = getSocialQrBannerHeightPdfKit(format, contentW);
-      ensurePageSpace(doc, compBoxH + socialBannerH + 16, bottomReserve);
+      // ==================== QR CODES & COMPLIANCE FOOTER ====================
+      ensurePageSpace(doc, 76, bottomReserve);
+      const qrBoxY = doc.y;
+      const qrSize = isA5 ? 46 : 54;
+      doc.rect(margin, qrBoxY, contentW, qrSize + 18).stroke(borderCol);
 
-      const compBoxY = doc.y;
-      doc.rect(margin, compBoxY, contentW, compBoxH).fillAndStroke(tintBg, borderCol);
+      doc.image(verifyQrPng, margin + 8, qrBoxY + 5, { width: qrSize });
+      doc
+        .fontSize(fsSmall - 0.5)
+        .font("Helvetica-Bold")
+        .fillColor(navy)
+        .text("Verify Invoice", margin + 8, qrBoxY + qrSize + 7, { width: qrSize, align: "center" });
+
+      let infoX = margin + qrSize + 18;
+      if (upiQrPng) {
+        doc.image(upiQrPng, infoX, qrBoxY + 5, { width: qrSize });
+        doc
+          .fontSize(fsSmall - 0.5)
+          .font("Helvetica-Bold")
+          .fillColor(navy)
+          .text("Scan UPI Pay", infoX, qrBoxY + qrSize + 7, { width: qrSize, align: "center" });
+        infoX += qrSize + 14;
+      }
+
+      const infoW = margin + contentW - infoX - 8;
       doc
         .fontSize(fsSmall - 0.5)
         .font("Helvetica")
         .fillColor(slate)
-        .text("E-Invoice IRN: [Reserved — TODO: CONFIRM WITH CA: e-invoicing applicability]", margin + 8, compBoxY + 5, {
-          width: contentW - 16
+        .text("E-Invoice IRN: [Reserved — TODO: CONFIRM WITH CA: e-invoicing applicability]", infoX, qrBoxY + 8, {
+          width: infoW
         })
-        .text(
-          `Check-out Time: ${invoice.checkout_time || "9:30 A.M."} | Subject to Mandarmani Jurisdiction | ${
-            hideGst ? "This is a computer-generated invoice." : "This is a computer-generated GST invoice."
-          }`,
-          margin + 8,
-          compBoxY + (isA5 ? 16 : 17),
-          { width: contentW - 16 }
-        );
+        .text(`Check-out Time: ${invoice.checkout_time || "9:30 A.M."} | Subject to Mandarmani Jurisdiction`, infoX, qrBoxY + 24, {
+          width: infoW
+        })
+        .text(hideGst ? "This is a computer-generated invoice." : "This is a computer-generated GST invoice.", infoX, qrBoxY + 38, { width: infoW });
 
-      const socialStartY = compBoxY + compBoxH + (isA5 ? 6 : 8);
-      doc.y = drawSocialQrBannerPdfKit(doc, { x: margin, y: socialStartY, maxWidth: contentW, format }) + 6;
+      doc.y = qrBoxY + qrSize + 24;
     }
 
     // ==================== OPTIONAL ANNEXURES (A4 / A5) ====================
