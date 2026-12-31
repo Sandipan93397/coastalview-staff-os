@@ -2152,6 +2152,7 @@ export interface CheckedInIndividualItemDTO {
   nights: number;
   hoursBooked?: number | null;
   overdue: boolean;
+  isTodayCheckIn: boolean;
   leadGuest: CheckedInOccupantDTO | null;
   occupants: CheckedInOccupantDTO[];
   paxCount: number;
@@ -2248,9 +2249,43 @@ export interface CheckedInGroupItemDTO {
   checkedInRoomsCount: number;
   totalRoomLines: number;
   totalPax: number;
+  isTodayCheckIn: boolean;
   grandTotalPaise: number;
   advancePaidPaise: number;
   balanceDuePaise: number;
+}
+
+export interface TodayArrivalItemDTO {
+  id: string;
+  kind: "individual" | "group" | "online";
+  guestName: string;
+  mobile: string;
+  email?: string | null;
+  bookingReference?: string | null;
+  groupBookingId?: string | null;
+  reservationId?: string | null;
+  onlineBookingId?: string | null;
+  assignedRoomId?: string | null;
+  roomTypeId?: string | null;
+  roomNumbers: string[];
+  roomTypeNames: string[];
+  checkInDate: string;
+  checkOutDate: string;
+  checkInTime?: string | null;
+  checkOutTime?: string | null;
+  nights: number;
+  paxCount: number;
+  adultsCount: number;
+  childrenCount: number;
+  status: string;
+  source: string;
+  ratePerNightPaise: number;
+  gstRateMode?: GstRateMode;
+  gstRatePercent?: number;
+  advancePaidPaise: number;
+  estimatedTotalPaise: number;
+  alreadyCheckedInRooms?: string[];
+  pendingRoomNumbers?: string[];
 }
 
 export interface CheckedInListSummaryDTO {
@@ -2261,12 +2296,16 @@ export interface CheckedInListSummaryDTO {
   totalGuestsInHouse: number;
   overdueCount: number;
   withoutGstCount: number;
+  todayIstDate: string;
+  todayCheckedInCount: number;
+  todayPendingArrivalsCount: number;
 }
 
 export interface CheckedInListResponseDTO {
   summary: CheckedInListSummaryDTO;
   individual: CheckedInIndividualItemDTO[];
   groups: CheckedInGroupItemDTO[];
+  todayArrivals: TodayArrivalItemDTO[];
 }
 
 export interface UpdateCheckedInGuestInput {

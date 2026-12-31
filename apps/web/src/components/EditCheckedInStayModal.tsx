@@ -506,6 +506,9 @@ export const EditCheckedInStayModal: React.FC<EditCheckedInStayModalProps> = ({
                           onChange={e => updateGuestField(idx, { idType: e.target.value })}
                           className="w-full px-3 py-1.5 rounded-lg border border-[#e1d8c6] bg-white focus:outline-hidden focus:border-[#14307a]"
                         >
+                          {g.idType && !ID_TYPE_OPTIONS.includes(g.idType) && (
+                            <option value={g.idType}>{g.idType} (Legacy on file)</option>
+                          )}
                           {ID_TYPE_OPTIONS.map(opt => (
                             <option key={opt || "none"} value={opt}>
                               {opt || "-- Select ID Type --"}

@@ -837,6 +837,9 @@ export const EditCheckedInGroupModal: React.FC<EditCheckedInGroupModalProps> = (
                       onChange={e => setGuestIdType(e.target.value)}
                       className="w-full px-2.5 py-1.5 rounded-lg border border-[#e1d8c6] bg-white"
                     >
+                      {guestIdType && !ID_TYPES.includes(guestIdType) && (
+                        <option value={guestIdType}>{guestIdType} (Legacy on file)</option>
+                      )}
                       {ID_TYPES.map(t => (
                         <option key={t || "none"} value={t}>
                           {t || "-- Select ID --"}

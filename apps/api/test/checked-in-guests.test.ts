@@ -498,4 +498,135 @@ describe("Checked-In Guests List (Individual & Group) & Live In-House Editing", 
       .set("Cookie", manager.cookie);
     expect(delLeadRes.status).toBe(400);
   });
+
+  it("6. Today's Check-In filter shows active today check-ins + DB/Calendar expected arrivals and preserves legacy Aadhaar edits", async () => {
+    const reception = issueTestSessionCookie("reception");
+    const manager = issueTestSessionCookie("manager");
+
+    const istToday = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+    const istYesterday = new Date(Date.now() + 5.5 * 3600_000 - 86400_000).toISOString().slice(0, 10);
+    const istTomorrow = new Date(Date.now() + 5.5 * 3600_000 + 86400_000).toISOString().slice(0, 10);
+    const istDay2 = new Date(Date.now() + 5.5 * 3600_000 + 2 * 86400_000).toISOString().slice(0, 10);
+
+    const availRooms = db.getRooms().filter(r => r.status === "available");
+    const rTodayWalkin = availRooms[0];
+    const rYesterdayWalkin = availRooms[1];
+    const rTodayRes = availRooms[2];
+    const rTomorrowRes = availRooms[3];
+
+    // Seed legacy Aadhaar guest checked in TODAY
+    const todayCiRes = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", reception.cookie)
+      .send({
+        allocations: [
+          {
+            roomId: rTodayWalkin.id,
+            roomNumber: rTodayWalkin.room_number,
+            rentPerNightPaise: 250000,
+            discount: 0,
+            discountType: "%",
+            gstInclusive: false,
+            gstPercent: 5,
+            checkInDate: istToday,
+            checkOutDate: istTomorrow,
+            bedChargePaise: 0,
+            bedChargeMode: "one_time",
+            otherChargePaise: 0,
+            otherChargeMode: "one_time",
+            guests: [
+              {
+                role: "Lead",
+                name: "Rima Das",
+                mobile: "8334084163",
+                sex: "Female",
+                nationality: "Indian",
+                idType: "Voter ID",
+                idNumber: "VTR111222"
+              }
+            ]
+          }
+        ],
+        advancePaidPaise: 100000,
+        paymentMode: "Cash"
+      });
+    expect(todayCiRes.status).toBe(201);
+    const todayStayId = todayCiRes.body.stayIds[0];
+
+    // Simulate legacy Aadhaar stored in DB from an earlier build
+    const rimaGuest = db.findGuestByMobileAndName("8334084163", "Rima Das")!;
+    rimaGuest.id_type = "Aadhaar";
+    rimaGuest.id_number_masked = "••••••••8927";
+    db.save();
+
+    // Updating name/mobile/remarks while preserving legacy Aadhaar metadata succeeds cleanly
+    const legacyPatchOk = await request(app)
+      .patch(`/api/v1/checkin/stays/${todayStayId}`)
+      .set("Cookie", reception.cookie)
+      .send({
+        guests: [
+          {
+            guestId: rimaGuest.id,
+            role: "Lead",
+            fullName: "Rima Das Updated",
+            mobile: "8334084199",
+            idType: "Aadhaar"
+          }
+        ],
+        remarks: "Updated contact"
+      });
+    expect(legacyPatchOk.status).toBe(200);
+    expect(legacyPatchOk.body.stay.leadGuest.fullName).toBe("Rima Das Updated");
+    expect(legacyPatchOk.body.stay.leadGuest.idNumberMasked).toBe("••••••••8927");
+
+    // Seed check-in from YESTERDAY (should NOT appear under type=today)
+    const yestCiRes = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", reception.cookie)
+      .send({
+        allocations: [
+          {
+            roomId: rYesterdayWalkin.id,
+            roomNumber: rYesterdayWalkin.room_number,
+            rentPerNightPaise: 250000,
+            discount: 0,
+            discountType: "%",
+            gstInclusive: false,
+            gstPercent: 5,
+            checkInDate: istYesterday,
+            checkOutDate: istTomorrow,
+            bedChargePaise: 0,
+            bedChargeMode: "one_time",
+            otherChargePaise: 0,
+            otherChargeMode: "one_time",
+            guests: [{ role: "Lead", name: "Yesterday Guest", mobile: "9111122222", sex: "Male", nationality: "Indian" }]
+          }
+        ],
+        advancePaidPaise: 0,
+        paymentMode: "Cash"
+      });
+    expect(yestCiRes.status).toBe(201);
+
+    // Seed Confirmed Reservation arriving TODAY (on Calendar/DB) + Reservation arriving TOMORROW
+    const todayArrGuest = db.resolveOrCreateGuest({ fullName: "Calendar Arrival Today", mobile: "9888877777" });
+    db.createReservation(todayArrGuest.id, rTodayRes.id, istToday, istTomorrow, 260000, manager.userId);
+
+    const tomArrGuest = db.resolveOrCreateGuest({ fullName: "Future Arrival Tomorrow", mobile: "9777766666" });
+    db.createReservation(tomArrGuest.id, rTomorrowRes.id, istTomorrow, istDay2, 260000, manager.userId);
+
+    // Query type=today
+    const todayListRes = await request(app)
+      .get("/api/v1/checkin/checked-in?type=today")
+      .set("Cookie", reception.cookie);
+    expect(todayListRes.status).toBe(200);
+    expect(todayListRes.body.summary.todayIstDate).toBe(istToday);
+
+    const checkedInNamesToday = todayListRes.body.individual.map((i: any) => i.leadGuest?.fullName);
+    expect(checkedInNamesToday).toContain("Rima Das Updated");
+    expect(checkedInNamesToday).not.toContain("Yesterday Guest");
+
+    const arrivalNamesToday = todayListRes.body.todayArrivals.map((a: any) => a.guestName);
+    expect(arrivalNamesToday).toContain("Calendar Arrival Today");
+    expect(arrivalNamesToday).not.toContain("Future Arrival Tomorrow");
+  });
 });

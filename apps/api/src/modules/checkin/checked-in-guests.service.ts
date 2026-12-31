@@ -1,4 +1,5 @@
 import { db, GuestRecord, StayRecord } from "../../db/client.js";
+import { formatIstDateIso } from "../../utils/ist.js";
 import { logAudit } from "../audit/audit.service.js";
 import {
   encryptSensitiveField,
@@ -18,6 +19,7 @@ import {
   isWithoutGstMode,
   normalizeGstRateMode,
   parseGstOverridePercent,
+  TodayArrivalItemDTO,
   UpdateCheckedInGuestInput,
   UpdateCheckedInStayPayload
 } from "@coastal-view/shared";
@@ -109,9 +111,24 @@ function mapOccupantDto(
   };
 }
 
+function isTodayCheckInMatch(
+  checkInDate?: string | null,
+  checkInAtIso?: string | null,
+  todayIst: string = formatIstDateIso()
+): boolean {
+  if (checkInDate && String(checkInDate).slice(0, 10) === todayIst) {
+    return true;
+  }
+  if (checkInAtIso) {
+    return formatIstDateIso(checkInAtIso) === todayIst;
+  }
+  return false;
+}
+
 function buildIndividualDto(
   stay: StayRecord,
-  siblingMap: Map<string, string[]>
+  siblingMap: Map<string, string[]>,
+  todayIst: string = formatIstDateIso()
 ): CheckedInIndividualItemDTO {
   const room = db.findRoomById(stay.room_id) || db.findRoomByNumber(stay.room_number);
   const roomType = room ? db.findRoomTypeById(room.room_type_id) : undefined;
@@ -204,6 +221,11 @@ function buildIndividualDto(
     nights: Number((stay as any).nights ?? (stay.stay_type === "hourly" ? 0 : 1)),
     hoursBooked: stay.hours_booked ?? null,
     overdue: computeOverdueStatus(stay),
+    isTodayCheckIn: isTodayCheckInMatch(
+      stay.check_in_date,
+      (stay as any).check_in_at ?? stay.expected_check_in_at ?? null,
+      todayIst
+    ),
     leadGuest,
     occupants,
     paxCount: Math.max(1, occupants.length),
@@ -231,7 +253,7 @@ function buildIndividualDto(
   };
 }
 
-function buildGroupDto(gbId: string): CheckedInGroupItemDTO | null {
+function buildGroupDto(gbId: string, todayIst: string = formatIstDateIso()): CheckedInGroupItemDTO | null {
   const detail = getGroupBookingDetail(gbId);
   const gb = detail.group as any;
   if (!["checked_in", "partly_checked_in"].includes(gb.status)) {
@@ -358,20 +380,234 @@ function buildGroupDto(gbId: string): CheckedInGroupItemDTO | null {
     checkedInRoomsCount: checkedInRooms.length,
     totalRoomLines: nonCancelledRooms.length,
     totalPax: Math.max(guests.length, totalPaxFromRooms, 1),
+    isTodayCheckIn:
+      isTodayCheckInMatch(null, gb.check_in_at, todayIst) ||
+      checkedInRooms.some((r: any) => isTodayCheckInMatch(null, r.check_in_at, todayIst)),
     grandTotalPaise: Number(detail.pricing?.grandTotalPaise || 0),
     advancePaidPaise: Number(detail.pricing?.advancePaidPaise || gb.advance_paid_paise || 0),
     balanceDuePaise: Number(detail.pricing?.balanceDuePaise || 0)
   };
 }
 
+function buildTodayArrivals(todayIst: string, realGroupIds: Set<string>): TodayArrivalItemDTO[] {
+  const arrivals: TodayArrivalItemDTO[] = [];
+  const rooms = db.getRooms();
+  const roomTypes = db.getRoomTypes();
+  const roomMap = new Map(rooms.map(r => [r.id, r]));
+  const rtMap = new Map(roomTypes.map(rt => [rt.id, rt]));
+
+  const handledReservationIds = new Set<string>();
+  const activeStayResIds = new Set<string>(
+    (db.data.stays || [])
+      .filter(s => s.status === "active" && (s as any).reservation_id)
+      .map(s => String((s as any).reservation_id))
+  );
+
+  // 1. Scheduled Individual Reservations arriving today (not yet checked in)
+  for (const r of db.getReservations() as any[]) {
+    if (r.is_test) continue;
+    if (!["confirmed", "held"].includes(String(r.status || "").toLowerCase())) continue;
+    const isGroupShadow =
+      (r.group_booking_id && realGroupIds.has(r.group_booking_id)) ||
+      (db.data.groupBookings || []).some(
+        (g: any) => realGroupIds.has(g.id) && (g.reservation_id === r.id || (r.booking_reference && g.group_code === r.booking_reference))
+      );
+    if (isGroupShadow) continue;
+
+    const rRooms = (db.getReservationRooms() || []).filter(
+      rr => rr.reservation_id === r.id && ["confirmed", "held"].includes(String(rr.status || "").toLowerCase())
+    );
+    const matchingRooms = rRooms.filter(rr => String(rr.check_in_date || "").slice(0, 10) === todayIst);
+    if (matchingRooms.length === 0 && String(r.check_in_date || "").slice(0, 10) !== todayIst) continue;
+    if (activeStayResIds.has(r.id)) continue;
+
+    handledReservationIds.add(r.id);
+    const targetLines = matchingRooms.length > 0 ? matchingRooms : rRooms;
+    const firstLine = targetLines[0];
+    const firstRoomObj = firstLine ? roomMap.get(firstLine.room_id) : undefined;
+    const firstRtObj = firstRoomObj ? rtMap.get(firstRoomObj.room_type_id) : undefined;
+    const guest = r.guest_id ? db.findGuestById(r.guest_id) : undefined;
+
+    const roomNumbers = targetLines
+      .map(rr => roomMap.get(rr.room_id)?.room_number)
+      .filter(Boolean) as string[];
+    const roomTypeNames = [
+      ...new Set(
+        targetLines
+          .map(rr => {
+            const rm = roomMap.get(rr.room_id);
+            return rm ? rtMap.get(rm.room_type_id)?.name : undefined;
+          })
+          .filter(Boolean)
+      )
+    ] as string[];
+
+    const checkInDate = String(firstLine?.check_in_date || r.check_in_date || todayIst).slice(0, 10);
+    const checkOutDate = String(firstLine?.check_out_date || r.check_out_date || todayIst).slice(0, 10);
+    const nights =
+      checkOutDate > checkInDate
+        ? Math.max(1, Math.round((new Date(checkOutDate).getTime() - new Date(checkInDate).getTime()) / 86400000))
+        : 1;
+    const ratePaise = Number(firstLine?.rate_per_night_paise ?? (firstLine as any)?.rate_paise ?? firstRtObj?.base_rate_paise ?? 250000);
+    const adults = Number(r.adults_count || 2);
+    const children = Number(r.children_count || 0);
+    const gstMode = normalizeGstRateMode((firstLine as any)?.gst_rate_mode || r.gst_rate_mode, (firstLine as any)?.gst_override_percent);
+
+    arrivals.push({
+      id: `arr_res_${r.id}`,
+      kind: "individual",
+      guestName: guest?.full_name || "Guest",
+      mobile: guest?.mobile || "",
+      email: guest?.email ?? null,
+      bookingReference: r.booking_reference || r.id.slice(-8),
+      reservationId: r.id,
+      assignedRoomId: firstLine?.room_id ?? null,
+      roomTypeId: firstRoomObj?.room_type_id ?? null,
+      roomNumbers: roomNumbers.length > 0 ? roomNumbers : ["Unassigned"],
+      roomTypeNames: roomTypeNames.length > 0 ? roomTypeNames : ["Standard Room"],
+      checkInDate,
+      checkOutDate,
+      checkInTime: (firstLine as any)?.check_in_time || "12:00",
+      checkOutTime: (firstLine as any)?.check_out_time || "09:30",
+      nights,
+      paxCount: Math.max(1, adults + children),
+      adultsCount: adults,
+      childrenCount: children,
+      status: String(r.status || "confirmed"),
+      source: String(r.source || "reception"),
+      ratePerNightPaise: ratePaise,
+      gstRateMode: gstMode,
+      gstRatePercent: firstLine?.gst_rate_percent ?? 5,
+      advancePaidPaise: Number(r.advancePaidPaise ?? r.advance_paid_paise ?? 0),
+      estimatedTotalPaise: targetLines.reduce((sum, l) => sum + Number(l.rate_per_night_paise || ratePaise) * nights, 0) || ratePaise * nights
+    });
+  }
+
+  // 2. Scheduled Group Bookings arriving today (confirmed, tentative, or partly_checked_in with pending rooms today)
+  for (const gb of (db.data.groupBookings || []) as any[]) {
+    if (!realGroupIds.has(gb.id) || gb.is_test) continue;
+    if (!["confirmed", "tentative", "partly_checked_in"].includes(gb.status)) continue;
+    if (gb.reservation_id) handledReservationIds.add(gb.reservation_id);
+
+    const lines = (db.data.groupRooms || []).filter(
+      (r: any) => r.group_booking_id === gb.id && r.status !== "cancelled"
+    );
+    const pendingLines = lines.filter((r: any) => r.status !== "checked_in" && r.status !== "checked_out");
+    if (pendingLines.length === 0) continue;
+
+    const startsToday =
+      isTodayCheckInMatch(null, gb.check_in_at, todayIst) ||
+      pendingLines.some((r: any) => isTodayCheckInMatch(null, r.check_in_at, todayIst));
+    if (!startsToday) continue;
+
+    let detail: any = null;
+    try {
+      detail = getGroupBookingDetail(gb.id);
+    } catch {
+      detail = null;
+    }
+
+    const checkInDate = formatIstDateIso(gb.check_in_at || todayIst);
+    const checkOutDate = formatIstDateIso(gb.check_out_at || todayIst);
+    const nights =
+      checkOutDate > checkInDate
+        ? Math.max(1, Math.round((new Date(checkOutDate).getTime() - new Date(checkInDate).getTime()) / 86400000))
+        : 1;
+    const totalAdults = pendingLines.reduce((s: number, r: any) => s + Number(r.adults_count || 1), 0);
+    const totalChildren = pendingLines.reduce((s: number, r: any) => s + Number(r.children_count || 0), 0);
+
+    arrivals.push({
+      id: `arr_grp_${gb.id}`,
+      kind: "group",
+      guestName: gb.group_name || detail?.leadGuest?.fullName || "Group Booking",
+      mobile: detail?.leadGuest?.mobile || "",
+      email: detail?.leadGuest?.email ?? null,
+      bookingReference: gb.group_code || gb.id,
+      groupBookingId: gb.id,
+      reservationId: gb.reservation_id ?? null,
+      roomNumbers: pendingLines.map((r: any) => String(r.room_number || "")).filter(Boolean),
+      roomTypeNames: [...new Set(pendingLines.map((r: any) => String(r.room_type_name || "Room")))] as string[],
+      checkInDate,
+      checkOutDate,
+      checkInTime: String(gb.check_in_at || "").includes("T") ? String(gb.check_in_at).slice(11, 16) : "12:00",
+      nights,
+      paxCount: Math.max(1, totalAdults + totalChildren),
+      adultsCount: Math.max(1, totalAdults),
+      childrenCount: Math.max(0, totalChildren),
+      status: gb.status,
+      source: gb.source || "group",
+      ratePerNightPaise: Number(pendingLines[0]?.applied_rate_paise || 250000),
+      advancePaidPaise: Number(detail?.pricing?.advancePaidPaise ?? gb.advance_paid_paise ?? 0),
+      estimatedTotalPaise: Number(detail?.pricing?.grandTotalPaise || 0),
+      alreadyCheckedInRooms: lines.filter((r: any) => r.status === "checked_in").map((r: any) => String(r.room_number)),
+      pendingRoomNumbers: pendingLines.map((r: any) => String(r.room_number))
+    });
+  }
+
+  // 3. Online Booking Requests scheduled for today not already backed by a handled reservation
+  for (const obr of (db.data.onlineBookingRequests || []) as any[]) {
+    if (obr.is_test) continue;
+    if (!["new", "pending", "accepted", "ready_for_arrival", "id_pending", "confirmed"].includes(String(obr.status || ""))) {
+      continue;
+    }
+    if (String(obr.check_in_date || "").slice(0, 10) !== todayIst) continue;
+    if (obr.assigned_reservation_id && (handledReservationIds.has(obr.assigned_reservation_id) || activeStayResIds.has(obr.assigned_reservation_id))) {
+      continue;
+    }
+
+    const assignedRoom = obr.assigned_room_id
+      ? roomMap.get(obr.assigned_room_id)
+      : obr.suggested_room_id
+        ? roomMap.get(obr.suggested_room_id)
+        : undefined;
+    const reqType = obr.requested_room_type_id ? rtMap.get(obr.requested_room_type_id) : undefined;
+    const checkInDate = String(obr.check_in_date || todayIst).slice(0, 10);
+    const checkOutDate = String(obr.check_out_date || todayIst).slice(0, 10);
+    const nights =
+      checkOutDate > checkInDate
+        ? Math.max(1, Math.round((new Date(checkOutDate).getTime() - new Date(checkInDate).getTime()) / 86400000))
+        : 1;
+
+    arrivals.push({
+      id: `arr_obr_${obr.id}`,
+      kind: "online",
+      guestName: obr.guest_name || "Online Guest",
+      mobile: obr.guest_mobile || "",
+      email: obr.guest_email ?? null,
+      bookingReference: obr.reference || obr.id.slice(-8),
+      onlineBookingId: obr.id,
+      reservationId: obr.assigned_reservation_id ?? null,
+      assignedRoomId: assignedRoom?.id ?? null,
+      roomTypeId: obr.requested_room_type_id ?? assignedRoom?.room_type_id ?? null,
+      roomNumbers: assignedRoom ? [assignedRoom.room_number] : ["Unassigned"],
+      roomTypeNames: [reqType?.name || "Room"],
+      checkInDate,
+      checkOutDate,
+      checkInTime: "12:00",
+      nights,
+      paxCount: Math.max(1, Number(obr.adults_count || 2) + Number(obr.children_count || 0)),
+      adultsCount: Number(obr.adults_count || 2),
+      childrenCount: Number(obr.children_count || 0),
+      status: String(obr.status || "new"),
+      source: String(obr.source || "website"),
+      ratePerNightPaise: Number(obr.quoted_base_rate_paise || reqType?.base_rate_paise || 250000),
+      advancePaidPaise: Number(obr.advance_paid_paise || 0),
+      estimatedTotalPaise: Number(obr.quoted_total_paise || 0)
+    });
+  }
+
+  return arrivals.sort((a, b) => a.guestName.localeCompare(b.guestName));
+}
+
 export function listCheckedInGuests(filters?: {
-  type?: "all" | "individual" | "group";
+  type?: "all" | "individual" | "group" | "today";
   q?: string;
 }): CheckedInListResponseDTO {
   if (db.reconcileGroupBookingStatuses()) {
     db.save();
   }
 
+  const todayIst = formatIstDateIso();
   const realGroupIds = getRealGroupIds();
   const groupStayIds = new Set<string>();
   const allGroups: CheckedInGroupItemDTO[] = [];
@@ -379,7 +615,7 @@ export function listCheckedInGuests(filters?: {
   for (const gb of (db.data.groupBookings || []) as any[]) {
     if (!realGroupIds.has(gb.id)) continue;
     if (["checked_in", "partly_checked_in"].includes(gb.status)) {
-      const dto = buildGroupDto(gb.id);
+      const dto = buildGroupDto(gb.id, todayIst);
       if (dto) {
         allGroups.push(dto);
         for (const r of dto.rooms) {
@@ -413,16 +649,21 @@ export function listCheckedInGuests(filters?: {
   }
 
   const allIndividual = individualActiveStays
-    .map(s => buildIndividualDto(s, siblingMap))
+    .map(s => buildIndividualDto(s, siblingMap, todayIst))
     .sort((a, b) => a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }));
 
   allGroups.sort((a, b) => b.checkInAt.localeCompare(a.checkInAt));
+  const allTodayArrivals = buildTodayArrivals(todayIst, realGroupIds);
 
   const totalGroupRoomsCheckedIn = allGroups.reduce((sum, g) => sum + g.checkedInRoomsCount, 0);
   const groupOverdueCount = allGroups.filter(g => {
     const outMs = Date.parse(String(g.checkOutAt || ""));
     return !Number.isNaN(outMs) && Date.now() > outMs;
   }).length;
+
+  const todayCheckedInCount =
+    allIndividual.filter(i => i.isTodayCheckIn).length +
+    allGroups.filter(g => g.isTodayCheckIn).length;
 
   const summary = {
     totalActiveStays: allIndividual.length + totalGroupRoomsCheckedIn,
@@ -435,7 +676,10 @@ export function listCheckedInGuests(filters?: {
     overdueCount: allIndividual.filter(i => i.overdue).length + groupOverdueCount,
     withoutGstCount:
       allIndividual.filter(i => i.isWithoutGst).length +
-      allGroups.filter(g => g.isWithoutGst).length
+      allGroups.filter(g => g.isWithoutGst).length,
+    todayIstDate: todayIst,
+    todayCheckedInCount,
+    todayPendingArrivalsCount: allTodayArrivals.length
   };
 
   const q = (filters?.q || "").trim().toLowerCase();
@@ -477,10 +721,24 @@ export function listCheckedInGuests(filters?: {
     );
   };
 
+  const matchesQueryArrival = (item: TodayArrivalItemDTO) => {
+    if (!q) return true;
+    return (
+      item.guestName.toLowerCase().includes(q) ||
+      item.mobile.toLowerCase().includes(q) ||
+      (item.bookingReference || "").toLowerCase().includes(q) ||
+      item.roomNumbers.some(rn => rn.toLowerCase().includes(q))
+    );
+  };
+
+  const indivBase = type === "today" ? allIndividual.filter(i => i.isTodayCheckIn) : allIndividual;
+  const groupBase = type === "today" ? allGroups.filter(g => g.isTodayCheckIn) : allGroups;
+
   return {
     summary,
-    individual: type === "group" ? [] : allIndividual.filter(matchesQueryIndividual),
-    groups: type === "individual" ? [] : allGroups.filter(matchesQueryGroup)
+    individual: type === "group" ? [] : indivBase.filter(matchesQueryIndividual),
+    groups: type === "individual" ? [] : groupBase.filter(matchesQueryGroup),
+    todayArrivals: allTodayArrivals.filter(matchesQueryArrival)
   };
 }
 
@@ -563,16 +821,21 @@ export function updateCheckedInIndividualStay(
         }
       }
 
-      if (isAadhaarDisallowed(gInput.idType, gInput.idNumber)) {
-        throw new Error("Aadhaar card is not accepted per hotel ID policy. Please use Passport, Driving License, or Voter ID.");
-      }
-
       const existingOcc =
         (gInput.occupantId ? existingOccRows.find(o => o.id === gInput.occupantId) : undefined) ||
         (gInput.guestId ? existingOccRows.find(o => o.guest_id === gInput.guestId) : undefined);
       const existingGuest =
         (existingOcc ? db.findGuestById(existingOcc.guest_id) : undefined) ||
         (gInput.guestId ? db.findGuestById(gInput.guestId) : undefined);
+
+      const newIdRaw = gInput.idNumber && !isMaskedIdInput(gInput.idNumber) ? gInput.idNumber.trim() : "";
+      const existingWasAadhaar = Boolean(existingGuest?.id_type && /aadhaa?r|uidai/i.test(existingGuest.id_type));
+      if (newIdRaw && isAadhaarDisallowed(gInput.idType, newIdRaw)) {
+        throw new Error("Aadhaar card is not accepted per hotel ID policy. Please use Passport, Driving License, or Voter ID.");
+      }
+      if (!existingWasAadhaar && gInput.idType && /aadhaa?r|uidai/i.test(gInput.idType)) {
+        throw new Error("Aadhaar card is not accepted per hotel ID policy. Please use Passport, Driving License, or Voter ID.");
+      }
 
       const age = resolveUpdatedAge(gInput, stay.check_in_date, existingGuest);
       const isMinor = age !== null && age < 18;

@@ -481,10 +481,14 @@ checkinRouter.get("/check-availability", requireAuth, requireRole(["owner", "man
   res.json(result);
 });
 
-// 6. Checked-In Guests List (Individual + Group)
+// 6. Checked-In Guests List (Individual + Group + Today's Check-In)
 checkinRouter.get("/checked-in", requireAuth, requireRole(["owner", "manager", "reception"]), (req: Request, res: Response) => {
   const rawType = typeof req.query.type === "string" ? req.query.type : "all";
-  const type = (rawType === "individual" || rawType === "group" ? rawType : "all") as "all" | "individual" | "group";
+  const type = (rawType === "individual" || rawType === "group" || rawType === "today" ? rawType : "all") as
+    | "all"
+    | "individual"
+    | "group"
+    | "today";
   const q = typeof req.query.q === "string" ? req.query.q : undefined;
   const result = listCheckedInGuests({ type, q });
   res.json(result);

@@ -1887,10 +1887,16 @@ export function upsertGroupGuest(
   const gb = db.data.groupBookings.find(g => g.id === groupId) as any;
   if (!gb) throw new Error("Group booking not found.");
   if (!guestInput.full_name || !guestInput.full_name.trim()) throw new Error("Guest full name is required.");
-  if (guestInput.id_type && /aadhaa?r|uidai/i.test(guestInput.id_type)) {
+  const existingForPolicy = guestInput.id
+    ? (db.data.groupGuests || []).find(g => g.id === guestInput.id && g.group_booking_id === groupId)
+    : undefined;
+  const incomingNewId = Boolean(guestInput.idNumber && guestInput.idNumber.trim());
+  const existingWasAadhaar = Boolean(existingForPolicy?.id_type && /aadhaa?r|uidai/i.test(existingForPolicy.id_type));
+  const settingAadhaarType = Boolean(guestInput.id_type && /aadhaa?r|uidai/i.test(guestInput.id_type));
+  if (incomingNewId && (settingAadhaarType || (!guestInput.id_type || /id document|aadhaa?r|uidai/i.test(guestInput.id_type))) && /^\d{12}$/.test(guestInput.idNumber!.replace(/[\s-]/g, "").trim())) {
     throw new Error("Aadhaar card is not accepted per hotel ID policy. Please use Passport, Driving License, or Voter ID.");
   }
-  if (guestInput.idNumber && (!guestInput.id_type || /id document|aadhaa?r|uidai/i.test(guestInput.id_type)) && /^\d{12}$/.test(guestInput.idNumber.replace(/[\s-]/g, "").trim())) {
+  if ((incomingNewId || !existingWasAadhaar) && settingAadhaarType) {
     throw new Error("Aadhaar card is not accepted per hotel ID policy. Please use Passport, Driving License, or Voter ID.");
   }
   if (guestInput.is_lead && guestInput.age !== undefined && guestInput.age !== null && guestInput.age < 18) {
