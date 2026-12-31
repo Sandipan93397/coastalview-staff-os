@@ -177,8 +177,8 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     const docLabel = hideGst ? "Invoice" : "GST Tax Invoice";
     const messageText =
       language === "hi"
-        ? `नमस्ते ${invoice.customerName},\n${hotelLabel} में ठहरने के लिए धन्यवाद। आपका ${docLabel} #${invoice.invoiceNumber} (राशि ₹${amountStr}) तैयार है।\nचेक-इन: ${invoice.checkInDate} | चेक-आउट: ${invoice.checkOutDate}\nसत्यापन / विवरण: ${verifyUrl}\nकृपया Google पर अपना अनुभव साझा करें: ${reviewUrl}`
-        : `Namaste ${invoice.customerName},\nThank you for staying at ${hotelLabel}. Your ${docLabel} #${invoice.invoiceNumber} for Rs. ${amountStr} is ready.\nStay: ${invoice.checkInDate} to ${invoice.checkOutDate}\nVerify Invoice: ${verifyUrl}\nPlease share your Google review: ${reviewUrl}`;
+        ? `🧾 *आधिकारिक ${docLabel} — ${hotelLabel}*\nनमस्ते *${invoice.customerName}*! 🙏\n\n📄 *इनवॉइस नंबर:* ${invoice.invoiceNumber}\n💰 *कुल राशि:* ₹${amountStr}\n📅 *चेक-इन:* ${invoice.checkInDate} | *चेक-आउट:* ${invoice.checkOutDate}\n🔗 *इनवॉइस देखें:* ${verifyUrl}\n\n⭐ कृपया Google पर अपना अनुभव साझा करें:\n${reviewUrl}`
+        : `🧾 *Official ${docLabel} — ${hotelLabel}*\nNamaste *${invoice.customerName}*! 🙏\n\n📄 *Invoice No:* ${invoice.invoiceNumber}\n💰 *Total Amount:* ₹${amountStr}\n📅 *Stay:* ${invoice.checkInDate} to ${invoice.checkOutDate}\n🔗 *View / Verify Invoice:* ${verifyUrl}\n\n⭐ Please share your Google review:\n${reviewUrl}`;
 
     const result = await dispatchClickToWhatsApp({
       recipientMobile: invoice.customerMobile,

@@ -387,7 +387,7 @@ export const OnlineBookingDetailPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        const msg = `Dear ${booking.guestName}, greetings from Hotel Coastal View! Regarding your online booking (${booking.reference}) for ${booking.requestedRoomTypeName} (${booking.checkInDate} to ${booking.checkOutDate}) — Total: ${formatPaiseToINR(booking.quotedTotalPaise)}, Balance Due at Desk: ${formatPaiseToINR(booking.balanceDuePaise)}.`;
+                        const msg = `✅ *Booking Update — Hotel Coastal View*\nHello *${booking.guestName}*, greetings from *Hotel Coastal View*! 🌴\n\n📋 *Booking Ref:* ${booking.reference}\n🏨 *Room Category:* ${booking.requestedRoomTypeName}\n📅 *Check-in:* ${booking.checkInDate}\n📅 *Check-out:* ${booking.checkOutDate}\n💰 *Total:* ${formatPaiseToINR(booking.quotedTotalPaise)} | *Balance at Desk:* ${formatPaiseToINR(booking.balanceDuePaise)}\n\nWe look forward to hosting you! ✨`;
                         void dispatchClickToWhatsApp({
                           recipientMobile: booking.guestMobile,
                           recipientName: booking.guestName,

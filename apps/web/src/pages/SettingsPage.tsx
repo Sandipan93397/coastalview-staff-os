@@ -2094,7 +2094,7 @@ export const SettingsPage: React.FC = () => {
                                   recipientName: "Test Contact",
                                   templateKey: "custom",
                                   language: settings.whatsapp_default_language === "hi" ? "hi" : "en",
-                                  messageText: `Namaste! WhatsApp 1-Click connection test from ${settings.hotel_name || "Hotel Coastal View"} is working.`
+                                  messageText: `✅ *WhatsApp Connected!*\n🙏 Namaste from *${settings.hotel_name || "Hotel Coastal View"}* 🏨✨\nYour 1-Click WhatsApp messaging is active and ready!`
                                 });
                                 if (res.blockedByConsent) {
                                   setTestWhatsAppResult({ ok: false, message: res.error || "Recipient opted out." });

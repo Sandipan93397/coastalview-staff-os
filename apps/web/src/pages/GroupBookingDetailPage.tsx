@@ -694,8 +694,8 @@ export const GroupBookingDetailPage: React.FC = () => {
               const guestLabel = leadGuest?.fullName || company?.name || group.group_name;
               const msg =
                 group.status === "checked_out"
-                  ? `Safe travels ${guestLabel}! Thank you for choosing Hotel Coastal View for Group ${group.group_code} (${activeRoomLines.length} room(s), ${cIn} to ${cOut}). Please share your Google review: ${DEFAULT_GOOGLE_REVIEW_URL}`
-                  : `Dear ${guestLabel}, greetings from Hotel Coastal View! Group Booking ${group.group_code} (${activeRoomLines.length} room(s), ${cIn} to ${cOut}) — Total: ${fmtRs(pricing.grandTotalPaise)}, Balance Due: ${fmtRs(pricing.balanceDuePaise)}.`;
+                  ? `🌊 *Thank You for Staying With Us!*\nSafe travels, *${guestLabel}*! 🙏✨\n\nThank you for choosing *Hotel Coastal View* for Group *${group.group_code}* (${activeRoomLines.length} room(s), ${cIn} to ${cOut}).\n\n⭐ Enjoyed your stay? Please share a quick review on Google:\n${DEFAULT_GOOGLE_REVIEW_URL}\n\nHope to welcome your group again soon! 💙`
+                  : `✅ *Group Booking Confirmed!*\nHello *${guestLabel}*, greetings from *Hotel Coastal View* 🌴\n\n📋 *Group Ref:* ${group.group_code}\n🏨 *Rooms:* ${activeRoomLines.length} Room(s)\n📅 *Stay:* ${cIn} to ${cOut}\n💰 *Total:* ${fmtRs(pricing.grandTotalPaise)} | *Balance Due:* ${fmtRs(pricing.balanceDuePaise)}\n\nWe look forward to hosting your group! ✨`;
               void dispatchClickToWhatsApp({
                 recipientMobile: leadGuest?.mobile || "",
                 recipientName: guestLabel,
@@ -2570,7 +2570,7 @@ export const GroupBookingDetailPage: React.FC = () => {
                                   invoice_link: verifyUrl,
                                   review_link: DEFAULT_GOOGLE_REVIEW_URL
                                 },
-                                messageText: `Thank you for staying at Hotel Coastal View, ${guestLabel}. Your ${isNoGstInv ? "Invoice" : "GST Tax Invoice"} #${inv.invoice_number} for Rs. ${amtStr} is ready. View/Verify: ${verifyUrl} | Please share your Google review: ${DEFAULT_GOOGLE_REVIEW_URL}`
+                                messageText: `🧾 *Official ${isNoGstInv ? "Invoice" : "GST Tax Invoice"} — Hotel Coastal View*\nThank you for staying with us, *${guestLabel}*! 🙏\n\n📄 *Invoice No:* ${inv.invoice_number}\n💰 *Total Amount:* ₹${amtStr}\n🔗 *View / Verify Invoice:* ${verifyUrl}\n\n⭐ Please share your Google review:\n${DEFAULT_GOOGLE_REVIEW_URL}`
                               });
                             }}
                             className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold flex items-center gap-1"

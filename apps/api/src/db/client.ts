@@ -4801,8 +4801,8 @@ export class MemoryDbClient {
     const roomGstPercent = isWithoutGst
       ? 0
       : explicitStayGst !== null
-      ? explicitStayGst
-      : this.getEffectiveTaxRate(isHourly ? "hourly_stay" : "room_accommodation", perNightRatePaise);
+        ? explicitStayGst
+        : this.getEffectiveTaxRate(isHourly ? "hourly_stay" : "room_accommodation", perNightRatePaise);
     const foodGstPercent = isWithoutGst ? 0 : this.getEffectiveTaxRate("restaurant_food", foodTotalPaise || 100);
     const accommodationTaxablePaise = roomChargesPaise + bedChargesPaise + otherChargesPaise + extraFolioPaise;
     const roomTaxSplit = splitGstAmount(accommodationTaxablePaise, roomGstPercent);
@@ -5132,13 +5132,13 @@ export class MemoryDbClient {
     const isSplitMode = String(payload.paymentMode || "").toLowerCase() === "split";
     const rawSplit = payload.splitPayment ?? (
       (payload as any).cashPaise !== undefined ||
-      (payload as any).upiPaise !== undefined ||
-      (payload as any).cardPaise !== undefined
+        (payload as any).upiPaise !== undefined ||
+        (payload as any).cardPaise !== undefined
         ? {
-            cashPaise: (payload as any).cashPaise,
-            upiPaise: (payload as any).upiPaise,
-            cardPaise: (payload as any).cardPaise
-          }
+          cashPaise: (payload as any).cashPaise,
+          upiPaise: (payload as any).upiPaise,
+          cardPaise: (payload as any).cardPaise
+        }
         : null
     );
     const validatedSplit = isSplitMode ? validateSplitPayment(totalReceiptPaise, rawSplit) : null;
@@ -11896,70 +11896,90 @@ export class MemoryDbClient {
 
   ensureWhatsAppDefaults() {
     const now = new Date().toISOString();
-    if (!this.data.whatsappTemplates || this.data.whatsappTemplates.length === 0) {
-      this.data.whatsappTemplates = [
-        {
-          id: "wa_tpl_welcome",
-          key: "welcome",
-          name: "Welcome Greeting",
-          category: "welcome",
-          body_en: "Namaste {{guest_name}}! Welcome to {{hotel_name}}. Your Room {{room_number}} is ready. Need anything during your stay? Just reply here or call reception.",
-          body_hi: "नमस्ते {{guest_name}}! {{hotel_name}} में आपका स्वागत है। आपका कमरा {{room_number}} तैयार है। किसी भी सहायता के लिए कृपया रिसेप्शन पर संपर्क करें।",
-          variables: ["guest_name", "hotel_name", "room_number"],
-          is_active: true,
-          updated_at: now
-        },
-        {
-          id: "wa_tpl_booking",
-          key: "booking_confirmation",
-          name: "Booking Confirmation",
-          category: "booking_confirmation",
-          body_en: "Dear {{guest_name}}, your booking at {{hotel_name}} is confirmed! Ref: {{booking_ref}} | Check-in: {{check_in_date}} | Check-out: {{check_out_date}} | Room: {{room_type}}.",
-          body_hi: "प्रिय {{guest_name}}, {{hotel_name}} में आपकी बुकिंग कन्फर्म हो गई है! संदर्भ: {{booking_ref}} | चेक-इन: {{check_in_date}} | चेक-आउट: {{check_out_date}} | कमरा: {{room_type}}।",
-          variables: ["guest_name", "hotel_name", "booking_ref", "check_in_date", "check_out_date", "room_type"],
-          is_active: true,
-          updated_at: now
-        },
-        {
-          id: "wa_tpl_invoice",
-          key: "invoice",
-          name: "GST Invoice Delivery",
-          category: "invoice",
-          body_en: "Thank you for staying at {{hotel_name}}, {{guest_name}}. Your GST Tax Invoice #{{invoice_number}} for Rs. {{amount}} is ready. Download/View: {{invoice_link}}",
-          body_hi: "{{hotel_name}} में ठहरने के लिए धन्यवाद, {{guest_name}}। आपका GST टैक्स इनवॉइस #{{invoice_number}} (राशि ₹{{amount}}) तैयार है। यहाँ देखें: {{invoice_link}}",
-          variables: ["hotel_name", "guest_name", "invoice_number", "amount", "invoice_link"],
-          is_active: true,
-          updated_at: now
-        },
-        {
-          id: "wa_tpl_checkout",
-          key: "checkout_thanks",
-          name: "Checkout Thanks & Feedback",
-          category: "checkout_thanks",
-          body_en: "Safe travels {{guest_name}}! Thank you for choosing {{hotel_name}}. We hope you enjoyed your stay in Room {{room_number}}. Please share your Google review: {{review_link}}",
-          body_hi: "शुभ यात्रा {{guest_name}}! {{hotel_name}} को चुनने के लिए धन्यवाद। हमें उम्मीद है कि कमरा {{room_number}} में आपका प्रवास सुखद रहा। कृपया Google पर अपना अनुभव साझा करें: {{review_link}}",
-          variables: ["guest_name", "hotel_name", "room_number", "review_link"],
-          is_active: true,
-          updated_at: now
-        }
-      ];
-    }
-    const existingCheckoutTpl = (this.data.whatsappTemplates || []).find(t => t.key === "checkout_thanks");
-    if (
-      existingCheckoutTpl &&
-      !existingCheckoutTpl.variables?.includes("review_link") &&
-      !existingCheckoutTpl.body_en.includes("{{review_link}}") &&
-      existingCheckoutTpl.body_en.includes("Please share your feedback")
-    ) {
-      existingCheckoutTpl.body_en =
-        "Safe travels {{guest_name}}! Thank you for choosing {{hotel_name}}. We hope you enjoyed your stay in Room {{room_number}}. Please share your Google review: {{review_link}}";
-      if (existingCheckoutTpl.body_hi.includes("कृपया अपना फीडबैक साझा करें")) {
-        existingCheckoutTpl.body_hi =
-          "शुभ यात्रा {{guest_name}}! {{hotel_name}} को चुनने के लिए धन्यवाद। हमें उम्मीद है कि कमरा {{room_number}} में आपका प्रवास सुखद रहा। कृपया Google पर अपना अनुभव साझा करें: {{review_link}}";
+    const MODERN_TEMPLATES: WhatsAppTemplateRecord[] = [
+      {
+        id: "wa_tpl_welcome",
+        key: "welcome",
+        name: "Welcome Greeting",
+        category: "welcome",
+        body_en:
+          "🙏 Namaste *{{guest_name}}*!\nWelcome to *{{hotel_name}}* 🏨✨\n\n🚪 *Room Number:* {{room_number}}\nYour room is clean and ready for your comfortable stay.\n\nNeed room service or any assistance? Message us here anytime! 😊",
+        body_hi:
+          "🙏 नमस्ते *{{guest_name}}*!\n*{{hotel_name}}* में आपका हार्दिक स्वागत है 🏨✨\n\n🚪 *कमरा नंबर:* {{room_number}}\nआपका कमरा पूरी तरह तैयार है।\n\nरूम सर्विस या किसी भी सहायता के लिए कृपया यहाँ मैसेज करें! 😊",
+        variables: ["guest_name", "hotel_name", "room_number"],
+        is_active: true,
+        updated_at: now
+      },
+      {
+        id: "wa_tpl_booking",
+        key: "booking_confirmation",
+        name: "Booking Confirmation",
+        category: "booking_confirmation",
+        body_en:
+          "✅ *Booking Confirmed!*\nHello *{{guest_name}}*, thank you for choosing *{{hotel_name}}* 🌴\n\n📋 *Booking Ref:* {{booking_ref}}\n📅 *Check-in:* {{check_in_date}}\n📅 *Check-out:* {{check_out_date}}\n🏨 *Room:* {{room_type}}\n\nWe look forward to hosting you! ✨",
+        body_hi:
+          "✅ *बुकिंग कन्फर्म हो गई है!*\nनमस्ते *{{guest_name}}*, *{{hotel_name}}* को चुनने के लिए धन्यवाद 🌴\n\n📋 *बुकिंग नंबर:* {{booking_ref}}\n📅 *चेक-इन:* {{check_in_date}}\n📅 *चेक-आउट:* {{check_out_date}}\n🏨 *कमरा:* {{room_type}}\n\nहम आपकी मेज़बानी के लिए उत्सुक हैं! ✨",
+        variables: ["guest_name", "hotel_name", "booking_ref", "check_in_date", "check_out_date", "room_type"],
+        is_active: true,
+        updated_at: now
+      },
+      {
+        id: "wa_tpl_invoice",
+        key: "invoice",
+        name: "GST Invoice Delivery",
+        category: "invoice",
+        body_en:
+          "🧾 *Official Invoice — {{hotel_name}}*\nThank you for staying with us, *{{guest_name}}*! 🙏\n\n📄 *Invoice No:* {{invoice_number}}\n💰 *Total Amount:* ₹{{amount}}\n🔗 *View / Verify Invoice:*\n{{invoice_link}}\n\nWe hope to welcome you again soon! ✨",
+        body_hi:
+          "🧾 *आधिकारिक इनवॉइस — {{hotel_name}}*\nहमारे साथ ठहरने के लिए धन्यवाद, *{{guest_name}}*! 🙏\n\n📄 *इनवॉइस नंबर:* {{invoice_number}}\n💰 *कुल राशि:* ₹{{amount}}\n🔗 *इनवॉइस देखें:*\n{{invoice_link}}\n\nफिर से आपकी सेवा का अवसर अवश्य दें! ✨",
+        variables: ["hotel_name", "guest_name", "invoice_number", "amount", "invoice_link"],
+        is_active: true,
+        updated_at: now
+      },
+      {
+        id: "wa_tpl_checkout",
+        key: "checkout_thanks",
+        name: "Checkout Thanks & Feedback",
+        category: "checkout_thanks",
+        body_en:
+          "🌊 *Thank You for Staying With Us!*\nSafe travels, *{{guest_name}}*! 🙏✨\n\nWe loved hosting you in *Room {{room_number}}* at *{{hotel_name}}*.\n\n⭐ Enjoyed your stay? Please share a quick review on Google:\n{{review_link}}\n\nHope to see you again soon! 💙",
+        body_hi:
+          "🌊 *हमारे साथ ठहरने के लिए धन्यवाद!*\nशुभ यात्रा, *{{guest_name}}*! 🙏✨\n\n*{{hotel_name}}* के *कमरा {{room_number}}* में आपकी मेज़बानी करना हमारे लिए खुशी की बात थी।\n\n⭐ यदि आपको हमारी सेवा पसंद आई, तो कृपया Google पर अपना अनुभव साझा करें:\n{{review_link}}\n\nजल्द फिर मिलने की उम्मीद है! 💙",
+        variables: ["guest_name", "hotel_name", "room_number", "review_link"],
+        is_active: true,
+        updated_at: now
       }
-      existingCheckoutTpl.variables = ["guest_name", "hotel_name", "room_number", "review_link"];
-      existingCheckoutTpl.updated_at = now;
-      this.save();
+    ];
+
+    if (!this.data.whatsappTemplates || this.data.whatsappTemplates.length === 0) {
+      this.data.whatsappTemplates = MODERN_TEMPLATES;
+    } else {
+      let upgraded = false;
+      const legacySignatures: Record<string, string[]> = {
+        welcome: ["Need anything during your stay? Just reply here or call reception."],
+        booking_confirmation: ["Ref: {{booking_ref}} | Check-in: {{check_in_date}}"],
+        invoice: ["Your GST Tax Invoice #{{invoice_number}} for Rs. {{amount}} is ready."],
+        checkout_thanks: ["Please share your feedback!", "Please share your Google review: {{review_link}}"]
+      };
+      const modernMarkers: Record<string, string> = {
+        welcome: "🏨",
+        booking_confirmation: "✅",
+        invoice: "🧾",
+        checkout_thanks: "🌊"
+      };
+      for (const def of MODERN_TEMPLATES) {
+        const existing = this.data.whatsappTemplates.find(t => t.key === def.key);
+        const sigs = legacySignatures[def.key] || [];
+        const marker = modernMarkers[def.key];
+        if (existing && marker && !existing.body_en.includes(marker) && sigs.some(s => existing.body_en.includes(s))) {
+          existing.body_en = def.body_en;
+          existing.body_hi = def.body_hi;
+          existing.variables = [...def.variables];
+          existing.updated_at = now;
+          upgraded = true;
+        }
+      }
+      if (upgraded) this.save();
     }
     if (!this.data.whatsappLogs) {
       this.data.whatsappLogs = [];
@@ -12306,25 +12326,25 @@ export class MemoryDbClient {
     const matchingReservations = explicitRes
       ? [explicitRes]
       : (this.data.reservations || [])
-          .filter(r => guestIds.has(r.guest_id) && !["cancelled", "rejected", "expired"].includes(String(r.status || "")))
-          .sort(
-            (a, b) =>
-              resStatusRank(String(a.status || "")) - resStatusRank(String(b.status || "")) ||
-              String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || ""))
-          );
+        .filter(r => guestIds.has(r.guest_id) && !["cancelled", "rejected", "expired"].includes(String(r.status || "")))
+        .sort(
+          (a, b) =>
+            resStatusRank(String(a.status || "")) - resStatusRank(String(b.status || "")) ||
+            String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || ""))
+        );
     const resIds = new Set(matchingReservations.map(r => r.id));
 
     const matchingOnlineBookings = explicitOnline
       ? [explicitOnline]
       : (this.data.onlineBookingRequests || [])
-          .filter(o => matchesMobile(o.guest_mobile) && !["cancelled", "rejected", "expired"].includes(String(o.status || "")))
-          .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+        .filter(o => matchesMobile(o.guest_mobile) && !["cancelled", "rejected", "expired"].includes(String(o.status || "")))
+        .sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
 
     const matchingGroups = explicitGroup
       ? [explicitGroup]
       : (this.data.groupBookings || [])
-          .filter((g: any) => guestIds.has(g.lead_guest_id) && String(g.status || "") !== "cancelled")
-          .sort((a: any, b: any) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
+        .filter((g: any) => guestIds.has(g.lead_guest_id) && String(g.status || "") !== "cancelled")
+        .sort((a: any, b: any) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")));
     const groupIds = new Set(matchingGroups.map((g: any) => g.id));
 
     const occupantStayIds = new Set(
@@ -12389,9 +12409,9 @@ export class MemoryDbClient {
 
     const groupRoomNumbers = bestGroup
       ? (this.data.groupRooms || [])
-          .filter((gr: any) => gr.group_booking_id === bestGroup.id && gr.status !== "cancelled")
-          .map((gr: any) => String(gr.room_number || "").trim())
-          .filter(Boolean)
+        .filter((gr: any) => gr.group_booking_id === bestGroup.id && gr.status !== "cancelled")
+        .map((gr: any) => String(gr.room_number || "").trim())
+        .filter(Boolean)
       : [];
 
     const stayRoomObj = bestStay

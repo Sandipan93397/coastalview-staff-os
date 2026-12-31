@@ -2006,7 +2006,7 @@ export const DashboardPage: React.FC = () => {
                               check_out_date: cOut,
                               room_type: roomLabel
                             },
-                            messageText: `Dear ${res.guestName}, your booking at Hotel Coastal View is confirmed! Ref: ${refCode} | Check-in: ${cIn} | Check-out: ${cOut} | Room: ${roomLabel}.`
+                            messageText: `✅ *Booking Confirmed!*\nHello *${res.guestName}*, thank you for choosing *Hotel Coastal View* 🌴\n\n📋 *Booking Ref:* ${refCode}\n📅 *Check-in:* ${cIn}\n📅 *Check-out:* ${cOut}\n🏨 *Room:* ${roomLabel}\n\nWe look forward to hosting you! ✨`
                           });
                         }}
                       >

@@ -1290,11 +1290,12 @@ export const ReservationsPage: React.FC = () => {
                               const cOut = firstRoom?.checkOutDate || res.checkOutDate || "";
                               const rNum = firstRoom?.roomNumber || res.assignedRoomNumber || "";
                               const rType = firstRoom?.roomTypeName || "Room";
+                              const roomLabel = rNum ? `Room ${rNum} (${rType})` : rType;
                               const msg = isCheckedOut
-                                ? `Safe travels ${res.guestName}! Thank you for choosing Hotel Coastal View.${rNum ? ` We hope you enjoyed your stay in Room ${rNum}.` : ""}${res.invoiceNumber ? ` Invoice #${res.invoiceNumber} is settled.` : ""} Please share your Google review: ${DEFAULT_GOOGLE_REVIEW_URL}`
+                                ? `🌊 *Thank You for Staying With Us!*\nSafe travels, *${res.guestName}*! 🙏✨\n\nWe loved hosting you${rNum ? ` in *Room ${rNum}*` : ""} at *Hotel Coastal View*.${res.invoiceNumber ? `\n🧾 *Invoice:* #${res.invoiceNumber}` : ""}\n\n⭐ Enjoyed your stay? Please rate us on Google:\n${DEFAULT_GOOGLE_REVIEW_URL}\n\nHope to see you again soon! 💙`
                                 : isCheckedIn
-                                  ? `Namaste ${res.guestName}! Welcome to Hotel Coastal View. Your Room ${rNum || "is ready"} (${cIn} to ${cOut}). Reply here or call reception anytime.`
-                                  : `Dear ${res.guestName}, your booking at Hotel Coastal View is confirmed! Ref: ${refCode} | Check-in: ${cIn} | Check-out: ${cOut} | Room: ${rNum ? `Room ${rNum} (${rType})` : rType}.`;
+                                  ? `🙏 Namaste *${res.guestName}*!\nWelcome to *Hotel Coastal View* 🏨✨\n\n🚪 *Room:* ${roomLabel}\n📅 *Stay:* ${cIn} to ${cOut}\n\nNeed room service or any assistance? Message us here anytime! 😊`
+                                  : `✅ *Booking Confirmed!*\nHello *${res.guestName}*, thank you for choosing *Hotel Coastal View* 🌴\n\n📋 *Booking Ref:* ${refCode}\n📅 *Check-in:* ${cIn}\n📅 *Check-out:* ${cOut}\n🏨 *Room:* ${roomLabel}\n\nWe look forward to hosting you! ✨`;
                               void dispatchClickToWhatsApp({
                                 recipientMobile: res.guestMobile,
                                 recipientName: res.guestName,

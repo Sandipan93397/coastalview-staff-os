@@ -84,6 +84,26 @@ function renderPreview(text: string, placeholders: Record<string, string>): stri
   return text.replace(/\{\{(\w+)\}\}/g, (_, key) => placeholders[key] || `[${key}]`);
 }
 
+function renderWhatsAppRichText(text: string): React.ReactNode {
+  return text.split("\n").map((line, lineIdx) => {
+    const parts = line.split(/(\*[^*\n]+\*)/g);
+    return (
+      <React.Fragment key={lineIdx}>
+        {lineIdx > 0 && <br />}
+        {parts.map((part, pIdx) =>
+          part.startsWith("*") && part.endsWith("*") && part.length > 2 ? (
+            <strong key={pIdx} className="font-bold text-neutral-950">
+              {part.slice(1, -1)}
+            </strong>
+          ) : (
+            <React.Fragment key={pIdx}>{part}</React.Fragment>
+          )
+        )}
+      </React.Fragment>
+    );
+  });
+}
+
 export default function WhatsAppPage() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<"send" | "templates" | "logs" | "consents">("send");
@@ -809,7 +829,7 @@ export default function WhatsAppPage() {
                     Live WhatsApp Preview ({language === "hi" ? "Hindi" : "English"})
                   </div>
                   <div className="bg-white rounded-xl rounded-tl-none p-3.5 shadow-sm max-w-md text-xs text-neutral-800 whitespace-pre-wrap leading-relaxed">
-                    {previewText}
+                    {renderWhatsAppRichText(previewText)}
                     <div className="text-[10px] text-neutral-400 text-right mt-2">
                       {new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} ✓✓
                     </div>
