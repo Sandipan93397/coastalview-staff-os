@@ -22,6 +22,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { config } from "../config/env.js";
+import { signInvoiceShareToken } from "../modules/printing/invoice-share-token.js";
 import { formatIstDateCompact, formatIstDateIso } from "../utils/ist.js";
 import {
   RoleName,
@@ -5735,7 +5736,8 @@ export class MemoryDbClient {
       isWithoutGst: invWithoutGst,
       documentTitle: invWithoutGst ? "INVOICE" : ((inv as any).document_title || "GST INVOICE"),
       checkoutTime: getVal("checkout_time", "9:30 A.M."),
-      logoUrl: "/coastal-view-logo.jpg"
+      logoUrl: "/coastal-view-logo.jpg",
+      verifyToken: signInvoiceShareToken(inv.invoice_number)
     };
   }
 
@@ -12543,7 +12545,10 @@ export class MemoryDbClient {
     const amount = invoiceNumber
       ? (totalPaise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       : "";
-    const invoiceLink = invoiceNumber ? `${cleanOrigin}/verify-invoice/${encodeURIComponent(invoiceNumber)}` : "";
+    const shareToken = invoiceNumber ? signInvoiceShareToken(invoiceNumber) : "";
+    const invoiceLink = invoiceNumber
+      ? `${cleanOrigin}/verify-invoice/${encodeURIComponent(invoiceNumber)}?t=${encodeURIComponent(shareToken)}`
+      : "";
 
     const guestName =
       bestGuest?.full_name ||

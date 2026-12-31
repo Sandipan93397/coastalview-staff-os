@@ -69,6 +69,7 @@ import {
 } from "./group-members.service.js";
 import {
   generateImprovedGroupInvoicePdf,
+  generatePublicSharedInvoicePdf,
   getPublicInvoiceVerificationData
 } from "./group-invoice-v2.service.js";
 
@@ -630,18 +631,34 @@ kitchenGroupMealsRouter.get("/upcoming", requireAuth, requireRole(["owner", "man
   res.json({ success: true, meals: getKitchenUpcomingGroupMeals() });
 });
 
-// Public rate-limited invoice verification (zero PII, never IP-based)
+// Public rate-limited invoice verification (zero PII unless holding valid signed share token)
 const verifyLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 30,
-  keyGenerator: req => String(req.params.invoiceNumber || "global"),
+  keyGenerator: req => String(req.query.ref || req.params.invoiceNumber || "global"),
   standardHeaders: true,
   legacyHeaders: false
 });
 
+publicVerifyInvoiceRouter.get("/pdf", verifyLimiter, async (req: Request, res: Response) => {
+  try {
+    const ref = typeof req.query.ref === "string" ? req.query.ref : "";
+    const token = typeof req.query.t === "string" ? req.query.t : "";
+    const format = (["a4", "a5", "80mm"].includes(String(req.query.format)) ? req.query.format : "a4") as PrintFormat;
+    const lang = (["en", "hi", "both"].includes(String(req.query.lang)) ? req.query.lang : "en") as "en" | "hi" | "both";
+    const { buffer, filename } = await generatePublicSharedInvoicePdf(ref, token, { format, lang });
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send(buffer);
+  } catch (err: any) {
+    res.status(err.statusCode || 404).json({ error: err.message || "PDF unavailable" });
+  }
+});
+
 publicVerifyInvoiceRouter.get("/:invoiceNumber", verifyLimiter, (req: Request, res: Response) => {
   try {
-    const data = getPublicInvoiceVerificationData(String(req.params.invoiceNumber));
+    const token = typeof req.query.t === "string" ? req.query.t : null;
+    const data = getPublicInvoiceVerificationData(String(req.params.invoiceNumber), token);
     res.json({ success: true, ...data });
   } catch (err: any) {
     res.status(404).json({ error: err.message || "Invoice not found" });
@@ -650,8 +667,9 @@ publicVerifyInvoiceRouter.get("/:invoiceNumber", verifyLimiter, (req: Request, r
 
 publicVerifyInvoiceRouter.get("/*", verifyLimiter, (req: Request, res: Response) => {
   try {
+    const token = typeof req.query.t === "string" ? req.query.t : null;
     const rawPath = String((req.params as any)[0] || req.path.replace(/^\//, ""));
-    const data = getPublicInvoiceVerificationData(rawPath);
+    const data = getPublicInvoiceVerificationData(rawPath, token);
     res.json({ success: true, ...data });
   } catch (err: any) {
     res.status(404).json({ error: err.message || "Invoice not found" });

@@ -337,12 +337,36 @@ describe("Tile 5: WhatsApp Templates, Message Log, Consent & Manual Send Tests",
       expect(profSend.body.log.message_text).toContain("PROFORMA-RES-2027-KV");
       expect(profSend.body.log.message_text).toContain(profLookup.body.placeholders.amount);
 
+      const profVerifyUrl = new URL(profLookup.body.placeholders.invoice_link);
+      const profToken = profVerifyUrl.searchParams.get("t");
+      expect(profToken).toBeTruthy();
+
       const pubProfRes = await request(app).get("/api/v1/public/verify-invoice/PROFORMA-RES-2027-KV");
       expect(pubProfRes.status).toBe(200);
       expect(pubProfRes.body.verified).toBe(true);
       expect(pubProfRes.body.isProforma).toBe(true);
+      expect(pubProfRes.body.fullInvoiceAccess).toBe(false);
+      expect(pubProfRes.body.printData?.customer?.name).toBe("Verified Guest");
+      expect(pubProfRes.body.printData?.items?.length).toBeGreaterThan(0);
       expect(JSON.stringify(pubProfRes.body)).not.toContain("9811122334");
       expect(JSON.stringify(pubProfRes.body)).not.toContain("Kiran Verma");
+
+      const signedProfRes = await request(app).get(
+        `/api/v1/public/verify-invoice/PROFORMA-RES-2027-KV?t=${encodeURIComponent(profToken!)}`
+      );
+      expect(signedProfRes.status).toBe(200);
+      expect(signedProfRes.body.fullInvoiceAccess).toBe(true);
+      expect(signedProfRes.body.printData?.customer?.name).toBe("Kiran Verma");
+      expect(signedProfRes.body.printData?.items?.length).toBeGreaterThan(0);
+
+      const unsignedProfPdf = await request(app).get("/api/v1/public/verify-invoice/pdf?ref=PROFORMA-RES-2027-KV");
+      expect(unsignedProfPdf.status).toBe(403);
+
+      const signedProfPdf = await request(app).get(
+        `/api/v1/public/verify-invoice/pdf?ref=PROFORMA-RES-2027-KV&t=${encodeURIComponent(profToken!)}&format=a4`
+      );
+      expect(signedProfPdf.status).toBe(200);
+      expect(String(signedProfPdf.headers["content-type"] || "")).toContain("application/pdf");
 
       // 2) Checked-out stay with issued invoice -> real invoice number, amount & public verification
       db.data.invoices.push({
@@ -359,6 +383,17 @@ describe("Tile 5: WhatsApp Templates, Message Log, Consent & Manual Send Tests",
         check_in_date: "30.12.2026",
         check_out_date: "31.12.2026",
         nights: 1,
+        items: [
+          {
+            description: "Accommodation Charges — Deluxe Room",
+            subtext: "01 Deluxe Room × 1 Night (30.12.2026 to 31.12.2026)",
+            ratePaise: 300000,
+            quantity: 1,
+            amountPaise: 300000,
+            taxRatePercent: 5,
+            sacCode: "996311"
+          }
+        ],
         subtotal_paise: 300000,
         cgst_paise: 7500,
         sgst_paise: 7500,
@@ -378,15 +413,39 @@ describe("Tile 5: WhatsApp Templates, Message Log, Consent & Manual Send Tests",
       expect(invLookup.body.placeholders.invoice_number).toBe("CV/2026-27/000999");
       expect(invLookup.body.placeholders.amount).toBe("3,150.00");
       expect(invLookup.body.placeholders.invoice_link).toContain("/verify-invoice/CV%2F2026-27%2F000999");
+      const invVerifyUrl = new URL(invLookup.body.placeholders.invoice_link);
+      const invToken = invVerifyUrl.searchParams.get("t");
+      expect(invToken).toBeTruthy();
 
       const pubInvRes = await request(app).get("/api/v1/public/verify-invoice/CV%2F2026-27%2F000999");
       expect(pubInvRes.status).toBe(200);
       expect(pubInvRes.body.verified).toBe(true);
       expect(pubInvRes.body.isProforma).toBe(false);
+      expect(pubInvRes.body.fullInvoiceAccess).toBe(false);
       expect(pubInvRes.body.invoiceNumber).toBe("CV/2026-27/000999");
       expect(pubInvRes.body.grandTotalPaise).toBe(315000);
+      expect(pubInvRes.body.printData?.customer?.name).toBe("Verified Guest");
+      expect(pubInvRes.body.printData?.items?.length).toBeGreaterThan(0);
       expect(JSON.stringify(pubInvRes.body)).not.toContain("Meera Sen");
       expect(JSON.stringify(pubInvRes.body)).not.toContain("9830011223");
+
+      const signedInvRes = await request(app).get(
+        `/api/v1/public/verify-invoice/CV%2F2026-27%2F000999?t=${encodeURIComponent(invToken!)}`
+      );
+      expect(signedInvRes.status).toBe(200);
+      expect(signedInvRes.body.fullInvoiceAccess).toBe(true);
+      expect(signedInvRes.body.printData?.customer?.name).toBe("Meera Sen");
+      expect(signedInvRes.body.printData?.customer?.mobile).toBe("9830011223");
+      expect(signedInvRes.body.printData?.items?.length).toBeGreaterThan(0);
+
+      const unsignedInvPdf = await request(app).get("/api/v1/public/verify-invoice/pdf?ref=CV%2F2026-27%2F000999");
+      expect(unsignedInvPdf.status).toBe(403);
+
+      const signedInvPdf = await request(app).get(
+        `/api/v1/public/verify-invoice/pdf?ref=CV%2F2026-27%2F000999&t=${encodeURIComponent(invToken!)}&format=a4`
+      );
+      expect(signedInvPdf.status).toBe(200);
+      expect(String(signedInvPdf.headers["content-type"] || "")).toContain("application/pdf");
     });
   });
 });

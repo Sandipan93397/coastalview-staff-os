@@ -22,6 +22,7 @@ import {
   validateSplitPayment
 } from "@coastal-view/shared";
 import { calculateGroupPricing, getNightsBetween } from "./group-bookings.pricing.js";
+import { signInvoiceShareToken } from "../printing/invoice-share-token.js";
 
 function ensureGroupCollections(): void {
   if (!db.data.companies) db.data.companies = [];
@@ -905,7 +906,11 @@ export function getGroupBookingDetail(groupId: string) {
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   const documents = (db.data.groupDocuments || []).filter(d => d.group_booking_id === gb.id);
   const payments = (db.data.externalPayments || []).filter(p => (p as any).group_booking_id === gb.id);
-  const invoices = db.data.invoices.filter(i => i.group_booking_id === gb.id);
+  const invoices = db.data.invoices
+    .filter(i => i.group_booking_id === gb.id)
+    .map((i): typeof i & { verifyToken: string } =>
+      Object.assign({}, i, { verifyToken: signInvoiceShareToken(i.invoice_number) })
+    );
 
   // Also include restaurant orders & folio charges for member stays
   const stayIds = rooms.map(r => r.stay_id).filter(Boolean) as string[];

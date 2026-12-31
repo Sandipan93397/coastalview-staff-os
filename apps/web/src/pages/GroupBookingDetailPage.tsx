@@ -2542,13 +2542,14 @@ export const GroupBookingDetailPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(inv.invoice_number)}`;
+                              const tokenSuffix = inv.verifyToken ? `?t=${encodeURIComponent(inv.verifyToken)}` : "";
+                              const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(inv.invoice_number)}${tokenSuffix}`;
                               navigator.clipboard?.writeText(verifyUrl);
                               setCopiedVerifyLink(true);
                               setTimeout(() => setCopiedVerifyLink(false), 2000);
                             }}
                             className="px-2.5 py-1.5 rounded-lg border hover:bg-white font-semibold flex items-center gap-1"
-                            title="Copy public PII-free invoice verification link"
+                            title="Copy original invoice & verification link"
                           >
                             {copiedVerifyLink ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
                             {copiedVerifyLink ? "Copied" : "Verify Link"}
@@ -2556,7 +2557,8 @@ export const GroupBookingDetailPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(inv.invoice_number)}`;
+                              const tokenSuffix = inv.verifyToken ? `?t=${encodeURIComponent(inv.verifyToken)}` : "";
+                              const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(inv.invoice_number)}${tokenSuffix}`;
                               const isNoGstInv = Boolean(inv.is_without_gst || inv.gst_rate_mode === "0");
                               const amtStr = (Number(inv.grand_total_paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                               const guestLabel = leadGuest?.fullName || company?.name || group.group_name;

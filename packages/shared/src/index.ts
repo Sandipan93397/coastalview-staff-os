@@ -6,6 +6,7 @@ export * from "./printing/template-a4.js";
 export * from "./printing/template-a5.js";
 export * from "./printing/template-80mm.js";
 export * from "./printing/escpos.js";
+export * from "./printing/social-qr-block.js";
 export * from "./ocr/types.js";
 export * from "./ocr/mrz-parser.js";
 export * from "./ocr/id-parsers.js";
@@ -751,6 +752,7 @@ export interface InvoiceDTO {
   documentTitle?: "GST INVOICE" | "TAX INVOICE" | "BILL OF SUPPLY" | "INVOICE" | string;
   disclaimer?: string;
   emailStatus?: string;
+  verifyToken?: string;
 }
 
 export interface SettleBillPayload {

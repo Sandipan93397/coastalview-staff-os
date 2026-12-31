@@ -2,8 +2,26 @@ import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
 import crypto from "crypto";
 import { db } from "../../db/client.js";
-import { formatPaymentModeDisplay, hasSplitPaymentAmounts, isWithoutGstInvoice, PrintFormat } from "@coastal-view/shared";
+import {
+  convertPaiseToWords,
+  formatPaymentModeDisplay,
+  hasSplitPaymentAmounts,
+  isWithoutGstInvoice,
+  PrintFormat,
+  PrintInvoiceData,
+  PrintInvoiceItem,
+  PrintLanguage,
+  renderInvoiceA4Html,
+  renderInvoiceA5Html,
+  renderInvoice80mmHtml,
+  splitGstAmount,
+  TaxBreakdownLine
+} from "@coastal-view/shared";
 import { getGroupBookingDetail } from "./group-bookings.service.js";
+import { mapInvoiceRecordToPrintData } from "../printing/invoice-mapper.js";
+import { attachGroupedSectionsToInvoicePrintData } from "../printing/tax-treatment-bill.service.js";
+import { verifyInvoiceShareToken } from "../printing/invoice-share-token.js";
+import { generateInvoicePdfFromData } from "../printing/pdf-generator.service.js";
 
 function fmtRs(paise: number): string {
   return `Rs. ${(Number(paise || 0) / 100).toLocaleString("en-IN", {
@@ -35,14 +53,39 @@ export interface ImprovedInvoiceOptions {
   includeStatementAnnexure?: boolean;
 }
 
-export function getPublicInvoiceVerificationData(invoiceIdOrNumber: string) {
+function buildPublicHotelSnapshot(hideGst: boolean) {
+  return {
+    name: String(db.getSettingValue("hotel_name", "Hotel Coastal View Manage by Ani's")),
+    address: String(db.getSettingValue("property_address", "PLOT NO.:- Rina Rd, Mandarmani, West Bengal 721455")),
+    phones: String(db.getSettingValue("contact_phone", "78120 27551, +91 96205 36361")),
+    email: String(db.getSettingValue("contact_email", "coastalviewbyanis@gmail.com")),
+    gstin: hideGst ? "" : String(db.getSettingValue("gstin", "19BDJPD6308M1Z9")),
+    checkoutTime: String(db.getSettingValue("checkout_time", "9:30 A.M.")),
+    brandColor: String(db.getSettingValue("brand_color", "#004767")),
+    logoUrl: "/coastal-view-logo.png"
+  };
+}
+
+function buildPublicInvoiceRecordBundle(
+  invoiceIdOrNumber: string,
+  shareToken?: string | null,
+  opts: { format?: PrintFormat; language?: PrintLanguage } = {}
+) {
   const decoded = decodeURIComponent(String(invoiceIdOrNumber || "")).trim();
+  const format = opts.format || "a4";
+  const language = opts.language || "en";
   const rawInv = (db.data.invoices || []).find(
     i => i.id === decoded || i.invoice_number === decoded
   ) as any;
   const hotelName = String(db.getSettingValue("hotel_name", "Hotel Coastal View Manage by Ani's"));
 
   if (rawInv) {
+    const rawPrintData = mapInvoiceRecordToPrintData(rawInv, { format, language, isDuplicate: false });
+    const { printData: fullPrintData } = attachGroupedSectionsToInvoicePrintData(rawInv, rawPrintData, false);
+    const fullInvoiceAccess = verifyInvoiceShareToken(rawInv.invoice_number, shareToken);
+    const safePrintData: PrintInvoiceData = fullInvoiceAccess
+      ? fullPrintData
+      : { ...fullPrintData, customer: { name: "Verified Guest" } };
     const grandTotalPaise =
       Number(rawInv.subtotal_paise || 0) +
       Number(rawInv.cgst_paise || 0) +
@@ -54,53 +97,125 @@ export function getPublicInvoiceVerificationData(invoiceIdOrNumber: string) {
     const totalReceiptPaise = Number(rawInv.total_receipt_paise ?? rawInv.total_paise ?? grandTotalPaise);
     const hashPayload = `${rawInv.invoice_number}|${rawInv.invoice_date}|${totalReceiptPaise}`;
     const hash = rawInv.pdf_hash || crypto.createHash("sha256").update(hashPayload).digest("hex");
-    // Strictly NO personal data (no guest name, mobile, email, address, or ID)
+
     return {
-      verified: true,
-      isProforma: false,
-      documentTitle: rawInv.document_title || (isWithoutGstInvoice(rawInv) ? "INVOICE" : "GST INVOICE"),
-      hotelName: rawInv.hotel_name || hotelName,
-      invoiceNumber: rawInv.invoice_number,
-      invoiceDate: rawInv.invoice_date,
-      checkInDate: rawInv.check_in_date,
-      checkOutDate: rawInv.check_out_date,
-      nights: Number(rawInv.nights || 1),
-      roomsLabel: rawInv.total_rooms || rawInv.room_number || "",
-      grandTotalPaise,
-      advancePaidPaise: Number(rawInv.advance_paise || 0),
-      totalReceiptPaise,
-      hash
+      rawInv,
+      fullInvoiceAccess,
+      summary: {
+        verified: true,
+        isProforma: false,
+        fullInvoiceAccess,
+        documentTitle: rawPrintData.documentTitle || "GST INVOICE",
+        hotelName: rawInv.hotel_name || hotelName,
+        invoiceNumber: rawInv.invoice_number,
+        invoiceDate: rawInv.invoice_date,
+        checkInDate: rawPrintData.stay?.checkInDate || rawInv.check_in_date,
+        checkOutDate: rawPrintData.stay?.checkOutDate || rawInv.check_out_date,
+        nights: Number(rawInv.nights || 1),
+        roomsLabel: rawInv.total_rooms || rawInv.room_number || "",
+        grandTotalPaise,
+        advancePaidPaise: Number(rawInv.advance_paise || 0),
+        totalReceiptPaise,
+        paymentMode: rawInv.payment_mode || "Settled",
+        hash,
+        printData: safePrintData
+      }
     };
   }
 
   if (decoded.toUpperCase().startsWith("PROFORMA-")) {
     const refCode = decoded.slice("PROFORMA-".length).trim();
+    const fullInvoiceAccess = verifyInvoiceShareToken(decoded, shareToken);
     const gb = (db.data.groupBookings || []).find(
       (g: any) => g.group_code === refCode || g.id === refCode
     ) as any;
+
     if (gb) {
       const detail = getGroupBookingDetail(gb.id);
       const pricing = detail.pricing;
-      const roomCount = detail.rooms.filter((r: any) => r.status !== "cancelled").length;
+      const activeRooms = detail.rooms.filter((r: any) => r.status !== "cancelled");
+      const hideGst = isWithoutGstInvoice(gb) || Number(pricing.cgstPaise + pricing.sgstPaise + pricing.igstPaise) === 0;
+      const items: PrintInvoiceItem[] = (pricing.explanationLines || []).map((line: any, idx: number) => ({
+        id: `p_item_${idx}`,
+        description: line.description,
+        subtitle: `${line.date} • ${line.slabLabel}`,
+        ratePaise: Number(line.appliedRatePaise || 0),
+        quantity: 1,
+        amountPaise: Number(line.taxablePaise || 0),
+        taxRatePercent: Number(line.taxRatePercent || 0),
+        sacCode: line.sacCode || "996311"
+      }));
+      const taxBreakdown: TaxBreakdownLine[] = (pricing.rateSummaries || []).map((ts) => ({
+        ratePercent: Number(ts.ratePercent || 0),
+        cgstPercent: Number(ts.ratePercent || 0) / 2,
+        sgstPercent: Number(ts.ratePercent || 0) / 2,
+        taxableAmountPaise: Number(ts.taxablePaise || 0),
+        cgstPaise: Number(ts.cgstPaise || 0),
+        sgstPaise: Number(ts.sgstPaise || 0),
+        totalTaxPaise: Number(ts.cgstPaise || 0) + Number(ts.sgstPaise || 0)
+      }));
+      const invDate = db.formatDateDMY(String(gb.updated_at || gb.created_at || "").slice(0, 10));
+      const fullPrintData: PrintInvoiceData = {
+        documentType: "proforma",
+        documentTitle: "PROFORMA INVOICE / ESTIMATE",
+        gstRateMode: hideGst ? "0" : "auto",
+        isWithoutGst: hideGst,
+        invoiceNumber: decoded,
+        invoiceDate: invDate,
+        hotel: buildPublicHotelSnapshot(hideGst),
+        customer: fullInvoiceAccess
+          ? {
+              name: detail.leadGuest?.fullName || detail.company?.name || gb.group_name || "Guest",
+              companyName: detail.company?.name || undefined,
+              mobile: detail.leadGuest?.mobile || undefined,
+              gstin: hideGst ? undefined : (detail.company?.gstin || undefined)
+            }
+          : { name: "Verified Guest" },
+        stay: {
+          stayType: "overnight",
+          checkInDate: db.formatDateDMY(String(gb.check_in_at || "").slice(0, 10)),
+          checkOutDate: db.formatDateDMY(String(gb.check_out_at || "").slice(0, 10)),
+          nights: pricing.nightsCount,
+          paxCount: Math.max(1, detail.guestSummary?.totalGuests || 1),
+          roomsCount: Math.max(1, activeRooms.length),
+          roomsBreakdown: `${activeRooms.length} Room(s) (${activeRooms.map((r: any) => r.room_number).join(", ")})`
+        },
+        items,
+        subtotalPaise: Number(pricing.taxableValuePaise || 0),
+        taxBreakdown: hideGst ? [] : taxBreakdown,
+        advancePaise: Number(pricing.advancePaidPaise || 0),
+        roundOffPaise: Number(pricing.roundOffPaise || 0),
+        totalReceiptPaise: Number(pricing.balanceDuePaise || 0),
+        totalInWords: convertPaiseToWords(Number(pricing.balanceDuePaise || 0)),
+        paymentMode: gb.payment_mode || "Pending Checkout",
+        language
+      };
       const hash = crypto
         .createHash("sha256")
         .update(`${decoded}|${pricing.grandTotalPaise}|${pricing.balanceDuePaise}`)
         .digest("hex");
       return {
-        verified: true,
-        isProforma: true,
-        documentTitle: "PROFORMA ESTIMATE",
-        hotelName,
-        invoiceNumber: decoded,
-        invoiceDate: String(gb.updated_at || gb.created_at || "").slice(0, 10),
-        checkInDate: String(gb.check_in_at || "").slice(0, 10),
-        checkOutDate: String(gb.check_out_at || "").slice(0, 10),
-        nights: pricing.nightsCount,
-        roomsLabel: `${roomCount} Room(s)`,
-        grandTotalPaise: pricing.grandTotalPaise,
-        advancePaidPaise: pricing.advancePaidPaise,
-        totalReceiptPaise: pricing.balanceDuePaise,
-        hash
+        rawInv: null,
+        fullInvoiceAccess,
+        summary: {
+          verified: true,
+          isProforma: true,
+          fullInvoiceAccess,
+          documentTitle: "PROFORMA INVOICE / ESTIMATE",
+          hotelName,
+          invoiceNumber: decoded,
+          invoiceDate: invDate,
+          checkInDate: fullPrintData.stay?.checkInDate || db.formatDateDMY(String(gb.check_in_at || "").slice(0, 10)),
+          checkOutDate: fullPrintData.stay?.checkOutDate || db.formatDateDMY(String(gb.check_out_at || "").slice(0, 10)),
+          nights: pricing.nightsCount,
+          roomsLabel: fullPrintData.stay?.roomsBreakdown || `${activeRooms.length} Room(s)`,
+          grandTotalPaise: pricing.grandTotalPaise,
+          advancePaidPaise: pricing.advancePaidPaise,
+          totalReceiptPaise: pricing.balanceDuePaise,
+          paymentMode: fullPrintData.paymentMode,
+          hash,
+          printData: fullPrintData
+        }
       };
     }
 
@@ -108,29 +223,92 @@ export function getPublicInvoiceVerificationData(invoiceIdOrNumber: string) {
       r => r.reference === refCode || r.id === refCode
     );
     if (obr) {
-      const hash = crypto
-        .createHash("sha256")
-        .update(`${decoded}|${obr.quoted_total_paise}|${obr.advance_paid_paise}`)
-        .digest("hex");
       const nights =
         obr.check_in_date && obr.check_out_date
           ? Math.max(1, Math.round((new Date(obr.check_out_date).getTime() - new Date(obr.check_in_date).getTime()) / 86400000))
           : 1;
-      return {
-        verified: true,
-        isProforma: true,
-        documentTitle: "PROFORMA ESTIMATE",
-        hotelName,
+      const baseTotal = Number(obr.quoted_base_rate_paise || 0) * nights;
+      const gstPct = Number(obr.quoted_gst_percent || 0);
+      const gstSplit = splitGstAmount(baseTotal, gstPct);
+      const grandTotalPaise = Number(obr.quoted_total_paise || baseTotal + gstSplit.cgstPaise + gstSplit.sgstPaise);
+      const adv = Number(obr.advance_paid_paise || 0);
+      const bal = Math.max(0, grandTotalPaise - adv);
+      const rt = db.findRoomTypeById(obr.requested_room_type_id);
+      const invDate = db.formatDateDMY(String(obr.updated_at || obr.created_at || "").slice(0, 10));
+      const fullPrintData: PrintInvoiceData = {
+        documentType: "proforma",
+        documentTitle: "PROFORMA INVOICE / ESTIMATE",
+        gstRateMode: gstPct === 0 ? "0" : "auto",
+        isWithoutGst: gstPct === 0,
         invoiceNumber: decoded,
-        invoiceDate: String(obr.updated_at || obr.created_at || "").slice(0, 10),
-        checkInDate: obr.check_in_date,
-        checkOutDate: obr.check_out_date,
-        nights,
-        roomsLabel: "01 Room",
-        grandTotalPaise: Number(obr.quoted_total_paise || 0),
-        advancePaidPaise: Number(obr.advance_paid_paise || 0),
-        totalReceiptPaise: Math.max(0, Number(obr.quoted_total_paise || 0) - Number(obr.advance_paid_paise || 0)),
-        hash
+        invoiceDate: invDate,
+        hotel: buildPublicHotelSnapshot(gstPct === 0),
+        customer: fullInvoiceAccess
+          ? { name: obr.guest_name, mobile: obr.guest_mobile }
+          : { name: "Verified Guest" },
+        stay: {
+          stayType: "overnight",
+          checkInDate: db.formatDateDMY(obr.check_in_date),
+          checkOutDate: db.formatDateDMY(obr.check_out_date),
+          nights,
+          paxCount: Math.max(1, Number(obr.adults || 1) + Number(obr.children || 0)),
+          roomsCount: 1,
+          roomsBreakdown: `01 Room (${rt?.name || "Room"})`
+        },
+        items: [
+          {
+            id: "obr_1",
+            description: `Accommodation Estimate — ${rt?.name || "Room"}`,
+            subtitle: `${db.formatDateDMY(obr.check_in_date)} to ${db.formatDateDMY(obr.check_out_date)}`,
+            ratePaise: Number(obr.quoted_base_rate_paise || 0),
+            quantity: nights,
+            amountPaise: baseTotal,
+            taxRatePercent: gstPct,
+            sacCode: "996311"
+          }
+        ],
+        subtotalPaise: baseTotal,
+        taxBreakdown: gstPct > 0 ? [{
+          ratePercent: gstPct,
+          cgstPercent: gstPct / 2,
+          sgstPercent: gstPct / 2,
+          taxableAmountPaise: baseTotal,
+          cgstPaise: gstSplit.cgstPaise,
+          sgstPaise: gstSplit.sgstPaise,
+          totalTaxPaise: gstSplit.cgstPaise + gstSplit.sgstPaise
+        }] : [],
+        advancePaise: adv,
+        totalReceiptPaise: bal,
+        totalInWords: convertPaiseToWords(bal),
+        paymentMode: obr.payment_status === "fully_paid" ? "Online Paid" : obr.payment_status === "advance_paid" ? "Advance Paid" : "Pending Checkout",
+        language
+      };
+      const hash = crypto
+        .createHash("sha256")
+        .update(`${decoded}|${grandTotalPaise}|${adv}`)
+        .digest("hex");
+      return {
+        rawInv: null,
+        fullInvoiceAccess,
+        summary: {
+          verified: true,
+          isProforma: true,
+          fullInvoiceAccess,
+          documentTitle: "PROFORMA INVOICE / ESTIMATE",
+          hotelName,
+          invoiceNumber: decoded,
+          invoiceDate: invDate,
+          checkInDate: fullPrintData.stay?.checkInDate || db.formatDateDMY(obr.check_in_date),
+          checkOutDate: fullPrintData.stay?.checkOutDate || db.formatDateDMY(obr.check_out_date),
+          nights,
+          roomsLabel: fullPrintData.stay?.roomsBreakdown || "01 Room",
+          grandTotalPaise,
+          advancePaidPaise: adv,
+          totalReceiptPaise: bal,
+          paymentMode: fullPrintData.paymentMode,
+          hash,
+          printData: fullPrintData
+        }
       };
     }
 
@@ -141,35 +319,119 @@ export function getPublicInvoiceVerificationData(invoiceIdOrNumber: string) {
       const rRooms = (db.data.reservationRooms || []).filter(
         rr => rr.reservation_id === resObj.id && rr.status !== "cancelled"
       );
-      let estTotal = 0;
+      const guest = db.findGuestById(resObj.guest_id);
+      const items: PrintInvoiceItem[] = [];
+      let subTotal = 0;
+      let cgstTotal = 0;
+      let sgstTotal = 0;
+      const rateSummary = new Map<number, { taxable: number; cgst: number; sgst: number }>();
+      const roomLabels: string[] = [];
+
       for (const rr of rRooms) {
+        const rm = db.findRoomById(rr.room_id);
+        const rt = rm ? db.findRoomTypeById(rm.room_type_id) : undefined;
         const n =
           rr.check_in_date && rr.check_out_date
             ? Math.max(1, Math.round((new Date(rr.check_out_date).getTime() - new Date(rr.check_in_date).getTime()) / 86400000))
             : 1;
-        const base = Number(rr.rate_per_night_paise || 0) * n;
-        estTotal += base + Math.round((base * Number(rr.gst_rate_percent ?? 0)) / 100);
+        const rate = Number(rr.rate_per_night_paise || 0);
+        const lineAmt = rate * n;
+        const pct = Number(rr.gst_rate_percent ?? 0);
+        const sp = splitGstAmount(lineAmt, pct);
+        subTotal += lineAmt;
+        cgstTotal += sp.cgstPaise;
+        sgstTotal += sp.sgstPaise;
+        const agg = rateSummary.get(pct) || { taxable: 0, cgst: 0, sgst: 0 };
+        agg.taxable += lineAmt;
+        agg.cgst += sp.cgstPaise;
+        agg.sgst += sp.sgstPaise;
+        rateSummary.set(pct, agg);
+        roomLabels.push(`Room ${rm?.room_number || ""}${rt?.name ? ` (${rt.name})` : ""}`);
+        items.push({
+          id: `res_${rr.id}`,
+          description: `Accommodation — Room ${rm?.room_number || ""} (${rt?.name || "Room"})`,
+          subtitle: `${db.formatDateDMY(rr.check_in_date)} to ${db.formatDateDMY(rr.check_out_date)} (${n}N)`,
+          ratePaise: rate,
+          quantity: n,
+          amountPaise: lineAmt,
+          taxRatePercent: pct,
+          sacCode: "996311"
+        });
       }
+      const estTotal = subTotal + cgstTotal + sgstTotal;
       const adv = Number((resObj as any).advancePaidPaise ?? (resObj as any).advance_paid_paise ?? 0);
+      const bal = Math.max(0, estTotal - adv);
+      const hideGst = isWithoutGstInvoice(resObj as any) || (cgstTotal + sgstTotal === 0 && rRooms.every(r => Number(r.gst_rate_percent ?? 0) === 0));
+      const invDate = db.formatDateDMY(String(resObj.updated_at || resObj.created_at || "").slice(0, 10));
+      const firstRR = rRooms[0];
+      const nCount =
+        firstRR?.check_in_date && firstRR?.check_out_date
+          ? Math.max(1, Math.round((new Date(firstRR.check_out_date).getTime() - new Date(firstRR.check_in_date).getTime()) / 86400000))
+          : 1;
+      const fullPrintData: PrintInvoiceData = {
+        documentType: "proforma",
+        documentTitle: "PROFORMA INVOICE / ESTIMATE",
+        gstRateMode: hideGst ? "0" : "auto",
+        isWithoutGst: hideGst,
+        invoiceNumber: decoded,
+        invoiceDate: invDate,
+        hotel: buildPublicHotelSnapshot(hideGst),
+        customer: fullInvoiceAccess
+          ? { name: guest?.full_name || "Guest", mobile: guest?.mobile || undefined }
+          : { name: "Verified Guest" },
+        stay: {
+          stayType: "overnight",
+          checkInDate: db.formatDateDMY(firstRR?.check_in_date || ""),
+          checkOutDate: db.formatDateDMY(firstRR?.check_out_date || ""),
+          nights: nCount,
+          paxCount: Math.max(1, Number((resObj as any).adults_count || 1) + Number((resObj as any).children_count || 0)),
+          roomsCount: Math.max(1, rRooms.length),
+          roomsBreakdown: roomLabels.join(", ") || `${Math.max(1, rRooms.length)} Room(s)`
+        },
+        items,
+        subtotalPaise: subTotal,
+        taxBreakdown: hideGst
+          ? []
+          : Array.from(rateSummary.entries())
+              .filter(([rate]) => rate > 0)
+              .map(([rate, agg]) => ({
+                ratePercent: rate,
+                cgstPercent: rate / 2,
+                sgstPercent: rate / 2,
+                taxableAmountPaise: agg.taxable,
+                cgstPaise: agg.cgst,
+                sgstPaise: agg.sgst,
+                totalTaxPaise: agg.cgst + agg.sgst
+              })),
+        advancePaise: adv,
+        totalReceiptPaise: bal,
+        totalInWords: convertPaiseToWords(bal),
+        paymentMode: (resObj as any).paymentMode || "Pending Checkout",
+        language
+      };
       const hash = crypto.createHash("sha256").update(`${decoded}|${estTotal}|${adv}`).digest("hex");
       return {
-        verified: true,
-        isProforma: true,
-        documentTitle: "PROFORMA ESTIMATE",
-        hotelName,
-        invoiceNumber: decoded,
-        invoiceDate: String(resObj.updated_at || resObj.created_at || "").slice(0, 10),
-        checkInDate: rRooms[0]?.check_in_date || "",
-        checkOutDate: rRooms[0]?.check_out_date || "",
-        nights:
-          rRooms[0]?.check_in_date && rRooms[0]?.check_out_date
-            ? Math.max(1, Math.round((new Date(rRooms[0].check_out_date).getTime() - new Date(rRooms[0].check_in_date).getTime()) / 86400000))
-            : 1,
-        roomsLabel: `${Math.max(1, rRooms.length)} Room(s)`,
-        grandTotalPaise: estTotal,
-        advancePaidPaise: adv,
-        totalReceiptPaise: Math.max(0, estTotal - adv),
-        hash
+        rawInv: null,
+        fullInvoiceAccess,
+        summary: {
+          verified: true,
+          isProforma: true,
+          fullInvoiceAccess,
+          documentTitle: "PROFORMA INVOICE / ESTIMATE",
+          hotelName,
+          invoiceNumber: decoded,
+          invoiceDate: invDate,
+          checkInDate: fullPrintData.stay?.checkInDate || db.formatDateDMY(firstRR?.check_in_date || ""),
+          checkOutDate: fullPrintData.stay?.checkOutDate || db.formatDateDMY(firstRR?.check_out_date || ""),
+          nights: nCount,
+          roomsLabel: fullPrintData.stay?.roomsBreakdown || `${Math.max(1, rRooms.length)} Room(s)`,
+          grandTotalPaise: estTotal,
+          advancePaidPaise: adv,
+          totalReceiptPaise: bal,
+          paymentMode: fullPrintData.paymentMode,
+          hash,
+          printData: fullPrintData
+        }
       };
     }
 
@@ -178,29 +440,143 @@ export function getPublicInvoiceVerificationData(invoiceIdOrNumber: string) {
     );
     if (activeStay) {
       const folio = db.getFolioForRoom(activeStay.room_number);
-      const estTotal = folio ? Number(folio.subtotalPaise || 0) + Number(folio.totalGstPaise || 0) : 0;
+      const subTotal = Number(folio?.subtotalPaise || 0);
+      const cgstTotal = Number(folio?.cgstPaise || 0);
+      const sgstTotal = Number(folio?.sgstPaise || 0);
+      const estTotal = subTotal + cgstTotal + sgstTotal;
       const adv = Number(folio?.advancePaidPaise || 0);
+      const bal = Number(folio?.balanceDuePaise ?? Math.max(0, estTotal - adv));
+      const hideGst = isWithoutGstInvoice(activeStay as any) || Number(folio?.totalGstPaise || 0) === 0;
+      const leadG = folio?.leadGuest || folio?.occupants?.[0]?.guest;
+      const invDate = db.formatDateDMY(new Date().toISOString().slice(0, 10));
+      const items: PrintInvoiceItem[] = [
+        {
+          id: "stay_room",
+          description: `Accommodation — Room ${activeStay.room_number} (${folio?.roomType?.name || "Room"})`,
+          subtitle: `${db.formatDateDMY(activeStay.check_in_date)} to ${db.formatDateDMY(activeStay.check_out_date)}`,
+          ratePaise: Number(folio?.perNightRatePaise || 0),
+          quantity: Math.max(1, Number(folio?.nights || 1)),
+          amountPaise: Number(folio?.roomChargesPaise || 0),
+          taxRatePercent: Number(folio?.roomGstPercent || 0),
+          sacCode: "996311"
+        },
+        ...((folio?.foodTotalPaise || 0) > 0
+          ? [{
+              id: "stay_food",
+              description: "Restaurant & Room Service Charges",
+              ratePaise: Number(folio?.foodTotalPaise || 0),
+              quantity: 1,
+              amountPaise: Number(folio?.foodTotalPaise || 0),
+              taxRatePercent: Number(folio?.foodGstPercent || 5),
+              sacCode: "996331"
+            }]
+          : [])
+      ];
+      const fullPrintData: PrintInvoiceData = {
+        documentType: "proforma",
+        documentTitle: "RUNNING STAY PROFORMA",
+        gstRateMode: hideGst ? "0" : "auto",
+        isWithoutGst: hideGst,
+        invoiceNumber: decoded,
+        invoiceDate: invDate,
+        hotel: buildPublicHotelSnapshot(hideGst),
+        customer: fullInvoiceAccess
+          ? { name: leadG?.full_name || "Guest", mobile: leadG?.mobile || undefined }
+          : { name: "Verified Guest" },
+        stay: {
+          stayType: activeStay.stay_type || "overnight",
+          checkInDate: db.formatDateDMY(activeStay.check_in_date),
+          checkOutDate: db.formatDateDMY(activeStay.check_out_date),
+          nights: Number(folio?.nights || 1),
+          paxCount: Math.max(1, folio?.occupants?.length || 1),
+          roomsCount: 1,
+          roomsBreakdown: `Room ${activeStay.room_number}`
+        },
+        items,
+        subtotalPaise: subTotal,
+        taxBreakdown: hideGst
+          ? []
+          : [{
+              ratePercent: Number(folio?.roomGstPercent || 5),
+              cgstPercent: Number(folio?.roomGstPercent || 5) / 2,
+              sgstPercent: Number(folio?.roomGstPercent || 5) / 2,
+              taxableAmountPaise: subTotal,
+              cgstPaise: cgstTotal,
+              sgstPaise: sgstTotal,
+              totalTaxPaise: cgstTotal + sgstTotal
+            }],
+        advancePaise: adv,
+        totalReceiptPaise: bal,
+        totalInWords: convertPaiseToWords(bal),
+        paymentMode: "Running Stay Folio",
+        language
+      };
       const hash = crypto.createHash("sha256").update(`${decoded}|${estTotal}|${adv}`).digest("hex");
       return {
-        verified: true,
-        isProforma: true,
-        documentTitle: "RUNNING STAY PROFORMA",
-        hotelName,
-        invoiceNumber: decoded,
-        invoiceDate: new Date().toISOString().slice(0, 10),
-        checkInDate: activeStay.check_in_date,
-        checkOutDate: activeStay.check_out_date,
-        nights: Number(folio?.nights || 1),
-        roomsLabel: `Room ${activeStay.room_number}`,
-        grandTotalPaise: estTotal,
-        advancePaidPaise: adv,
-        totalReceiptPaise: Number(folio?.balanceDuePaise ?? Math.max(0, estTotal - adv)),
-        hash
+        rawInv: null,
+        fullInvoiceAccess,
+        summary: {
+          verified: true,
+          isProforma: true,
+          fullInvoiceAccess,
+          documentTitle: "RUNNING STAY PROFORMA",
+          hotelName,
+          invoiceNumber: decoded,
+          invoiceDate: invDate,
+          checkInDate: fullPrintData.stay?.checkInDate || db.formatDateDMY(activeStay.check_in_date),
+          checkOutDate: fullPrintData.stay?.checkOutDate || db.formatDateDMY(activeStay.check_out_date),
+          nights: Number(folio?.nights || 1),
+          roomsLabel: `Room ${activeStay.room_number}`,
+          grandTotalPaise: estTotal,
+          advancePaidPaise: adv,
+          totalReceiptPaise: bal,
+          paymentMode: "Running Stay Folio",
+          hash,
+          printData: fullPrintData
+        }
       };
     }
   }
 
   throw new Error("Invoice not found.");
+}
+
+export function getPublicInvoiceVerificationData(invoiceIdOrNumber: string, shareToken?: string | null) {
+  const bundle = buildPublicInvoiceRecordBundle(invoiceIdOrNumber, shareToken);
+  return bundle.summary;
+}
+
+export async function generatePublicSharedInvoicePdf(
+  invoiceIdOrNumber: string,
+  shareToken?: string | null,
+  options: { format?: PrintFormat; lang?: PrintLanguage } = {}
+): Promise<{ buffer: Buffer; filename: string }> {
+  const bundle = buildPublicInvoiceRecordBundle(invoiceIdOrNumber, shareToken, {
+    format: options.format || "a4",
+    language: options.lang || "en"
+  });
+  if (!bundle.fullInvoiceAccess) {
+    const err: any = new Error("Valid signed share token is required to download official PDF.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const fmt = options.format || "a4";
+  const lang = options.lang || "en";
+  if (bundle.rawInv?.group_booking_id) {
+    const out = await generateImprovedGroupInvoicePdf(bundle.rawInv.group_booking_id, {
+      invoiceId: bundle.rawInv.id,
+      format: fmt,
+      lang: lang === "hi" ? "hi" : "en"
+    });
+    return { buffer: out.buffer, filename: out.filename };
+  }
+
+  const pd = bundle.summary.printData;
+  const html = fmt === "a5" ? renderInvoiceA5Html(pd) : fmt === "80mm" ? renderInvoice80mmHtml(pd) : renderInvoiceA4Html(pd);
+  const buffer = await generateInvoicePdfFromData(pd, html, fmt);
+  const cleanNum = bundle.summary.invoiceNumber.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return { buffer, filename: `Invoice_${cleanNum}_${fmt}.pdf` };
 }
 
 function classifyInvoiceItem(item: any): "food" | "accommodation" | "services" {

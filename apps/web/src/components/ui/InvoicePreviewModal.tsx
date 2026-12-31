@@ -171,7 +171,8 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
       minimumFractionDigits: 2,
       maximumFractionDigits: 2
     });
-    const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(invoice.invoiceNumber)}`;
+    const tokenSuffix = invoice.verifyToken ? `?t=${encodeURIComponent(invoice.verifyToken)}` : "";
+    const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(invoice.invoiceNumber)}${tokenSuffix}`;
     const reviewUrl = String((settings as any).google_review_url || DEFAULT_GOOGLE_REVIEW_URL);
     const hotelLabel = invoice.hotelName || settings.hotel_name || "Hotel Coastal View";
     const docLabel = hideGst ? "Invoice" : "GST Tax Invoice";
