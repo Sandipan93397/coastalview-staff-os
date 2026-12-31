@@ -14,8 +14,10 @@ import {
   AlertTriangle,
   Sparkles,
   Camera,
-  ExternalLink
+  ExternalLink,
+  MessageCircle
 } from "lucide-react";
+import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 
 interface RoomGridItem {
   id: string;
@@ -379,8 +381,31 @@ export const OnlineBookingDetailPage: React.FC = () => {
               <div>
                 <span className="text-neutral-400 text-[10px] uppercase font-bold block">Lead Guest</span>
                 <span className="font-bold text-sm text-neutral-900">{booking.guestName}</span>
-                <div className="text-neutral-500 text-[11px] mt-0.5">
-                  📞 {booking.guestMobile} {booking.guestEmail ? `· ✉️ ${booking.guestEmail}` : ""}
+                <div className="text-neutral-500 text-[11px] mt-0.5 flex flex-wrap items-center gap-2">
+                  <span>📞 {booking.guestMobile} {booking.guestEmail ? `· ✉️ ${booking.guestEmail}` : ""}</span>
+                  {booking.guestMobile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const msg = `Dear ${booking.guestName}, greetings from Hotel Coastal View! Regarding your online booking (${booking.reference}) for ${booking.requestedRoomTypeName} (${booking.checkInDate} to ${booking.checkOutDate}) — Total: ${formatPaiseToINR(booking.quotedTotalPaise)}, Balance Due at Desk: ${formatPaiseToINR(booking.balanceDuePaise)}.`;
+                        void dispatchClickToWhatsApp({
+                          recipientMobile: booking.guestMobile,
+                          recipientName: booking.guestName,
+                          templateKey: "booking_confirmation",
+                          placeholders: {
+                            booking_ref: booking.reference,
+                            check_in_date: booking.checkInDate,
+                            check_out_date: booking.checkOutDate,
+                            room_type: booking.requestedRoomTypeName
+                          },
+                          messageText: msg
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold"
+                    >
+                      <MessageCircle size={11} className="text-[#25D366]" /> WhatsApp
+                    </button>
+                  )}
                 </div>
               </div>
 

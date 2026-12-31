@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 import {
   ArrowLeft,
   MessageCircle,
@@ -61,6 +62,7 @@ interface WhatsAppStats {
   optedInCount: number;
   optedOutCount: number;
   providerMode: "mock" | "live";
+  deliveryChannel?: "cloud_api" | "click_to_chat";
 }
 
 function renderPreview(text: string, placeholders: Record<string, string>): string {
@@ -183,9 +185,54 @@ export default function WhatsAppPage() {
       showBanner("err", "Enter a valid 10-digit mobile number.");
       return;
     }
+
+    const isCloudApi = stats?.providerMode === "live";
+    if (!isCloudApi && recipientConsent?.opted_in === false) {
+      showBanner("err", "Guest has opted out of WhatsApp communications. Update consent status to send.");
+      return;
+    }
+
     setSending(true);
     setLastClickUrl(null);
     try {
+      const mergedVars: Record<string, string> = {
+        ...placeholders,
+        guest_name: recipientName || placeholders.guest_name || "Guest"
+      };
+      const rawBody =
+        selectedTemplateKey === "custom"
+          ? customMessage
+          : currentTemplate
+            ? language === "hi"
+              ? currentTemplate.body_hi
+              : currentTemplate.body_en
+            : "";
+      const renderedBody = rawBody.replace(/\{\{(\w+)\}\}/g, (_, key) =>
+        mergedVars[key] !== undefined && mergedVars[key] !== "" ? String(mergedVars[key]) : `{{${key}}}`
+      );
+
+      if (!isCloudApi && renderedBody) {
+        const result = await dispatchClickToWhatsApp({
+          recipientMobile,
+          recipientName: recipientName || "Guest",
+          templateKey: selectedTemplateKey,
+          language,
+          placeholders,
+          messageText: renderedBody,
+          openWhatsAppApp: true
+        });
+        setLastClickUrl(result.url);
+        if (result.blockedByConsent) {
+          showBanner("err", result.error || "Guest has opted out of WhatsApp communications.");
+        } else if (result.error) {
+          showBanner("ok", "Opened WhatsApp Web/App (Note: server log warning: " + result.error + ")");
+        } else {
+          showBanner("ok", `Logged & opened WhatsApp for ${recipientMobile}`);
+        }
+        fetchAll();
+        return;
+      }
+
       const res = await fetch("/api/v1/whatsapp/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -293,13 +340,9 @@ export default function WhatsAppPage() {
 
           <div className="flex items-center gap-2">
             <span
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider ${
-                stats?.providerMode === "live"
-                  ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
-                  : "bg-amber-500/20 text-amber-200 border border-amber-400/40"
-              }`}
+              className="px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
             >
-              {stats?.providerMode === "live" ? "Live Graph API" : "Mock Dev Gateway"}
+              {stats?.providerMode === "live" ? "Live Cloud API" : "1-Click WhatsApp Web (Free)"}
             </span>
             <button
               onClick={fetchAll}
@@ -576,8 +619,8 @@ export default function WhatsAppPage() {
                   </div>
                 </div>
                 <p className="text-[11px] text-neutral-600 mt-4">
-                  In development mode, messages are logged locally and a clickable <code>wa.me</code>{" "}
-                  fallback link is generated automatically.
+                  Connected via <strong>1-Click WhatsApp Web/App (Free, no Meta App)</strong>: clicking{" "}
+                  <strong>Send via WhatsApp</strong> verifies consent, saves an audit log, and opens WhatsApp directly with this message ready to send.
                 </p>
               </div>
             </div>

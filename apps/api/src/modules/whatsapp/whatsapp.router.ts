@@ -17,12 +17,17 @@ function renderTemplateText(templateText: string, placeholders: Record<string, s
 // 1. GET /api/v1/whatsapp/templates — List all WhatsApp templates
 whatsappRouter.get("/templates", requireAuth, requireRole(ALLOWED_ROLES), (_req: Request, res: Response) => {
   const templates = db.getWhatsAppTemplates();
+  const whatsappDefaultLang = String(db.getSettingValue("whatsapp_default_language", "en"));
+  const whatsappBusinessNumber = String(db.getSettingValue("whatsapp_business_number", ""));
   res.json({
     success: true,
     templates,
     provider: {
       name: whatsappProvider.name,
-      mode: whatsappProvider.isConfigured() ? "live" : "mock"
+      mode: whatsappProvider.isConfigured() ? "live" : "mock",
+      deliveryChannel: whatsappProvider.isConfigured() ? "cloud_api" : "click_to_chat",
+      defaultLanguage: whatsappDefaultLang === "hi" ? "hi" : "en",
+      businessNumber: whatsappBusinessNumber
     }
   });
 });
@@ -98,7 +103,8 @@ whatsappRouter.get("/logs", requireAuth, requireRole(ALLOWED_ROLES), (req: Reque
     failedCount: allLogs.filter(l => l.status === "failed").length,
     optedInCount: consents.filter(c => c.opted_in).length,
     optedOutCount: consents.filter(c => !c.opted_in).length,
-    providerMode: whatsappProvider.isConfigured() ? "live" : "mock"
+    providerMode: whatsappProvider.isConfigured() ? "live" : "mock",
+    deliveryChannel: whatsappProvider.isConfigured() ? "cloud_api" : "click_to_chat"
   };
 
   res.json({ success: true, logs, stats });
@@ -274,6 +280,7 @@ whatsappRouter.post("/send", requireAuth, requireRole(ALLOWED_ROLES), async (req
     log: logEntry,
     clickToChatUrl: sendResult.clickToChatUrl,
     providerMode: whatsappProvider.isConfigured() ? "live" : "mock",
+    deliveryChannel: whatsappProvider.isConfigured() ? "cloud_api" : "click_to_chat",
     error: sendResult.error
   });
 });

@@ -12,6 +12,7 @@ import {
   isSplitDraftMatchingDue
 } from "../components/ui/SplitPaymentControl";
 import { GstRateMode, parseGstOverridePercent } from "@coastal-view/shared";
+import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 import {
   ArrowLeft,
   BedDouble,
@@ -24,6 +25,7 @@ import {
   Eye,
   FileText,
   KeyRound,
+  MessageCircle,
   Plus,
   Printer,
   Receipt,
@@ -684,6 +686,31 @@ export const GroupBookingDetailPage: React.FC = () => {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const cIn = (group.check_in_at || "").slice(0, 10);
+              const cOut = (group.check_out_at || "").slice(0, 10);
+              const guestLabel = leadGuest?.fullName || company?.name || group.group_name;
+              const msg = `Dear ${guestLabel}, greetings from Hotel Coastal View! Group Booking ${group.group_code} (${activeRoomLines.length} room(s), ${cIn} to ${cOut}) — Total: ${fmtRs(pricing.grandTotalPaise)}, Balance Due: ${fmtRs(pricing.balanceDuePaise)}.`;
+              void dispatchClickToWhatsApp({
+                recipientMobile: leadGuest?.mobile || "",
+                recipientName: guestLabel,
+                templateKey: "booking_confirmation",
+                placeholders: {
+                  booking_ref: group.group_code,
+                  check_in_date: cIn,
+                  check_out_date: cOut,
+                  room_type: `${activeRoomLines.length} Rooms`
+                },
+                messageText: msg
+              });
+            }}
+            className="px-3 py-2 text-xs font-bold rounded-lg bg-[#25D366] hover:bg-[#1fb857] text-white flex items-center gap-1"
+            title="Send 1-Click WhatsApp update to Lead Guest"
+          >
+            <MessageCircle size={14} /> WhatsApp Guest
+          </button>
           {["quotation", "tentative"].includes(group.status) && (
             <button onClick={() => runAction(`/api/v1/group-bookings/${group.id}/confirm`, {}, "Group booking confirmed.")} className="px-3 py-2 text-xs font-bold rounded-lg bg-emerald-700 text-white">
               Confirm Group
@@ -2521,6 +2548,30 @@ export const GroupBookingDetailPage: React.FC = () => {
                           >
                             {copiedVerifyLink ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
                             {copiedVerifyLink ? "Copied" : "Verify Link"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(inv.invoice_number)}`;
+                              const isNoGstInv = Boolean(inv.is_without_gst || inv.gst_rate_mode === "0");
+                              const amtStr = (Number(inv.grand_total_paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                              const guestLabel = leadGuest?.fullName || company?.name || group.group_name;
+                              void dispatchClickToWhatsApp({
+                                recipientMobile: leadGuest?.mobile || "",
+                                recipientName: guestLabel,
+                                templateKey: "invoice",
+                                placeholders: {
+                                  invoice_number: inv.invoice_number,
+                                  amount: amtStr,
+                                  invoice_link: verifyUrl
+                                },
+                                messageText: `Thank you for staying at Hotel Coastal View, ${guestLabel}. Your ${isNoGstInv ? "Invoice" : "GST Tax Invoice"} #${inv.invoice_number} for Rs. ${amtStr} is ready. View/Verify: ${verifyUrl}`
+                              });
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold flex items-center gap-1"
+                            title="Send invoice summary via 1-Click WhatsApp"
+                          >
+                            <MessageCircle size={13} className="text-[#25D366]" /> WhatsApp
                           </button>
                         </div>
                       </div>

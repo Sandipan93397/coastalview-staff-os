@@ -12,6 +12,7 @@ import {
 } from "@coastal-view/shared";
 import { Printer, Download, MessageCircle, Mail, X, FileText, Smartphone } from "lucide-react";
 import { useSettings } from "../../context/SettingsContext";
+import { dispatchClickToWhatsApp } from "../../lib/whatsapp";
 
 interface InvoicePreviewModalProps {
   isOpen: boolean;
@@ -164,11 +165,41 @@ export const InvoicePreviewModal: React.FC<InvoicePreviewModalProps> = ({
     }
   };
 
-  const handleWhatsApp = () => {
-    const text = encodeURIComponent(
-      `Hello ${invoice.customerName},\nHere is your ${hideGst ? "invoice" : "official GST Tax Invoice"} from ${invoice.hotelName}.\nInvoice No: ${invoice.invoiceNumber}\nTotal Amount: ₹${(invoice.totalReceiptPaise / 100).toLocaleString("en-IN")}\nThank you for choosing Coastal View!`
-    );
-    window.open(`https://wa.me/?text=${text}`, "_blank");
+  const handleWhatsApp = async () => {
+    const amountStr = (invoice.totalReceiptPaise / 100).toLocaleString("en-IN", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
+    const verifyUrl = `${window.location.origin}/verify-invoice/${encodeURIComponent(invoice.invoiceNumber)}`;
+    const hotelLabel = invoice.hotelName || settings.hotel_name || "Hotel Coastal View";
+    const docLabel = hideGst ? "Invoice" : "GST Tax Invoice";
+    const messageText =
+      language === "hi"
+        ? `नमस्ते ${invoice.customerName},\n${hotelLabel} में ठहरने के लिए धन्यवाद। आपका ${docLabel} #${invoice.invoiceNumber} (राशि ₹${amountStr}) तैयार है।\nचेक-इन: ${invoice.checkInDate} | चेक-आउट: ${invoice.checkOutDate}\nसत्यापन / विवरण: ${verifyUrl}`
+        : `Namaste ${invoice.customerName},\nThank you for staying at ${hotelLabel}. Your ${docLabel} #${invoice.invoiceNumber} for Rs. ${amountStr} is ready.\nStay: ${invoice.checkInDate} to ${invoice.checkOutDate}\nVerify Invoice: ${verifyUrl}`;
+
+    const result = await dispatchClickToWhatsApp({
+      recipientMobile: invoice.customerMobile,
+      recipientName: invoice.customerName,
+      templateKey: "invoice",
+      language: language === "hi" ? "hi" : "en",
+      placeholders: {
+        hotel_name: hotelLabel,
+        invoice_number: invoice.invoiceNumber,
+        amount: amountStr,
+        invoice_link: verifyUrl
+      },
+      messageText
+    });
+
+    if (result.blockedByConsent) {
+      setEmailStatus("WhatsApp opened, but note: guest is marked Opted Out in WhatsApp Consent Log.");
+    } else if (result.logged) {
+      setEmailStatus(`WhatsApp opened for ${invoice.customerMobile} and saved to Message Log.`);
+    } else {
+      setEmailStatus("WhatsApp Web opened with pre-filled invoice message.");
+    }
+    setTimeout(() => setEmailStatus(null), 5000);
   };
 
   const handleEmail = async (overrideRecipient?: string) => {

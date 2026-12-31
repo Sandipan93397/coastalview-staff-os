@@ -1,4 +1,6 @@
 import crypto from "crypto";
+import { buildWhatsAppClickToChatUrl } from "@coastal-view/shared";
+import { db } from "../../db/client.js";
 import { config } from "../../config/env.js";
 
 export interface WhatsAppSendOptions {
@@ -29,14 +31,27 @@ export class DefaultWhatsAppProvider implements WhatsAppProvider {
   public readonly name = "WhatsApp Business Gateway (Interface)";
   private sentCount = 0;
 
+  public isMetaCredentialsPresent(): boolean {
+    return Boolean(
+      (process.env.WHATSAPP_TOKEN || process.env.WHATSAPP_API_KEY) &&
+      process.env.WHATSAPP_PHONE_ID
+    );
+  }
+
+  public getProviderModeSetting(): "click_to_chat" | "meta_cloud" | "disabled" {
+    const mode = String(db.getSettingValue("whatsapp_provider_mode", "click_to_chat"));
+    if (mode === "meta_cloud") return "meta_cloud";
+    if (mode === "disabled") return "disabled";
+    return "click_to_chat";
+  }
+
   public isConfigured(): boolean {
-    return Boolean(process.env.WHATSAPP_TOKEN || process.env.WHATSAPP_API_KEY || false);
+    // Only dispatch to Meta Graph API when explicitly enabled via Settings (default is Free 1-Click WhatsApp Web)
+    return this.getProviderModeSetting() === "meta_cloud" && this.isMetaCredentialsPresent();
   }
 
   public generateClickToChatUrl(mobile: string, text: string): string {
-    const cleanDigits = mobile.replace(/\D/g, "");
-    const formatted = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
-    return `https://wa.me/${formatted}?text=${encodeURIComponent(text)}`;
+    return buildWhatsAppClickToChatUrl(mobile, text);
   }
 
   public async sendMessage(options: WhatsAppSendOptions): Promise<WhatsAppSendResult> {

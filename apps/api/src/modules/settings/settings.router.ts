@@ -11,6 +11,7 @@ import {
   AccommodationSlabRule
 } from "@coastal-view/shared";
 import { mailProvider } from "../email/nodemailer.provider.js";
+import { whatsappProvider } from "../reminders/whatsapp.provider.js";
 import { decryptTotpSecret } from "../../utils/password.js";
 
 function verifyOwnerSettingsTotp(user: ReturnType<typeof db.findUserById>, totpCode: unknown): boolean {
@@ -91,8 +92,20 @@ settingsRouter.get("/", requireAuth, checkSettingsAccess, (req: Request, res: Re
 
   // Integrations status: READ-ONLY boolean status from server .env, NEVER exposing secrets
   const emailStatus = mailProvider.getStatus();
+  const whatsappCloudConfigured = whatsappProvider.isConfigured();
+  const providerSetting = whatsappProvider.getProviderModeSetting();
+  const whatsappClickToChatEnabled =
+    providerSetting === "click_to_chat" && settingsObj.whatsapp_click_to_chat_enabled !== false;
   const integrationsStatus = {
-    whatsappConfigured: Boolean(process.env.WHATSAPP_TOKEN || process.env.WHATSAPP_API_KEY || false),
+    whatsappConfigured: whatsappCloudConfigured || whatsappClickToChatEnabled,
+    whatsappDetails: {
+      mode: whatsappCloudConfigured ? "cloud_api" : whatsappClickToChatEnabled ? "click_to_chat" : "disabled",
+      cloudApiConfigured: whatsappCloudConfigured,
+      metaCredentialsPresent: whatsappProvider.isMetaCredentialsPresent(),
+      clickToChatEnabled: whatsappClickToChatEnabled,
+      businessNumber: String(settingsObj.whatsapp_business_number || settingsObj.contact_phone || ""),
+      defaultLanguage: settingsObj.whatsapp_default_language === "hi" ? "hi" : "en"
+    },
     emailConfigured: emailStatus.configured,
     emailDetails: emailStatus,
     ocrConfigured: Boolean(process.env.OCR_API_KEY || process.env.GOOGLE_VISION_KEY || true),

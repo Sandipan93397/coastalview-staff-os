@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import request from "supertest";
+import { buildWhatsAppClickToChatUrl, normalizeWhatsAppPhone } from "@coastal-view/shared";
 import { app } from "../src/app.js";
 import { db } from "../src/db/client.js";
 import { seedDatabase } from "../src/db/seed.js";
@@ -199,6 +200,33 @@ describe("Tile 5: WhatsApp Templates, Message Log, Consent & Manual Send Tests",
       expect(res.body.logs.every((l: any) => l.status === "blocked_no_consent")).toBe(true);
       expect(res.body.stats.totalSent).toBeGreaterThanOrEqual(3);
       expect(res.body.stats.blockedCount).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  describe("5. Free 1-Click WhatsApp Web Helpers & Integrations Status", () => {
+    it("normalizes Indian 0-prefixed, 10-digit, +91 numbers and invalid strings safely", () => {
+      expect(normalizeWhatsAppPhone("9876543210")).toBe("919876543210");
+      expect(normalizeWhatsAppPhone("09876543210")).toBe("919876543210");
+      expect(normalizeWhatsAppPhone("+91 98765-43210")).toBe("919876543210");
+      expect(normalizeWhatsAppPhone("RECEPTION BOOKING")).toBe("");
+
+      expect(buildWhatsAppClickToChatUrl("09876543210", "Hello")).toBe("https://wa.me/919876543210?text=Hello");
+      expect(buildWhatsAppClickToChatUrl("RECEPTION BOOKING", "Hello")).toBe("https://wa.me/?text=Hello");
+    });
+
+    it("reports free click_to_chat mode as ready in Settings and WhatsApp APIs", async () => {
+      const tplRes = await request(app)
+        .get("/api/v1/whatsapp/templates")
+        .set("Cookie", receptionCookie);
+      expect(tplRes.status).toBe(200);
+      expect(tplRes.body.provider.deliveryChannel).toBe("click_to_chat");
+
+      const settingsRes = await request(app)
+        .get("/api/v1/settings")
+        .set("Cookie", managerCookie);
+      expect(settingsRes.status).toBe(200);
+      expect(settingsRes.body.integrationsStatus.whatsappConfigured).toBe(true);
+      expect(settingsRes.body.integrationsStatus.whatsappDetails?.mode).toBe("click_to_chat");
     });
   });
 });

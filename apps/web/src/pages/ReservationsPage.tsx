@@ -37,8 +37,10 @@ import {
   Phone,
   CheckCircle2,
   Trash2,
-  Download
+  Download,
+  MessageCircle
 } from "lucide-react";
+import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 
 interface ReservationItem {
   id: string;
@@ -65,6 +67,7 @@ interface ReservationItem {
     roomId: string;
     roomNumber: string;
     roomTypeId?: string;
+    roomTypeName?: string;
     checkInDate: string;
     checkOutDate: string;
     ratePerNightPaise: number;
@@ -1265,17 +1268,53 @@ export const ReservationsPage: React.FC = () => {
                       )}
 
                       {res.status !== "cancelled" && (
-                        <Button
-                          size="sm"
-                          variant="muted"
-                          disabled={downloadingInvoiceId === res.id}
-                          onClick={() => handleDownloadIndividualInvoice(res)}
-                          className="text-xs flex items-center gap-1"
-                          title={res.invoiceNumber ? `Download Invoice (${res.invoiceNumber})` : "Download Invoice PDF"}
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          {downloadingInvoiceId === res.id ? "Downloading..." : "Download Invoice"}
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="muted"
+                            disabled={downloadingInvoiceId === res.id}
+                            onClick={() => handleDownloadIndividualInvoice(res)}
+                            className="text-xs flex items-center gap-1"
+                            title={res.invoiceNumber ? `Download Invoice (${res.invoiceNumber})` : "Download Invoice PDF"}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            {downloadingInvoiceId === res.id ? "Downloading..." : "Download Invoice"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="muted"
+                            onClick={() => {
+                              const refCode = res.bookingReference || res.id.slice(-8);
+                              const cIn = firstRoom?.checkInDate || res.checkInDate || "";
+                              const cOut = firstRoom?.checkOutDate || res.checkOutDate || "";
+                              const rNum = firstRoom?.roomNumber || res.assignedRoomNumber || "";
+                              const rType = firstRoom?.roomTypeName || "Room";
+                              const msg = isCheckedOut
+                                ? `Safe travels ${res.guestName}! Thank you for choosing Hotel Coastal View.${res.invoiceNumber ? ` Your Invoice #${res.invoiceNumber} is settled.` : ""} Please share your feedback!`
+                                : isCheckedIn
+                                  ? `Namaste ${res.guestName}! Welcome to Hotel Coastal View. Your Room ${rNum || "is ready"} (${cIn} to ${cOut}). Reply here or call reception anytime.`
+                                  : `Dear ${res.guestName}, your booking at Hotel Coastal View is confirmed! Ref: ${refCode} | Check-in: ${cIn} | Check-out: ${cOut} | Room: ${rNum ? `Room ${rNum} (${rType})` : rType}.`;
+                              void dispatchClickToWhatsApp({
+                                recipientMobile: res.guestMobile,
+                                recipientName: res.guestName,
+                                guestId: res.guestId,
+                                templateKey: isCheckedOut ? "checkout_thanks" : isCheckedIn ? "welcome" : "booking_confirmation",
+                                placeholders: {
+                                  booking_ref: refCode,
+                                  check_in_date: cIn,
+                                  check_out_date: cOut,
+                                  room_number: rNum,
+                                  room_type: rType
+                                },
+                                messageText: msg
+                              });
+                            }}
+                            className="text-xs flex items-center gap-1 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                            title="Send 1-Click WhatsApp message to guest"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" /> WhatsApp
+                          </Button>
+                        </>
                       )}
 
                       {isConfirmed && (

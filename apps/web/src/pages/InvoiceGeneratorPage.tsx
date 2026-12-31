@@ -20,6 +20,7 @@ import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { GstToggleControl } from "../components/ui/GstToggleControl";
 import { useSettings } from "../context/SettingsContext";
+import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 
 type BookingKind = "individual" | "group";
 type PricingMode = "per_room" | "per_person" | "full_package";
@@ -631,11 +632,17 @@ export const InvoiceGeneratorPage: React.FC = () => {
 
   const handleWhatsAppShare = () => {
     handleSaveSnapshot();
-    const cleanPhone = (form.customerPhone || "").replace(/[^0-9]/g, "");
-    const phoneWithCc = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
-    const text = encodeURIComponent(buildShareText());
-    const url = phoneWithCc ? `https://wa.me/${phoneWithCc}?text=${text}` : `https://wa.me/?text=${text}`;
-    window.open(url, "_blank", "noopener,noreferrer");
+    const messageText = buildShareText();
+    void dispatchClickToWhatsApp({
+      recipientMobile: form.customerPhone || "",
+      recipientName: form.customerName || "Guest",
+      templateKey: "invoice",
+      placeholders: {
+        invoice_number: form.invoiceNumber,
+        amount: String(Math.round(calc.grandTotal || 0))
+      },
+      messageText
+    });
   };
 
   const handleEmailSend = () => {

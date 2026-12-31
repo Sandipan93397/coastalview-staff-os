@@ -10,6 +10,7 @@ export * from "./ocr/types.js";
 export * from "./ocr/mrz-parser.js";
 export * from "./ocr/id-parsers.js";
 export * from "./inventory.js";
+export * from "./whatsapp-links.js";
 import type { GstRegistrationType } from "./tax/gst-engine.js";
 import type { GstRateMode } from "./tax/gst-rules.js";
 import type { SplitPaymentBreakdown } from "./printing/invoice-types.js";

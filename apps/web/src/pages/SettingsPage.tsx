@@ -8,6 +8,7 @@ import { RestaurantMenuSettings } from "../components/settings/RestaurantMenuSet
 import { CheckoutRemindersSettingsTab } from "../components/settings/CheckoutRemindersSettingsTab";
 import { RoutingSettingsTab } from "../components/settings/RoutingSettingsTab";
 import { TaxTreatmentWizardTab } from "../components/settings/TaxTreatmentWizardTab";
+import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 import {
   GstTaxCategory,
   AccommodationSlabRule,
@@ -191,6 +192,8 @@ export const SettingsPage: React.FC = () => {
   const [testEmailResult, setTestEmailResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [templateLang, setTemplateLang] = useState<"en" | "hi">("en");
   const [templatePreviewMode, setTemplatePreviewMode] = useState<"html" | "text">("html");
+  const [testWhatsAppMobile, setTestWhatsAppMobile] = useState("");
+  const [testWhatsAppResult, setTestWhatsAppResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   const handleSendTestEmail = async () => {
     if (!testEmailAddress) return;
@@ -1985,16 +1988,122 @@ export const SettingsPage: React.FC = () => {
                       External services integration status. Credentials and keys are configured via server environment (.env) and are <b>never exposed or stored in the database</b>.
                     </p>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="p-4 border rounded-lg flex items-center justify-between">
-                        <div>
-                          <h4 className="text-xs font-bold text-gray-800">WhatsApp Messaging Service</h4>
-                          <p className="text-[11px] text-gray-500">Welcome messages, invoices & payment links</p>
+                      <div className="p-4 border rounded-lg col-span-1 md:col-span-2 space-y-3 bg-emerald-50/30">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                          <div>
+                            <h4 className="text-sm font-bold text-gray-800 flex items-center gap-2">
+                              WhatsApp Messaging Service
+                              {integrationsStatus.whatsappDetails?.cloudApiConfigured ? (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+                                  Connected (Cloud API)
+                                </span>
+                              ) : integrationsStatus.whatsappConfigured ? (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">
+                                  Connected (Free 1-Click WhatsApp Web)
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-gray-100 text-gray-600">
+                                  Disabled
+                                </span>
+                              )}
+                            </h4>
+                            <p className="text-xs text-gray-600">
+                              Free ₹0/month dispatch via WhatsApp Web / Business App (no Meta App required) with consent &amp; audit logging
+                            </p>
+                          </div>
+                          <Link
+                            to="/whatsapp"
+                            className="px-3 py-1.5 rounded bg-[#25D366] hover:bg-[#1fb857] text-white text-xs font-bold transition-colors"
+                          >
+                            Open WhatsApp Console
+                          </Link>
                         </div>
-                        {integrationsStatus.whatsappConfigured ? (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">Connected</span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-gray-100 text-gray-600">Not Configured</span>
-                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-white p-3 rounded border border-gray-200">
+                          <div>
+                            <label className="text-[11px] text-gray-500 block mb-1">WhatsApp Dispatch Mode</label>
+                            <select
+                              disabled={isReception}
+                              value={settings.whatsapp_provider_mode || "click_to_chat"}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                handleSettingChange("whatsapp_provider_mode", val);
+                                handleSettingChange("whatsapp_click_to_chat_enabled", val !== "disabled");
+                              }}
+                              className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs bg-white font-semibold"
+                            >
+                              <option value="click_to_chat">1-Click WhatsApp Web &amp; App (Free, No Meta App)</option>
+                              <option value="meta_cloud">Meta Cloud Graph API (Requires .env)</option>
+                              <option value="disabled">Disabled</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-gray-500 block mb-1">Hotel WhatsApp Number</label>
+                            <input
+                              type="tel"
+                              disabled={isReception}
+                              value={settings.whatsapp_business_number ?? settings.contact_phone ?? ""}
+                              onChange={(e) => handleSettingChange("whatsapp_business_number", e.target.value)}
+                              placeholder="e.g. 7812027551"
+                              className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-gray-500 block mb-1">Default Message Language</label>
+                            <select
+                              disabled={isReception}
+                              value={settings.whatsapp_default_language || "en"}
+                              onChange={(e) => handleSettingChange("whatsapp_default_language", e.target.value)}
+                              className="w-full px-2.5 py-1.5 border border-gray-300 rounded text-xs bg-white"
+                            >
+                              <option value="en">English</option>
+                              <option value="hi">हिन्दी (Hindi)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="bg-white p-3 rounded border border-gray-200 space-y-2">
+                          <h5 className="text-xs font-bold text-gray-800">Test 1-Click WhatsApp Send</h5>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="tel"
+                              value={testWhatsAppMobile}
+                              onChange={(e) => setTestWhatsAppMobile(e.target.value)}
+                              placeholder="Enter mobile number (e.g. 9876543210)"
+                              className="text-xs px-3 py-1.5 border border-gray-300 rounded flex-1 min-w-[220px]"
+                            />
+                            <button
+                              type="button"
+                              disabled={!testWhatsAppMobile}
+                              onClick={async () => {
+                                setTestWhatsAppResult(null);
+                                const res = await dispatchClickToWhatsApp({
+                                  recipientMobile: testWhatsAppMobile,
+                                  recipientName: "Test Contact",
+                                  templateKey: "custom",
+                                  language: settings.whatsapp_default_language === "hi" ? "hi" : "en",
+                                  messageText: `Namaste! WhatsApp 1-Click connection test from ${settings.hotel_name || "Hotel Coastal View"} is working.`
+                                });
+                                if (res.blockedByConsent) {
+                                  setTestWhatsAppResult({ ok: false, message: res.error || "Recipient opted out." });
+                                } else {
+                                  setTestWhatsAppResult({
+                                    ok: true,
+                                    message: "Opened WhatsApp Web/App with test message and saved log."
+                                  });
+                                }
+                              }}
+                              className="bg-[#25D366] hover:bg-[#1fb857] text-white text-xs px-4 py-1.5 rounded font-semibold transition-colors disabled:opacity-50"
+                            >
+                              Send Test WhatsApp
+                            </button>
+                          </div>
+                          {testWhatsAppResult && (
+                            <div className={`p-2 rounded text-xs font-medium ${testWhatsAppResult.ok ? "bg-emerald-50 text-emerald-800 border border-emerald-200" : "bg-rose-50 text-rose-800 border border-rose-200"}`}>
+                              {testWhatsAppResult.message}
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       <div className="p-4 border rounded-lg col-span-1 md:col-span-2 space-y-4 bg-gray-50/50">
