@@ -4,6 +4,7 @@ import { logAudit } from "../audit/audit.service.js";
 import {
   CompanyDTO,
   convertPaiseToWords,
+  formatPaymentModeDisplay,
   GroupBillToType,
   GroupBookingStatus,
   GroupDiscountScope,
@@ -2121,7 +2122,13 @@ export function checkInGroup(
 
 export function recordGroupPayment(
   groupId: string,
-  payload: { amountPaise: number; paymentMode: string; reference?: string; scheduleId?: string },
+  payload: {
+    amountPaise: number;
+    paymentMode: string;
+    splitPayment?: SplitPaymentBreakdown;
+    reference?: string;
+    scheduleId?: string;
+  },
   staffUserId?: string
 ) {
   ensureGroupCollections();
@@ -2130,6 +2137,10 @@ export function recordGroupPayment(
   const amount = Math.round(payload.amountPaise || 0);
   if (amount <= 0) throw new Error("Payment amount must be greater than zero.");
 
+  const isSplitMode = String(payload.paymentMode || "").toLowerCase() === "split";
+  const validatedSplit = isSplitMode ? validateSplitPayment(amount, payload.splitPayment) : null;
+  const resolvedMode = isSplitMode ? "split" : (payload.paymentMode || "Cash");
+
   const now = new Date().toISOString();
   const payment = {
     id: "pay_" + crypto.randomUUID(),
@@ -2137,7 +2148,8 @@ export function recordGroupPayment(
     reservation_id: gb.reservation_id || groupId,
     booking_reference: gb.group_code,
     amount_paise: amount,
-    payment_mode: payload.paymentMode || "Cash",
+    payment_mode: resolvedMode,
+    split_payment: validatedSplit,
     reference: payload.reference || `Payment for ${gb.group_code}`,
     type: "group_payment",
     recorded_by: staffUserId || "system",
@@ -2168,7 +2180,7 @@ export function recordGroupPayment(
     action: "group_booking:payment_recorded",
     entityType: "group_booking",
     entityId: groupId,
-    reason: `Recorded ₹${(amount / 100).toFixed(2)} via ${payload.paymentMode}`
+    reason: `Recorded ₹${(amount / 100).toFixed(2)} via ${formatPaymentModeDisplay(resolvedMode, validatedSplit)}`
   });
   return { payment, detail: getGroupBookingDetail(groupId) };
 }

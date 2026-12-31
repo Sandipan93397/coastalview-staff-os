@@ -272,7 +272,8 @@ export interface CompleteCheckinPayload {
   allocations: CheckinRoomAllocation[];
   stayType?: "overnight" | "hourly";
   advancePaidPaise: number;
-  paymentMode: "Cash" | "UPI" | "Card";
+  paymentMode: "Cash" | "UPI" | "Card" | "Split" | "split";
+  splitPayment?: SplitPaymentBreakdown;
   saveMode?: "save_later" | "bill_now";
   reservationId?: string | null;
   onlineBookingId?: string | null;

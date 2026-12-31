@@ -255,4 +255,176 @@ describe("Check-Out Bill Settlement — Split Payment (Cash + UPI + Card)", () =
     expect(csvRes.status).toBe(200);
     expect(csvRes.text).toContain("SPLIT (Cash");
   });
+
+  it("4. Check-In & Bill Now validates and records Split Payment (Cash + UPI + Card)", async () => {
+    const cleanRoom = db.getRooms().find(r => r.status === "available");
+    expect(cleanRoom).toBeDefined();
+
+    const basePayload = {
+      stayType: "overnight" as const,
+      advancePaidPaise: 200000,
+      paymentMode: "Split" as const,
+      saveMode: "bill_now" as const,
+      allocations: [
+        {
+          roomId: cleanRoom!.id,
+          roomNumber: cleanRoom!.room_number,
+          stayType: "overnight" as const,
+          rentPerNightPaise: 200000,
+          discount: 0,
+          discountType: "₹" as const,
+          gstInclusive: false,
+          gstPercent: 5,
+          checkInDate: "2027-02-10",
+          checkOutDate: "2027-02-11",
+          nights: 1,
+          bedChargePaise: 0,
+          bedChargeMode: "fixed" as const,
+          otherChargePaise: 0,
+          otherChargeMode: "fixed" as const,
+          guests: [
+            {
+              name: "Split Checkin Guest",
+              mobile: "9812345678",
+              dob: "15/06/1992",
+              role: "Lead" as const,
+              nationality: "Indian",
+              idType: "Driving License",
+              idNumber: "DL-WB-SPLIT-1001"
+            }
+          ]
+        }
+      ]
+    };
+
+    // 4a. Mismatched split sum must return 400 and keep room available
+    const badCheckin = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", receptionCookie)
+      .send({
+        ...basePayload,
+        splitPayment: { cashPaise: 50000, upiPaise: 50000, cardPaise: 0 }
+      });
+    expect(badCheckin.status).toBe(400);
+    expect(badCheckin.body.error).toContain("must equal balance due");
+    expect(db.findRoomById(cleanRoom!.id)?.status).toBe("available");
+
+    // 4b. Matching Cash + UPI + Card split succeeds and saves split_payment
+    const okCheckin = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", receptionCookie)
+      .send({
+        ...basePayload,
+        splitPayment: { cashPaise: 80000, upiPaise: 70000, cardPaise: 50000 }
+      });
+    expect(okCheckin.status).toBe(201);
+    expect(db.findRoomById(cleanRoom!.id)?.status).toBe("occupied");
+    const gb = (db.data.groupBookings || []).find((g: any) => g.id === okCheckin.body.groupBookingId) as any;
+    expect(gb?.payment_mode).toBe("split");
+    expect(gb?.split_payment).toEqual({ cashPaise: 80000, upiPaise: 70000, cardPaise: 50000 });
+  });
+
+  it("5. Extend Stay Pay Now & Group Payments Tab support Split Payment and appear formatted in Daily Flash Report", async () => {
+    const stayRoom = db.getRooms().find(r => r.status === "occupied");
+    expect(stayRoom).toBeDefined();
+    const activeStay = db.findActiveStayByRoomNumber(stayRoom!.room_number);
+    expect(activeStay).toBeDefined();
+
+    const [y, m, d] = activeStay!.check_out_date.split("-").map(Number);
+    const nextDay = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+
+    const prevRes = await request(app)
+      .post(`/api/v1/checkout/stay/${activeStay!.id}/extend/preview`)
+      .set("Cookie", receptionCookie)
+      .send({ mode: "date", newCheckOutDate: nextDay });
+    expect(prevRes.status).toBe(200);
+    const extDue = Number(prevRes.body.preview.totalExtraPaise || 0);
+    expect(extDue).toBeGreaterThan(10000);
+
+    // 5a. Mismatched extension split fails cleanly (400)
+    const badExt = await request(app)
+      .post(`/api/v1/checkout/stay/${activeStay!.id}/extend/confirm`)
+      .set("Cookie", receptionCookie)
+      .send({
+        mode: "date",
+        newCheckOutDate: nextDay,
+        reason: "guest_request",
+        paymentChoice: "pay_now",
+        paymentMode: "split",
+        splitPayment: { cashPaise: 1000, upiPaise: 1000, cardPaise: 0 }
+      });
+    expect(badExt.status).toBe(400);
+
+    // 5b. Matching extension split succeeds
+    const extCash = Math.floor(extDue / 2);
+    const extUpi = extDue - extCash;
+    const okExt = await request(app)
+      .post(`/api/v1/checkout/stay/${activeStay!.id}/extend/confirm`)
+      .set("Cookie", receptionCookie)
+      .send({
+        mode: "date",
+        newCheckOutDate: nextDay,
+        reason: "guest_request",
+        paymentChoice: "pay_now",
+        paymentMode: "split",
+        splitPayment: { cashPaise: extCash, upiPaise: extUpi, cardPaise: 0 }
+      });
+    expect(okExt.status).toBe(200);
+    expect(okExt.body.payment.payment_mode).toBe("split");
+    expect(okExt.body.payment.split_payment).toEqual({ cashPaise: extCash, upiPaise: extUpi, cardPaise: 0 });
+
+    // 5c. Group Payments tab endpoint rejects mismatched split and saves valid split
+    const avail2 = db.getRooms().find(r => r.status === "available");
+    expect(avail2).toBeDefined();
+    const grp = createGroupBooking(
+      {
+        saveMode: "confirmed",
+        groupName: "Group Installment Split Test",
+        leadGuest: { fullName: "Installment Lead", mobile: "9830099887" },
+        billToType: "lead_guest",
+        purpose: "family",
+        source: "phone",
+        checkInAt: "2027-03-01T12:00:00+05:30",
+        checkOutAt: "2027-03-02T09:30:00+05:30",
+        advancePaidPaise: 0,
+        paymentMode: "Cash",
+        rooms: [{ roomId: avail2!.id, ratePerNightPaise: 250000, adultsCount: 2, childrenCount: 0 }]
+      },
+      managerUserId
+    );
+
+    const badPay = await request(app)
+      .post(`/api/v1/group-bookings/${grp.group.id}/payments`)
+      .set("Cookie", managerCookie)
+      .send({
+        amountPaise: 100000,
+        paymentMode: "Split",
+        splitPayment: { cashPaise: 40000, upiPaise: 40000, cardPaise: 0 }
+      });
+    expect(badPay.status).toBe(400);
+
+    const okPay = await request(app)
+      .post(`/api/v1/group-bookings/${grp.group.id}/payments`)
+      .set("Cookie", managerCookie)
+      .send({
+        amountPaise: 100000,
+        paymentMode: "Split",
+        splitPayment: { cashPaise: 40000, upiPaise: 60000, cardPaise: 0 }
+      });
+    expect(okPay.status).toBe(201);
+    expect(okPay.body.payment.payment_mode).toBe("split");
+    expect(okPay.body.payment.split_payment).toEqual({ cashPaise: 40000, upiPaise: 60000, cardPaise: 0 });
+    expect(okPay.body.detail.group.advance_paid_paise).toBe(100000);
+
+    // Daily Flash Report shows formatted SPLIT entry for externalPayments
+    const todayIst = formatIstDateIso(Date.now());
+    const flashRes = await request(app)
+      .get(`/api/v1/reports/daily-flash?date=${todayIst}`)
+      .set("Cookie", managerCookie);
+    expect(flashRes.status).toBe(200);
+    const hasFormattedSplitExt = (flashRes.body.report?.collectionEntries || []).some(
+      (e: any) => String(e.paymentMode || "").includes("SPLIT (Cash")
+    );
+    expect(hasFormattedSplitExt).toBe(true);
+  });
 });

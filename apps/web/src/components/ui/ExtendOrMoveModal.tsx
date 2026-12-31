@@ -2,6 +2,12 @@ import React, { useEffect, useState } from "react";
 import { RoomDTO, formatPaiseToINR } from "@coastal-view/shared";
 import { useAuth } from "../../context/AuthContext";
 import { Button } from "./Button";
+import {
+  SplitPaymentControl,
+  SplitPaymentDraft,
+  EMPTY_SPLIT_DRAFT,
+  parseSplitDraftPaise
+} from "./SplitPaymentControl";
 import { X, Calendar, Clock, ArrowRightLeft, AlertTriangle, CheckCircle2, Sparkles } from "lucide-react";
 
 interface ExtendOrMoveModalProps {
@@ -45,7 +51,8 @@ export const ExtendOrMoveModal: React.FC<ExtendOrMoveModalProps> = ({
   const [allowOverride, setAllowOverride] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
   const [paymentChoice, setPaymentChoice] = useState<"room_bill" | "pay_now">("room_bill");
-  const [paymentMode, setPaymentMode] = useState<"cash" | "upi" | "card">("cash");
+  const [paymentMode, setPaymentMode] = useState<"cash" | "upi" | "card" | "split">("cash");
+  const [splitDraft, setSplitDraft] = useState<SplitPaymentDraft>(EMPTY_SPLIT_DRAFT);
   const [extReason, setExtReason] = useState("guest_request");
   const [extNotes, setExtNotes] = useState("");
   const [preview, setPreview] = useState<any>(null);
@@ -82,6 +89,8 @@ export const ExtendOrMoveModal: React.FC<ExtendOrMoveModalProps> = ({
     setOverrideReason("");
     setWaiveOverdue(false);
     setPaymentChoice("room_bill");
+    setPaymentMode("cash");
+    setSplitDraft(EMPTY_SPLIT_DRAFT);
   }, [isOpen, room, initialTab]);
 
   // Live Extend Preview
@@ -146,6 +155,19 @@ export const ExtendOrMoveModal: React.FC<ExtendOrMoveModalProps> = ({
       setError("Active stay ID is missing for this room.");
       return;
     }
+    const dueExtraPaise = Math.max(0, Math.round(Number(preview?.totalExtraPaise || 0)));
+    const isSplitExt = paymentChoice === "pay_now" && paymentMode === "split";
+    const parsedExtSplit = isSplitExt ? parseSplitDraftPaise(splitDraft) : null;
+    if (isSplitExt) {
+      if (dueExtraPaise <= 0) {
+        setError("Split payment applies only when extra charge is greater than ₹0.");
+        return;
+      }
+      if (!parsedExtSplit?.validNumbers || parsedExtSplit.totalPaise !== dueExtraPaise) {
+        setError(`Split Cash + UPI + Card total must equal extension fee (${formatPaiseToINR(dueExtraPaise)}).`);
+        return;
+      }
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -164,6 +186,14 @@ export const ExtendOrMoveModal: React.FC<ExtendOrMoveModalProps> = ({
           conflictOverrideReason: overrideReason || undefined,
           paymentChoice,
           paymentMode,
+          splitPayment:
+            isSplitExt && parsedExtSplit
+              ? {
+                  cashPaise: parsedExtSplit.cashPaise,
+                  upiPaise: parsedExtSplit.upiPaise,
+                  cardPaise: parsedExtSplit.cardPaise
+                }
+              : undefined,
           reason: extReason,
           notes: extNotes
         })
@@ -511,19 +541,30 @@ export const ExtendOrMoveModal: React.FC<ExtendOrMoveModalProps> = ({
                 </button>
               </div>
               {paymentChoice === "pay_now" && (
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(["cash", "upi", "card"] as const).map(pm => (
-                    <button
-                      key={pm}
-                      type="button"
-                      onClick={() => setPaymentMode(pm)}
-                      className={`py-1.5 rounded-lg font-semibold uppercase border cursor-pointer ${
-                        paymentMode === pm ? "bg-emerald-700 text-white border-emerald-700" : "bg-white border-[#e1d8c6]"
-                      }`}
-                    >
-                      {pm}
-                    </button>
-                  ))}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(["cash", "upi", "card", "split"] as const).map(pm => (
+                      <button
+                        key={pm}
+                        type="button"
+                        onClick={() => setPaymentMode(pm)}
+                        className={`py-1.5 rounded-lg font-semibold uppercase border cursor-pointer ${
+                          paymentMode === pm ? "bg-emerald-700 text-white border-emerald-700" : "bg-white border-[#e1d8c6]"
+                        }`}
+                      >
+                        {pm === "split" ? "Split" : pm}
+                      </button>
+                    ))}
+                  </div>
+                  {paymentMode === "split" && (
+                    <SplitPaymentControl
+                      balanceDuePaise={Math.max(0, Math.round(Number(preview?.totalExtraPaise || 0)))}
+                      value={splitDraft}
+                      onChange={setSplitDraft}
+                      disabled={submitting}
+                      compact
+                    />
+                  )}
                 </div>
               )}
 

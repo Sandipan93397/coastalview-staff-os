@@ -129,6 +129,31 @@ export const App: React.FC = () => {
         if (!prevEpoch) {
           localStorage.setItem("coastal_data_epoch", serverEpoch);
         }
+
+        // Auto-reload stale browser/PWA tabs when a newer web bundle has been deployed
+        const currentScript = (
+          document.querySelector('script[type="module"][src*="/assets/index-"]') as HTMLScriptElement | null
+        )?.getAttribute("src");
+        if (currentScript) {
+          const htmlRes = await fetch("/", { cache: "no-store" });
+          if (htmlRes.ok) {
+            const htmlText = await htmlRes.text();
+            const match = htmlText.match(/\/assets\/index-[^"'\s>]+\.js/);
+            const liveScript = match?.[0];
+            if (liveScript && liveScript !== currentScript) {
+              const lastReload = Number(sessionStorage.getItem("coastal_last_bundle_reload") || "0");
+              if (Date.now() - lastReload > 15000) {
+                sessionStorage.setItem("coastal_last_bundle_reload", String(Date.now()));
+                if ("caches" in window) {
+                  const keys = await caches.keys();
+                  await Promise.all(keys.map(k => caches.delete(k)));
+                }
+                window.location.reload();
+                return;
+              }
+            }
+          }
+        }
       } catch {}
     };
     checkEpoch();

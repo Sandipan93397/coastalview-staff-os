@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   formatPaiseToINR,
   InvoiceDTO,
@@ -86,6 +86,7 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
   const [noOfPax, setNoOfPax] = useState<string>("");
   const [paymentMode, setPaymentMode] = useState<"cash" | "upi" | "card" | "split" | "multi">("cash");
   const [splitDraft, setSplitDraft] = useState<SplitPaymentDraft>(EMPTY_SPLIT_DRAFT);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
   const [gstMode, setGstMode] = useState<GstRateMode>("auto");
   const [paymentReference, setPaymentReference] = useState<string>("");
   const [advanceDeducted, setAdvanceDeducted] = useState<number>(0);
@@ -333,7 +334,7 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
         )}
 
         {folio && !loading && (
-          <div className="p-6 space-y-5 max-h-[70vh] overflow-y-auto">
+          <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
             {/* Stay & Guest Header Card */}
             <div className="bg-gray-50 border border-gray-200 rounded-lg p-3.5 text-xs grid grid-cols-2 gap-3">
               <div>
@@ -602,19 +603,26 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
                       { id: "cash", label: "Cash" },
                       { id: "upi", label: "UPI" },
                       { id: "card", label: "Card" },
-                      { id: "split", label: "Split" },
+                      { id: "split", label: "Split (Cash+UPI)" },
                       { id: "multi", label: "Multi / Cheque" }
                     ] as const
                   ).map((pm) => (
                     <button
                       key={pm.id}
                       type="button"
-                      onClick={() => setPaymentMode(pm.id)}
+                      onClick={() => {
+                        setPaymentMode(pm.id);
+                        if (pm.id === "split") {
+                          setTimeout(() => splitContainerRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 40);
+                        }
+                      }}
                       className={`py-1.5 px-2 rounded-lg font-bold border text-[11px] transition-colors cursor-pointer ${
                         paymentMode === pm.id
                           ? pm.id === "split"
                             ? "bg-emerald-700 text-white border-emerald-700"
                             : "bg-[#004b87] text-white border-[#004b87]"
+                          : pm.id === "split"
+                          ? "bg-emerald-50/70 text-emerald-800 border-emerald-400 hover:bg-emerald-100"
                           : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
                       }`}
                     >
@@ -625,13 +633,15 @@ export const CheckOutModal: React.FC<CheckOutModalProps> = ({
               </div>
 
               {paymentMode === "split" && (
-                <SplitPaymentControl
-                  balanceDuePaise={finalBalanceDuePaise}
-                  value={splitDraft}
-                  onChange={setSplitDraft}
-                  disabled={settling}
-                  compact
-                />
+                <div ref={splitContainerRef}>
+                  <SplitPaymentControl
+                    balanceDuePaise={finalBalanceDuePaise}
+                    value={splitDraft}
+                    onChange={setSplitDraft}
+                    disabled={settling}
+                    compact
+                  />
+                </div>
               )}
 
               <div>

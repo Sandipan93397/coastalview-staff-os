@@ -1,6 +1,8 @@
 import React, { useRef, useState } from "react";
 import {
   formatPaiseToINR,
+  formatPaymentModeDisplay,
+  SplitPaymentBreakdown,
   buildTaxBreakdownFromInvoice,
   resolveAccommodationGstRateFromTariff
 } from "@coastal-view/shared";
@@ -33,6 +35,7 @@ interface BillPreviewModalProps {
   grandTotalPaise: number;
   advancePaidPaise: number;
   paymentMode: string;
+  splitPayment?: SplitPaymentBreakdown;
 }
 
 export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
@@ -51,7 +54,8 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
   allocations,
   grandTotalPaise,
   advancePaidPaise,
-  paymentMode
+  paymentMode,
+  splitPayment
 }) => {
   const navigate = useNavigate();
   const [format, setFormat] = useState<"80mm" | "A5" | "A4">("A5");
@@ -154,6 +158,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
         advancePaise: advancePaidPaise,
         totalReceiptPaise: grandTotalPaise,
         paymentMode,
+        splitPayment,
         signatureLabels: {
           customer: "Guest Signature",
           manager: "Authorized Signatory / Stamp",
@@ -385,7 +390,7 @@ export const BillPreviewModal: React.FC<BillPreviewModalProps> = ({
             {/* Financial Summary Calculation (Right-aligned Box) */}
             <div className="flex flex-col sm:flex-row justify-between items-start gap-4 border-t border-neutral-200 pt-3 mb-6">
               <div className="text-xs space-y-1 text-neutral-700">
-                <div>Payment Mode: <b className="uppercase">{paymentMode}</b></div>
+                <div>Payment Mode: <b className="uppercase">{formatPaymentModeDisplay(paymentMode, splitPayment)}</b></div>
                 <div>Status: <span className="text-emerald-700 font-bold">CONFIRMED & SETTLED</span></div>
                 <div className="text-[10px] text-neutral-400 mt-2">
                   Computer generated official receipt. Verified electronically.

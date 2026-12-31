@@ -3208,6 +3208,7 @@ export class MemoryDbClient {
       stayType?: "overnight" | "hourly";
       saveMode?: "save_later" | "bill_now";
       reservationId?: string;
+      splitPayment?: SplitPaymentBreakdown;
       minorOverrideReason?: string;
       minorGuardianContact?: string;
     }
@@ -3349,6 +3350,16 @@ export class MemoryDbClient {
       }
     }
 
+    const isSplitCheckinMode = String(paymentMode || "").toLowerCase() === "split";
+    let validatedCheckinSplit: { cashPaise: number; upiPaise: number; cardPaise: number } | null = null;
+    if (isSplitCheckinMode) {
+      if ((advancePaidPaise || 0) <= 0) {
+        throw new Error("Enter an advance or settlement amount before choosing Split payment.");
+      }
+      validatedCheckinSplit = validateSplitPayment(advancePaidPaise, options?.splitPayment);
+    }
+    const resolvedCheckinPayMode = isSplitCheckinMode ? "split" : paymentMode;
+
     const now = new Date().toISOString();
     const todayStr = now.split("T")[0].replace(/-/g, "");
     const groupBookingId = `GRP-${todayStr}-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -3404,7 +3415,8 @@ export class MemoryDbClient {
       id: groupBookingId,
       lead_guest_id: primaryGuest.id,
       advance_paid_paise: advancePaidPaise,
-      payment_mode: paymentMode,
+      payment_mode: resolvedCheckinPayMode,
+      split_payment: validatedCheckinSplit,
       created_at: now
     });
 
@@ -5945,7 +5957,7 @@ export class MemoryDbClient {
         sourceLabel,
         reference: String(ep.booking_reference || (gb as any)?.group_code || resObj?.booking_reference || ep.gateway_reference || ep.id),
         party: [guest?.full_name || (gb as any)?.group_name || ep.reference || "Guest", (gb as any)?.group_code].filter(Boolean).join(" · "),
-        paymentMode: String(ep.payment_mode || "UPI"),
+        paymentMode: formatPaymentModeDisplay(ep.payment_mode, ep.split_payment),
         amountPaise: amt,
         recordedAt: String(ep.created_at || "")
       });

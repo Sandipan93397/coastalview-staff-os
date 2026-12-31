@@ -9,8 +9,15 @@ import { BillPreviewModal } from "../components/ui/BillPreviewModal";
 import { RoomPickerModal } from "../components/ui/RoomPickerModal";
 import { GstToggleControl } from "../components/ui/GstToggleControl";
 import {
+  SplitPaymentControl,
+  SplitPaymentDraft,
+  EMPTY_SPLIT_DRAFT,
+  parseSplitDraftPaise
+} from "../components/ui/SplitPaymentControl";
+import {
   RoomDTO,
   CheckinRoomAllocation,
+  SplitPaymentBreakdown,
   formatPaiseToINR,
   calculateAgeFromDob,
   GstRateMode,
@@ -132,7 +139,10 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
 
   // Payment & Settlement State
   const [advancePaid, setAdvancePaid] = useState<number>(0);
-  const [paymentMode, setPaymentMode] = useState<"Cash" | "UPI" | "Card">("Cash");
+  const [paymentMode, setPaymentMode] = useState<"Cash" | "UPI" | "Card" | "Split">("Cash");
+  const [splitDraft, setSplitDraft] = useState<SplitPaymentDraft>(EMPTY_SPLIT_DRAFT);
+  const [settledSplitPayment, setSettledSplitPayment] = useState<SplitPaymentBreakdown | undefined>(undefined);
+  const [settledAdvanceForPreview, setSettledAdvanceForPreview] = useState<number>(0);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   // Modals & Scanner
@@ -967,14 +977,46 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
           }))
         : allocations;
 
+      const effectivePaidPaise =
+        mode === "bill_now" ? (advancePaid > 0 ? advancePaid : groupTotals.total) : advancePaid;
+      const isSplitSelected = paymentMode === "Split";
+      const parsedSplit = isSplitSelected ? parseSplitDraftPaise(splitDraft) : null;
+      if (isSplitSelected) {
+        if (effectivePaidPaise <= 0) {
+          setStatusBanner({
+            type: "error",
+            text: "Enter an advance deposit amount or use Check-in & Bill Now to pay via Split (Cash + UPI + Card)."
+          });
+          setIsSubmitting(false);
+          return;
+        }
+        if (!parsedSplit?.validNumbers || parsedSplit.totalPaise !== effectivePaidPaise) {
+          setStatusBanner({
+            type: "error",
+            text: `Split Cash + UPI + Card total must equal paid amount (${formatPaiseToINR(effectivePaidPaise)}).`
+          });
+          setIsSubmitting(false);
+          return;
+        }
+      }
+      const splitPayload: SplitPaymentBreakdown | undefined =
+        isSplitSelected && parsedSplit
+          ? {
+              cashPaise: parsedSplit.cashPaise,
+              upiPaise: parsedSplit.upiPaise,
+              cardPaise: parsedSplit.cardPaise
+            }
+          : undefined;
+
       const res = await fetch("/api/v1/checkin/complete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           stayType: isHourly ? "hourly" : "overnight",
           allocations: finalAllocations,
-          advancePaidPaise: mode === "bill_now" ? (advancePaid > 0 ? advancePaid : groupTotals.total) : advancePaid,
+          advancePaidPaise: effectivePaidPaise,
           paymentMode,
+          splitPayment: splitPayload,
           saveMode: mode,
           reservationId: assignedReservationId,
           onlineBookingId: (location.state as any)?.onlineBookingId,
@@ -1001,6 +1043,8 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
         return;
       }
 
+      setSettledSplitPayment(splitPayload);
+      setSettledAdvanceForPreview(effectivePaidPaise);
       setStatusBanner({
         type: "success",
         text: `Check-in completed successfully! Stay Ref: ${data.stayNumber || data.groupBookingId}. Room is now Occupied.`
@@ -2024,24 +2068,37 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
               </div>
 
               {/* Payment Mode Selector */}
-              <div className="flex items-center gap-1.5 ml-auto">
+              <div className="flex flex-wrap items-center gap-1.5 ml-auto">
                 <span className="text-xs text-neutral-500">Mode:</span>
-                {(["Cash", "UPI", "Card"] as const).map(mode => (
+                {(["Cash", "UPI", "Card", "Split"] as const).map(mode => (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => setPaymentMode(mode)}
                     className={`px-3 py-1 text-xs font-bold rounded-lg border transition-colors ${
                       paymentMode === mode
-                        ? "bg-[#14307a] text-white border-[#14307a]"
+                        ? mode === "Split"
+                          ? "bg-emerald-700 text-white border-emerald-700"
+                          : "bg-[#14307a] text-white border-[#14307a]"
                         : "bg-white text-neutral-700 border-[#e1d8c6]"
                     }`}
                   >
-                    {mode}
+                    {mode === "Split" ? "Split (Cash+UPI)" : mode}
                   </button>
                 ))}
               </div>
             </div>
+            {paymentMode === "Split" && (
+              <div className="mt-3">
+                <SplitPaymentControl
+                  balanceDuePaise={advancePaid > 0 ? advancePaid : groupTotals.total}
+                  value={splitDraft}
+                  onChange={setSplitDraft}
+                  disabled={isSubmitting}
+                  compact
+                />
+              </div>
+            )}
           </Card>
         </div>
 
@@ -2473,8 +2530,9 @@ export const CheckInPage: React.FC<{ stayType?: "overnight" | "hourly" }> = ({ s
           };
         })}
         grandTotalPaise={groupTotals.total}
-        advancePaidPaise={advancePaid}
+        advancePaidPaise={settledAdvanceForPreview || advancePaid}
         paymentMode={paymentMode}
+        splitPayment={settledSplitPayment}
       />
     </div>
   );

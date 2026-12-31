@@ -70,6 +70,7 @@ export const GroupBookingDetailPage: React.FC = () => {
   // Quick action states
   const [payAmountRs, setPayAmountRs] = useState(0);
   const [payMode, setPayMode] = useState("UPI");
+  const [paySplitDraft, setPaySplitDraft] = useState<SplitPaymentDraft>(EMPTY_SPLIT_DRAFT);
   const [isCreditSale, setIsCreditSale] = useState(false);
 
   // Food Form State
@@ -118,6 +119,7 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [checkoutPayMode, setCheckoutPayMode] = useState("UPI");
   const [checkoutPayRef, setCheckoutPayRef] = useState("");
   const [checkoutSplitDraft, setCheckoutSplitDraft] = useState<SplitPaymentDraft>(EMPTY_SPLIT_DRAFT);
+  const checkoutSplitRef = useRef<HTMLDivElement>(null);
   const [checkoutIsCredit, setCheckoutIsCredit] = useState(false);
   const [checkoutDueDate, setCheckoutDueDate] = useState("");
   const [checkoutGstRateMode, setCheckoutGstRateMode] = useState<GstRateMode>("auto");
@@ -2354,25 +2356,61 @@ export const GroupBookingDetailPage: React.FC = () => {
 
         {tab === "payments" && (
           <div className="space-y-4">
-            <div className="flex flex-wrap gap-2 items-center p-3 bg-[#f3ece0]/40 rounded-lg">
-              <CreditCard size={16} className="text-[#14307a]" />
-              <input type="number" placeholder="Amount ₹" value={payAmountRs || ""} onChange={e => setPayAmountRs(Number(e.target.value))} className="p-1.5 border rounded bg-white w-28" />
-              <select value={payMode} onChange={e => setPayMode(e.target.value)} className="p-1.5 border rounded bg-white">
-                <option value="Cash">Cash</option>
-                <option value="UPI">UPI</option>
-                <option value="Card">Card</option>
-                <option value="Bank Transfer">Bank Transfer</option>
-              </select>
-              <button
-                onClick={() => {
-                  if (payAmountRs <= 0) return;
-                  runAction(`/api/v1/group-bookings/${group.id}/payments`, { amountPaise: Math.round(payAmountRs * 100), paymentMode: payMode }, "Payment recorded.");
-                  setPayAmountRs(0);
-                }}
-                className="px-3 py-1.5 bg-emerald-700 text-white rounded font-bold"
-              >
-                Record Payment
-              </button>
+            <div className="space-y-3 p-3 bg-[#f3ece0]/40 rounded-lg">
+              <div className="flex flex-wrap gap-2 items-center">
+                <CreditCard size={16} className="text-[#14307a]" />
+                <input type="number" placeholder="Amount ₹" value={payAmountRs || ""} onChange={e => setPayAmountRs(Number(e.target.value))} className="p-1.5 border rounded bg-white w-28" />
+                <select value={payMode} onChange={e => setPayMode(e.target.value)} className="p-1.5 border rounded bg-white">
+                  <option value="Cash">Cash</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Card">Card</option>
+                  <option value="Split">Split (Cash + UPI + Card)</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                </select>
+                <button
+                  onClick={async () => {
+                    if (payAmountRs <= 0) return;
+                    const amountPaise = Math.round(payAmountRs * 100);
+                    const isSplitPay = payMode.toLowerCase() === "split";
+                    const parsedSplit = isSplitPay ? parseSplitDraftPaise(paySplitDraft) : null;
+                    if (isSplitPay && (!parsedSplit?.validNumbers || parsedSplit.totalPaise !== amountPaise)) {
+                      setErr(`Split Cash + UPI + Card total must equal payment amount (${fmtRs(amountPaise)}).`);
+                      return;
+                    }
+                    const ok = await runAction(
+                      `/api/v1/group-bookings/${group.id}/payments`,
+                      {
+                        amountPaise,
+                        paymentMode: payMode,
+                        splitPayment:
+                          isSplitPay && parsedSplit
+                            ? {
+                                cashPaise: parsedSplit.cashPaise,
+                                upiPaise: parsedSplit.upiPaise,
+                                cardPaise: parsedSplit.cardPaise
+                              }
+                            : undefined
+                      },
+                      "Payment recorded."
+                    );
+                    if (ok) {
+                      setPayAmountRs(0);
+                      setPaySplitDraft(EMPTY_SPLIT_DRAFT);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-emerald-700 text-white rounded font-bold"
+                >
+                  Record Payment
+                </button>
+              </div>
+              {payMode.toLowerCase() === "split" && (
+                <SplitPaymentControl
+                  balanceDuePaise={Math.max(0, Math.round((payAmountRs || 0) * 100))}
+                  value={paySplitDraft}
+                  onChange={setPaySplitDraft}
+                  compact
+                />
+              )}
             </div>
             <div className="space-y-1.5">
               {paymentSchedule.map((s: any) => (
@@ -2942,16 +2980,24 @@ export const GroupBookingDetailPage: React.FC = () => {
                           key={pm}
                           type="button"
                           disabled={checkoutIsCredit}
-                          onClick={() => setCheckoutPayMode(pm === "Split" ? "split" : pm)}
+                          onClick={() => {
+                            const nextMode = pm === "Split" ? "split" : pm;
+                            setCheckoutPayMode(nextMode);
+                            if (pm === "Split") {
+                              setTimeout(() => checkoutSplitRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 40);
+                            }
+                          }}
                           className={`py-1.5 px-2 rounded-lg font-bold border text-[11px] transition-colors cursor-pointer disabled:opacity-50 ${
                             active
                               ? pm === "Split"
                                 ? "bg-emerald-700 text-white border-emerald-700"
                                 : "bg-[#14307a] text-white border-[#14307a]"
+                              : pm === "Split"
+                              ? "bg-emerald-50/70 text-emerald-800 border-emerald-400 hover:bg-emerald-100"
                               : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
                           }`}
                         >
-                          {pm}
+                          {pm === "Split" ? "Split (Cash+UPI)" : pm}
                         </button>
                       );
                     })}
@@ -2959,13 +3005,15 @@ export const GroupBookingDetailPage: React.FC = () => {
                 </div>
 
                 {!checkoutIsCredit && checkoutPayMode.toLowerCase() === "split" && (
-                  <SplitPaymentControl
-                    balanceDuePaise={(checkoutPreviewPricing || pricing).balanceDuePaise}
-                    value={checkoutSplitDraft}
-                    onChange={setCheckoutSplitDraft}
-                    disabled={checkoutSubmitting}
-                    compact
-                  />
+                  <div ref={checkoutSplitRef}>
+                    <SplitPaymentControl
+                      balanceDuePaise={(checkoutPreviewPricing || pricing).balanceDuePaise}
+                      value={checkoutSplitDraft}
+                      onChange={setCheckoutSplitDraft}
+                      disabled={checkoutSubmitting}
+                      compact
+                    />
+                  </div>
                 )}
 
                 <label className="block space-y-1">

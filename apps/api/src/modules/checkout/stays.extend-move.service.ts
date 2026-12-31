@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { computeGstTaxes, formatPaiseToINR } from "@coastal-view/shared";
+import { computeGstTaxes, formatPaiseToINR, SplitPaymentBreakdown, validateSplitPayment } from "@coastal-view/shared";
 import { LocalJsonDb, db } from "../../db/client.js";
 import { logAudit } from "../audit/audit.service.js";
 import { broadcastAlarmEvent } from "../alarms/alarm-broadcaster.js";
@@ -22,7 +22,8 @@ export interface ExtendConfirmInput extends ExtendPreviewInput {
   allowConflictOverride?: boolean;
   conflictOverrideReason?: string;
   paymentChoice?: "room_bill" | "pay_now";
-  paymentMode?: "cash" | "upi" | "card";
+  paymentMode?: "cash" | "upi" | "card" | "split";
+  splitPayment?: SplitPaymentBreakdown;
   paymentAmountPaise?: number;
 }
 
@@ -225,6 +226,17 @@ export function confirmStayExtension(
     }
   }
 
+  // Validate split payment before mutating stay/folio state
+  const payAmt = input.paymentChoice === "pay_now" ? Math.round(input.paymentAmountPaise || preview.totalExtraPaise) : 0;
+  const isSplitPayment = input.paymentChoice === "pay_now" && String(input.paymentMode || "").toLowerCase() === "split";
+  let validatedSplit: { cashPaise: number; upiPaise: number; cardPaise: number } | null = null;
+  if (isSplitPayment) {
+    if (payAmt <= 0) {
+      throw new Error("Split payment is only valid when payment amount is greater than zero.");
+    }
+    validatedSplit = validateSplitPayment(payAmt, input.splitPayment);
+  }
+
   const nowIso = new Date().toISOString();
   const prevCheckOutAt = stay.expected_check_out_at || `${preview.currentCheckOutDate}T${preview.currentCheckOutTime}:00+05:30`;
   const newCheckOutAt = `${preview.newCheckOutDate}T${preview.newCheckOutTime}:00+05:30`;
@@ -328,14 +340,14 @@ export function confirmStayExtension(
 
   // Take payment now if selected
   let paymentRecord: any = null;
-  if (input.paymentChoice === "pay_now" && (input.paymentAmountPaise || preview.totalExtraPaise) > 0) {
-    const payAmt = Math.round(input.paymentAmountPaise || preview.totalExtraPaise);
+  if (input.paymentChoice === "pay_now" && payAmt > 0) {
     if (!customDb.data.externalPayments) customDb.data.externalPayments = [];
     paymentRecord = {
       id: `pay_${crypto.randomUUID().slice(0, 8)}`,
       stay_id: stay.id,
       amount_paise: payAmt,
-      payment_mode: input.paymentMode || "cash",
+      payment_mode: isSplitPayment ? "split" : (input.paymentMode || "cash"),
+      split_payment: validatedSplit,
       status: "captured",
       notes: `Extension payment (${preview.newCheckOutDate} ${preview.newCheckOutTime})`,
       received_by: userId,

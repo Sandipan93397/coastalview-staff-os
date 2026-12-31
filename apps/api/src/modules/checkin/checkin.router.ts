@@ -348,6 +348,7 @@ checkinRouter.post("/complete", requireAuth, requirePermission(PermissionCode.CH
         stayType: payload.stayType,
         saveMode: payload.saveMode || "save_later",
         reservationId: payload.reservationId || undefined,
+        splitPayment: payload.splitPayment,
         minorOverrideReason: payload.minorOverrideReason,
         minorGuardianContact: payload.minorGuardianContact
       } as any
