@@ -7,7 +7,8 @@ import { Dialog } from "../components/ui/Dialog";
 import { StatTile } from "../components/ui/Tiles";
 import { TaxTreatmentReportPanel } from "../components/reports/TaxTreatmentReportPanel";
 import { InvoicePreviewModal } from "../components/ui/InvoicePreviewModal";
-import { Lock, Mail, ShieldCheck, KeyRound, Clock } from "lucide-react";
+import { ExcludeFromReportModal, ExcludeFromReportTarget } from "../components/ExcludeFromReportModal";
+import { Lock, Mail, ShieldCheck, KeyRound, Clock, EyeOff, RotateCcw } from "lucide-react";
 import {
   DailyCollectionEntryDTO,
   DailyFlashReportDTO,
@@ -310,6 +311,7 @@ export const ReportsPage: React.FC = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isOwner = String(user?.role || "").toLowerCase() === "owner";
+  const isOwnerOrManager = ["owner", "manager"].includes(String(user?.role || "").toLowerCase());
   const [searchParams, setSearchParams] = useSearchParams();
   const paramTab = searchParams.get("tab") as ReportTab | null;
   const activeTab: ReportTab = paramTab && VALID_TABS.includes(paramTab) ? paramTab : "daily";
@@ -349,6 +351,7 @@ export const ReportsPage: React.FC = () => {
   const [deleteCheckoutBusy, setDeleteCheckoutBusy] = useState(false);
   const [deleteCheckoutErr, setDeleteCheckoutErr] = useState<string | null>(null);
   const [deleteCheckoutBanner, setDeleteCheckoutBanner] = useState<string | null>(null);
+  const [excludeReportTarget, setExcludeReportTarget] = useState<ExcludeFromReportTarget | null>(null);
 
   // Local search filters
   const [registerSearch, setRegisterSearch] = useState<string>("");
@@ -1240,6 +1243,22 @@ export const ReportsPage: React.FC = () => {
 
             {totalSalesReport ? (
               <div className="space-y-4">
+                {totalSalesReport.excludedSummary && totalSalesReport.excludedSummary.count > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>{totalSalesReport.excludedSummary.count}</strong> checked-out bill(s) totaling{" "}
+                      <strong>{formatPaiseToINR(totalSalesReport.excludedSummary.totalPaise)}</strong> are currently
+                      excluded from Total Sales &amp; financial reports.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("checkout_invoices")}
+                      className="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold"
+                    >
+                      Review in Checkout Invoices
+                    </button>
+                  </div>
+                )}
                 {/* Grand Total Hero Banner */}
                 <div className="p-4 rounded-xl border border-[#14307a]/20 bg-gradient-to-r from-[#14307a] to-[#1e40af] text-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div>
@@ -2887,6 +2906,16 @@ export const ReportsPage: React.FC = () => {
                   />
                 </div>
 
+                {checkoutInvoicesReport.excludedCount > 0 && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong>{checkoutInvoicesReport.excludedCount}</strong> checked-out bill(s) (
+                      <strong>{formatPaiseToINR(checkoutInvoicesReport.excludedTotalPaise || 0)}</strong>) are excluded
+                      from summary totals, Total Sales, GST Return, P&amp;L, and CSV exports.
+                    </span>
+                  </div>
+                )}
+
                 {/* Search bar */}
                 {deleteCheckoutBanner && (
                   <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
@@ -2925,12 +2954,27 @@ export const ReportsPage: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-neutral-200 bg-white">
                       {filteredCheckoutInvoices.map((inv: any) => (
-                        <tr key={inv.id} className="hover:bg-amber-50/40">
+                        <tr
+                          key={inv.id}
+                          className={inv.excludedFromReport ? "bg-amber-50/70 opacity-80" : "hover:bg-amber-50/40"}
+                        >
                           <td className="p-2.5 font-mono font-bold text-[#14307a]">
                             <div>{inv.invoiceNumber}</div>
                             <div className="text-[10px] font-sans font-semibold uppercase text-[#6b7468]">
                               {inv.checkoutType === "group" ? "Group Checkout" : inv.stayType === "hourly" ? "Hourly Stay" : "Room Checkout"}
                             </div>
+                            {inv.excludedFromReport && (
+                              <div className="mt-1 font-sans">
+                                <span className="inline-block px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[9px] font-bold uppercase">
+                                  Excluded from Sales
+                                </span>
+                                {inv.excludeReportReason && (
+                                  <div className="text-[10px] font-normal text-amber-900 max-w-[180px]" title={inv.excludeReportReason}>
+                                    {inv.excludeReportReason}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="p-2.5 text-neutral-700 whitespace-nowrap">
                             <div>{inv.invoiceDate}</div>
@@ -2961,10 +3005,10 @@ export const ReportsPage: React.FC = () => {
                           </td>
                           <td className="p-2.5 text-right font-mono">{formatPaiseToINR(inv.subtotalPaise)}</td>
                           <td className="p-2.5 text-right font-mono text-neutral-600">{formatPaiseToINR(inv.totalTaxPaise)}</td>
-                          <td className="p-2.5 text-right font-mono font-bold text-[#14307a]">
+                          <td className={`p-2.5 text-right font-mono font-bold ${inv.excludedFromReport ? "line-through text-gray-400" : "text-[#14307a]"}`}>
                             {formatPaiseToINR(inv.grossTotalPaise ?? (inv.subtotalPaise + inv.totalTaxPaise))}
                           </td>
-                          <td className="p-2.5 text-right font-mono font-bold text-emerald-700">
+                          <td className={`p-2.5 text-right font-mono font-bold ${inv.excludedFromReport ? "line-through text-gray-400" : "text-emerald-700"}`}>
                             {formatPaiseToINR(inv.totalReceiptPaise)}
                             {inv.advancePaise > 0 && (
                               <div className="text-[10px] font-normal text-[#6b7468]">
@@ -2999,6 +3043,46 @@ export const ReportsPage: React.FC = () => {
                               >
                                 PDF
                               </a>
+                              {isOwnerOrManager && (
+                                inv.excludedFromReport ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExcludeReportTarget({
+                                        mode: "restore",
+                                        targetKind: "invoice",
+                                        targetId: inv.invoiceId,
+                                        partyName: inv.guestName,
+                                        referenceLabel: inv.invoiceNumber,
+                                        amountPaise: inv.grossTotalPaise ?? (inv.subtotalPaise + inv.totalTaxPaise),
+                                        existingReason: inv.excludeReportReason
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                                    title="Restore this checkout bill back into Total Sales & financial reports"
+                                  >
+                                    <RotateCcw className="w-3 h-3" /> Restore
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExcludeReportTarget({
+                                        mode: "exclude",
+                                        targetKind: "invoice",
+                                        targetId: inv.invoiceId,
+                                        partyName: inv.guestName,
+                                        referenceLabel: inv.invoiceNumber,
+                                        amountPaise: inv.grossTotalPaise ?? (inv.subtotalPaise + inv.totalTaxPaise)
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                                    title="Exclude this checkout bill from Total Sales & reports"
+                                  >
+                                    <EyeOff className="w-3 h-3" /> Exclude
+                                  </button>
+                                )
+                              )}
                               {isOwner && (
                                 <button
                                   type="button"
@@ -3040,6 +3124,15 @@ export const ReportsPage: React.FC = () => {
         isOpen={Boolean(previewInvoice)}
         onClose={() => setPreviewInvoice(null)}
         invoice={previewInvoice}
+      />
+
+      <ExcludeFromReportModal
+        target={excludeReportTarget}
+        onClose={() => setExcludeReportTarget(null)}
+        onCompleted={async (data) => {
+          setDeleteCheckoutBanner(data.message || "Updated Checkout Invoices & Total Sales reports.");
+          await fetchCheckoutInvoices();
+        }}
       />
 
       <Dialog

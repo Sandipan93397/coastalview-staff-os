@@ -340,10 +340,21 @@ export function buildAccountantTaxTreatmentReport(fromDate?: string, toDate?: st
 
   const invoices = db
     .getInvoices()
-    .filter(inv => inv.status !== "cancelled" && inv.status !== "voided" && inRange(inv.issued_at || inv.created_at));
+    .filter(inv =>
+      inv.status !== "cancelled" &&
+      inv.status !== "voided" &&
+      !db.isInvoiceExcludedFromReports(inv) &&
+      inRange(inv.issued_at || inv.created_at)
+    );
   const orders = db
     .getOrders()
-    .filter(o => o.status !== "cancelled" && !(o as any).is_merged && !o.stay_id && inRange(o.created_at));
+    .filter(o =>
+      o.status !== "cancelled" &&
+      !(o as any).is_merged &&
+      !o.stay_id &&
+      !db.isOrderExcludedFromReports(o) &&
+      inRange(o.created_at)
+    );
 
   const byTreatment = new Map<
     string,

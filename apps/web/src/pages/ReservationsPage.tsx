@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { Dialog } from "../components/ui/Dialog";
@@ -12,6 +13,10 @@ import {
   DeleteBookingConfirmModal,
   DeleteBookingTarget
 } from "../components/DeleteBookingConfirmModal";
+import {
+  ExcludeFromReportModal,
+  ExcludeFromReportTarget
+} from "../components/ExcludeFromReportModal";
 import {
   formatPaiseToINR,
   getSpecialCalendarDay,
@@ -39,7 +44,9 @@ import {
   CheckCircle2,
   Trash2,
   Download,
-  MessageCircle
+  MessageCircle,
+  EyeOff,
+  RotateCcw
 } from "lucide-react";
 import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 
@@ -63,6 +70,9 @@ interface ReservationItem {
   gstRatePercent?: number;
   invoiceId?: string | null;
   invoiceNumber?: string | null;
+  invoiceTotalPaise?: number | null;
+  excludedFromReport?: boolean;
+  excludeReportReason?: string | null;
   rooms: {
     id: string;
     roomId: string;
@@ -110,6 +120,8 @@ const toLocalIso = (d: Date) => {
 
 export const ReservationsPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canManageReportExclusions = user?.role === "owner" || user?.role === "manager";
   const [bookingSection, setBookingSection] = useState<"individual" | "group">("individual");
   const [groupBookingsList, setGroupBookingsList] = useState<any[]>([]);
   const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
@@ -176,6 +188,7 @@ export const ReservationsPage: React.FC = () => {
   const [cancelModalRes, setCancelModalRes] = useState<ReservationItem | null>(null);
   const [cancelGroupTarget, setCancelGroupTarget] = useState<CancelGroupTarget | null>(null);
   const [deleteBookingTarget, setDeleteBookingTarget] = useState<DeleteBookingTarget | null>(null);
+  const [excludeReportTarget, setExcludeReportTarget] = useState<ExcludeFromReportTarget | null>(null);
 
   // Form states
   const [availableRoomsList, setAvailableRoomsList] = useState<any[]>([]);
@@ -912,6 +925,11 @@ export const ReservationsPage: React.FC = () => {
                       }`}>
                         {String(gb.status).replace(/_/g, " ")}
                       </span>
+                      {gb.excludedFromReport && (
+                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                          Excluded from Report
+                        </span>
+                      )}
                     </div>
                     <div className="text-sm font-bold text-gray-900">
                       {gb.companyName || gb.leadGuestName}{" "}
@@ -922,9 +940,16 @@ export const ReservationsPage: React.FC = () => {
                     <div className="text-xs text-gray-600 flex flex-wrap gap-x-4 gap-y-1">
                       <span>{(gb.checkInAt || "").slice(0, 10)} → {(gb.checkOutAt || "").slice(0, 10)}</span>
                       <span><strong>{gb.roomsCount} Rooms</strong> · {gb.guestsCount} Pax</span>
-                      <span>Total: <strong>{formatPaiseToINR(gb.totalPaise)}</strong></span>
+                      <span className={gb.excludedFromReport ? "line-through text-gray-400" : ""}>
+                        Total: <strong>{formatPaiseToINR(gb.totalPaise)}</strong>
+                      </span>
                       <span className="text-amber-700 font-semibold">Balance: {formatPaiseToINR(gb.balancePaise)}</span>
                     </div>
+                    {gb.excludedFromReport && gb.excludeReportReason && (
+                      <div className="text-[11px] text-amber-800 font-medium bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 inline-block">
+                        Removed from Total Sales: {gb.excludeReportReason}
+                      </div>
+                    )}
                     {gb.status === "cancelled" && gb.cancelReason && (
                       <div className="text-[11px] text-rose-600 font-medium">
                         Cancellation reason: {gb.cancelReason}
@@ -936,6 +961,47 @@ export const ReservationsPage: React.FC = () => {
                       <Button size="sm" variant="secondary" onClick={() => openEditGroupModal(gb.id)}>
                         <Edit2 className="w-3.5 h-3.5 mr-1" /> Edit
                       </Button>
+                    )}
+                    {gb.status === "checked_out" && canManageReportExclusions && (
+                      gb.excludedFromReport ? (
+                        <Button
+                          size="sm"
+                          variant="muted"
+                          onClick={() =>
+                            setExcludeReportTarget({
+                              mode: "restore",
+                              targetKind: "group_booking",
+                              targetId: gb.id,
+                              partyName: gb.companyName || gb.leadGuestName,
+                              referenceLabel: gb.groupCode,
+                              amountPaise: gb.totalPaise,
+                              existingReason: gb.excludeReportReason
+                            })
+                          }
+                          className="text-xs flex items-center gap-1 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> Restore to Report
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="muted"
+                          onClick={() =>
+                            setExcludeReportTarget({
+                              mode: "exclude",
+                              targetKind: "group_booking",
+                              targetId: gb.id,
+                              partyName: gb.companyName || gb.leadGuestName,
+                              referenceLabel: gb.groupCode,
+                              amountPaise: gb.totalPaise
+                            })
+                          }
+                          className="text-xs flex items-center gap-1 border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold"
+                          title="Exclude this checkout bill from Total Sales & reports"
+                        >
+                          <EyeOff className="w-3.5 h-3.5" /> Not Include in Report
+                        </Button>
+                      )
                     )}
                     {!["checked_in", "partly_checked_in", "checked_out", "cancelled"].includes(gb.status) && (
                       <Button
@@ -1127,6 +1193,11 @@ export const ReservationsPage: React.FC = () => {
                           </span>
                         )}
                         <span className="text-xs text-gray-400 font-mono">ID: {res.id.slice(-8)}</span>
+                        {res.excludedFromReport && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                            Excluded from Report{res.excludeReportReason ? `: ${res.excludeReportReason}` : ""}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -1333,6 +1404,48 @@ export const ReservationsPage: React.FC = () => {
                         >
                           <XCircle className="w-3.5 h-3.5" /> Cancel
                         </Button>
+                      )}
+
+                      {isCheckedOut && canManageReportExclusions && (
+                        res.excludedFromReport ? (
+                          <Button
+                            size="sm"
+                            variant="muted"
+                            onClick={() =>
+                              setExcludeReportTarget({
+                                mode: "restore",
+                                targetKind: "reservation",
+                                targetId: res.id,
+                                partyName: res.guestName,
+                                referenceLabel: res.invoiceNumber || res.bookingReference || res.id.slice(-8),
+                                amountPaise: res.invoiceTotalPaise ?? null,
+                                existingReason: res.excludeReportReason || null
+                              })
+                            }
+                            className="text-xs flex items-center gap-1 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" /> Restore to Report
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="muted"
+                            onClick={() =>
+                              setExcludeReportTarget({
+                                mode: "exclude",
+                                targetKind: "reservation",
+                                targetId: res.id,
+                                partyName: res.guestName,
+                                referenceLabel: res.invoiceNumber || res.bookingReference || res.id.slice(-8),
+                                amountPaise: res.invoiceTotalPaise ?? null
+                              })
+                            }
+                            className="text-xs flex items-center gap-1 border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold"
+                            title="Exclude this checkout bill from Total Sales & reports"
+                          >
+                            <EyeOff className="w-3.5 h-3.5" /> Not Include in Report
+                          </Button>
+                        )
                       )}
 
                       {!isCheckedIn && !isCheckedOut && (
@@ -2316,6 +2429,22 @@ export const ReservationsPage: React.FC = () => {
           );
           setTimeout(() => setActionSuccess(null), 5000);
           await Promise.all([fetchGroupBookings(), fetchReservations(), fetchCalendar()]);
+        }}
+      />
+
+      {/* EXCLUDE / RESTORE FROM REPORT TOTAL MODAL */}
+      <ExcludeFromReportModal
+        target={excludeReportTarget}
+        onClose={() => setExcludeReportTarget(null)}
+        onCompleted={async (data, completedTarget) => {
+          setActionSuccess(
+            data.message ||
+              `${completedTarget.mode === "exclude" ? "Excluded" : "Restored"} ${completedTarget.partyName} ${
+                completedTarget.mode === "exclude" ? "from Total Sales & reports." : "to Total Sales & reports."
+              }`
+          );
+          setTimeout(() => setActionSuccess(null), 5000);
+          await Promise.all([fetchGroupBookings(), fetchReservations()]);
         }}
       />
 

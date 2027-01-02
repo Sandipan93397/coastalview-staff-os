@@ -13,6 +13,7 @@ import {
   resolvePnlMonth
 } from "./pnl-export.service.js";
 import { formatIstDateIso } from "../../utils/ist.js";
+import { mapReportExclusionToDto } from "./report-exclusions.router.js";
 import {
   getReportsLockSettings,
   getReportsLockStatus,
@@ -277,11 +278,25 @@ reportsRouter.get("/gst-compliance/export-pdf", async (req: Request, res: Respon
 });
 
 // 3c. Checkout Invoices Archive Report (Automatically Saved on Guest Checkout)
+reportsRouter.get("/exclusions", (_req: Request, res: Response) => {
+  const active = db.getActiveReportExclusions();
+  res.json({
+    success: true,
+    activeCount: active.length,
+    totalExcludedPaise: active.reduce((s, e) => s + Number(e.excluded_amount_paise || 0), 0),
+    exclusions: db.getReportExclusions().slice().reverse().map(mapReportExclusionToDto)
+  });
+});
+
 reportsRouter.get("/checkout-invoices", (req: Request, res: Response) => {
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
   const search = req.query.search as string | undefined;
+  const includeExcluded = String(req.query.includeExcluded || "").toLowerCase() === "true";
   const report = db.getCheckoutInvoicesReport(startDate, endDate, search);
+  const exportInvoices = includeExcluded
+    ? report.invoices
+    : report.invoices.filter((inv: any) => !inv.excludedFromReport);
   res.json({ success: true, report });
 });
 
@@ -320,7 +335,11 @@ reportsRouter.get("/checkout-invoices/export-csv", (req: Request, res: Response)
   const startDate = req.query.startDate as string | undefined;
   const endDate = req.query.endDate as string | undefined;
   const search = req.query.search as string | undefined;
+  const includeExcluded = String(req.query.includeExcluded || "").toLowerCase() === "true";
   const report = db.getCheckoutInvoicesReport(startDate, endDate, search);
+  const exportInvoices = includeExcluded
+    ? report.invoices
+    : report.invoices.filter((inv: any) => !inv.excludedFromReport);
 
   const headers = [
     "Invoice Number",
@@ -346,7 +365,7 @@ reportsRouter.get("/checkout-invoices/export-csv", (req: Request, res: Response)
     "Settled By"
   ];
 
-  const rows = report.invoices.map(inv => [
+  const rows = exportInvoices.map(inv => [
     csvCell(inv.invoiceNumber),
     csvCell(inv.invoiceDate),
     csvCell(inv.checkoutType),
@@ -596,6 +615,7 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
     if (["cancelled", "rejected"].includes(String(o.status || "").toLowerCase())) return false;
     if ((o as any).is_merged || (o as any).is_unoccupied_room_request) return false;
     if (String(o.payment_status || "").toLowerCase() === "waived") return false;
+    if (db.isOrderExcludedFromReports(o)) return false;
     const ms = new Date(o.created_at).getTime();
     const d = Number.isNaN(ms) ? o.created_at.split("T")[0] : formatIstDateIso(ms);
     return d >= sDate && d <= eDate;
@@ -682,9 +702,35 @@ function buildTotalSalesSummary(startDate?: string, endDate?: string) {
 
   const dailyBreakdown = Array.from(dayMap.values()).sort((a, b) => b.date.localeCompare(a.date));
 
+  const excludedInRange = validInvoices.filter(inv => {
+    if (!db.isInvoiceExcludedFromReports(inv)) return false;
+    const d = normalizeDate(inv.invoice_date || inv.created_at || "");
+    return !sDate || !eDate || (d >= sDate && d <= eDate);
+  });
+  const excludedTotalPaise = excludedInRange.reduce(
+    (sum, inv) => {
+      const tax =
+        (inv as any).total_tax_paise !== undefined && (inv as any).total_tax_paise !== null
+          ? Number((inv as any).total_tax_paise || 0)
+          : Number(inv.cgst_paise || 0) + Number(inv.sgst_paise || 0) + Number((inv as any).igst_paise || 0);
+      return (
+        sum +
+        Math.max(
+          Number(inv.subtotal_paise || 0) + tax + Number((inv as any).round_off_paise || 0),
+          Number((inv as any).total_receipt_paise ?? inv.total_paise ?? 0)
+        )
+      );
+    },
+    0
+  );
+
   return {
     startDate: sDate,
     endDate: eDate,
+    excludedSummary: {
+      count: excludedInRange.length,
+      totalPaise: excludedTotalPaise
+    },
     hotelInvoices: {
       count: gst.invoices.length,
       accommodationTaxablePaise: gst.totals.accommodationTaxablePaise || 0,

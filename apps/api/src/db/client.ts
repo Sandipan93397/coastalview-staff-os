@@ -1379,6 +1379,28 @@ export interface DatabaseState {
   scheduledRoomMoves?: any[];
   settlementBills?: SettlementBillRecord[];
   checkoutInvoices?: CheckoutInvoiceRecord[];
+  reportExclusions?: ReportExclusionRecord[];
+}
+
+export interface ReportExclusionRecord {
+  id: string;
+  target_kind: "group_booking" | "reservation" | "invoice";
+  target_id: string;
+  booking_reference?: string | null;
+  party_name: string;
+  invoice_ids: string[];
+  stay_ids: string[];
+  group_booking_id?: string | null;
+  reservation_id?: string | null;
+  excluded_amount_paise: number;
+  reason: string;
+  active: boolean;
+  excluded_by_user_id?: string;
+  excluded_by_name?: string;
+  excluded_at: string;
+  restored_by_user_id?: string;
+  restored_by_name?: string;
+  restored_at?: string;
 }
 
 export interface ExpenseCategoryRecord {
@@ -1600,7 +1622,8 @@ export class MemoryDbClient {
     stayExtensions: [],
     scheduledRoomMoves: [],
     settlementBills: [],
-    checkoutInvoices: []
+    checkoutInvoices: [],
+    reportExclusions: []
   };
 
   public filePath: string | null = null;
@@ -4664,7 +4687,8 @@ export class MemoryDbClient {
       lostAndFoundItems: [],
       linenRequests: [],
       settlementBills: [],
-      checkoutInvoices: []
+      checkoutInvoices: [],
+      reportExclusions: []
     };
     this.orderSequence = 0;
     this.invoiceSequence = 0;
@@ -5807,6 +5831,7 @@ export class MemoryDbClient {
         !["cancelled", "rejected"].includes(o.status) &&
         !(o as any).is_merged &&
         !(o as any).is_unoccupied_room_request &&
+        !this.isOrderExcludedFromReports(o) &&
         isOnIstDate(o.created_at)
     );
     const restaurantFoodPaise = todaysOrders.reduce((sum, o) => sum + (Number(o.total_paise) || 0), 0);
@@ -5816,6 +5841,7 @@ export class MemoryDbClient {
       .filter(
         fc =>
           isOnIstDate(fc.created_at) &&
+          !this.isStayExcludedFromReports(fc.stay_id) &&
           ((fc.total_paise ?? fc.amount_paise ?? 0) > 0) &&
           !(fc.order_id && (fc.charge_type === "food" || fc.category === "Food")) &&
           !(String(fc.description || "").startsWith("Stay Extension (") && (fc as any).tax_category === "accommodation")
@@ -5848,6 +5874,7 @@ export class MemoryDbClient {
         i.status !== "cancelled" &&
         i.status !== "voided" &&
         String((i as any).payment_status || "").toUpperCase() !== "UNPAID" &&
+        !this.isInvoiceExcludedFromReports(i) &&
         isOnIstDate(i.invoice_date || i.created_at)
     );
     const invoicedGroupIdsToday = new Set(
@@ -5917,6 +5944,9 @@ export class MemoryDbClient {
         return false;
       }
       if (ep.reservation_id && ep.reservation_id !== "unknown" && (!existingReservationIds.has(ep.reservation_id) || cancelledReservationIds.has(ep.reservation_id))) {
+        return false;
+      }
+      if (this.isExternalPaymentExcludedFromReports(ep)) {
         return false;
       }
       // Group checkout invoices are already counted from db.data.invoices above
@@ -6038,6 +6068,7 @@ export class MemoryDbClient {
 
     const invoices = this.getInvoices().filter(i => {
       if (i.status === "cancelled" || i.status === "voided") return false;
+      if (this.isInvoiceExcludedFromReports(i)) return false;
       const d = normalizeDate(i.invoice_date) || normalizeDate(i.created_at || "");
       return !sDate || !eDate || (d >= sDate && d <= eDate);
     });
@@ -6381,6 +6412,7 @@ export class MemoryDbClient {
 
     const orders = this.getOrders().filter(o => {
       if (!this.isValidReportOrder(o)) return false;
+      if (this.isOrderExcludedFromReports(o)) return false;
       const d = this.getOrderIstDate(o);
       return d >= sDate && d <= eDate;
     });
@@ -10182,36 +10214,55 @@ export class MemoryDbClient {
     let upiPaise = 0;
     let cardPaise = 0;
     let creditPaise = 0;
+    let includedCount = 0;
+    let excludedCount = 0;
+    let excludedTotalPaise = 0;
 
-    for (const r of rows) {
+    const annotatedRows = rows.map(r => {
+      const excl = this.findActiveExclusionForInvoice({
+        id: r.invoice_id,
+        invoice_number: r.invoice_number,
+        stay_id: r.stay_id,
+        group_booking_id: r.group_booking_id
+      });
       const gross = Number(r.subtotal_paise || 0) + Number(r.total_tax_paise || 0);
       const adv = Number(r.advance_paise || 0);
       const amt = Number(r.total_receipt_paise || 0);
-      grossInvoiceTotalPaise += gross;
-      totalAdvancePaise += adv;
-      totalAmountPaise += amt;
-      totalTaxPaise += Number(r.total_tax_paise || 0);
-      const mode = String(r.payment_mode || "").toLowerCase();
-      const split = r.split_payment;
-      if (r.payment_status === "UNPAID" || mode.includes("credit")) {
-        creditPaise += amt;
-      } else if (split && hasSplitPaymentAmounts(split)) {
-        cashPaise += Number(split.cashPaise || 0);
-        upiPaise += Number(split.upiPaise || 0);
-        cardPaise += Number(split.cardPaise || 0);
-      } else if (mode.includes("upi") || mode.includes("qr")) {
-        upiPaise += amt;
-      } else if (mode.includes("card")) {
-        cardPaise += amt;
+      if (excl) {
+        excludedCount += 1;
+        excludedTotalPaise += gross;
       } else {
-        cashPaise += amt;
+        includedCount += 1;
+        grossInvoiceTotalPaise += gross;
+        totalAdvancePaise += adv;
+        totalAmountPaise += amt;
+        totalTaxPaise += Number(r.total_tax_paise || 0);
+        const mode = String(r.payment_mode || "").toLowerCase();
+        const split = r.split_payment;
+        if (r.payment_status === "UNPAID" || mode.includes("credit")) {
+          creditPaise += amt;
+        } else if (split && hasSplitPaymentAmounts(split)) {
+          cashPaise += Number(split.cashPaise || 0);
+          upiPaise += Number(split.upiPaise || 0);
+          cardPaise += Number(split.cardPaise || 0);
+        } else if (mode.includes("upi") || mode.includes("qr")) {
+          upiPaise += amt;
+        } else if (mode.includes("card")) {
+          cardPaise += amt;
+        } else {
+          cashPaise += amt;
+        }
       }
-    }
+      return { r, excl };
+    });
 
     return {
       startDate: sDate || "all",
       endDate: eDate || "all",
-      totalCount: rows.length,
+      totalCount: includedCount,
+      totalSavedCount: rows.length,
+      excludedCount,
+      excludedTotalPaise,
       grossInvoiceTotalPaise,
       totalAdvancePaise,
       totalAmountPaise,
@@ -10220,7 +10271,7 @@ export class MemoryDbClient {
       upiPaise,
       cardPaise,
       creditPaise,
-      invoices: rows.map(r => ({
+      invoices: annotatedRows.map(({ r, excl }) => ({
         id: r.id,
         invoiceId: r.invoice_id,
         invoiceNumber: r.invoice_number,
@@ -10250,6 +10301,10 @@ export class MemoryDbClient {
         paymentStatus: r.payment_status,
         splitPayment: r.split_payment || undefined,
         settledByName: r.settled_by_name || undefined,
+        excludedFromReport: Boolean(excl),
+        excludeReportReason: excl?.reason || null,
+        excludedAt: excl?.excluded_at || null,
+        excludedByName: excl?.excluded_by_name || null,
         createdAt: r.created_at
       }))
     };
@@ -12953,6 +13008,7 @@ export class MemoryDbClient {
   public getHourlyStayReport(fromDate: string, toDate: string): HourlyStayReportDTO {
     const hourlyStays = (this.data.stays || []).filter(s =>
       (s.stay_type === "hourly" || (this.data.auditLogs || []).some(a => a.entity_id === s.id && a.action === "hourly:converted_to_overnight")) &&
+      !this.isStayExcludedFromReports(s.id) &&
       s.check_in_date >= fromDate &&
       s.check_in_date <= toDate
     );
@@ -13169,6 +13225,7 @@ export class MemoryDbClient {
 
     const directPosOrders = this.getOrders().filter(o => {
       if (!this.isSettledDirectPosOrder(o)) return false;
+      if (this.isOrderExcludedFromReports(o)) return false;
       const d = this.getOrderIstDate(o);
       return d >= startDate && d <= endDate;
     });
@@ -13234,6 +13291,447 @@ export class MemoryDbClient {
         netGstPayablePaise
       }
     };
+  }
+
+  // ==========================================
+  // REPORT EXCLUSIONS (NON-DESTRUCTIVE HIDE FROM SALES/REPORTS)
+  // ==========================================
+
+  getReportExclusions(): ReportExclusionRecord[] {
+    if (!Array.isArray(this.data.reportExclusions)) {
+      this.data.reportExclusions = [];
+    }
+    return this.data.reportExclusions;
+  }
+
+  getActiveReportExclusions(): ReportExclusionRecord[] {
+    return this.getReportExclusions().filter(e => e.active !== false);
+  }
+
+  private getExclusionLookupSets(): {
+    activeExclusions: ReportExclusionRecord[];
+    groupIds: Set<string>;
+    reservationIds: Set<string>;
+    stayIds: Set<string>;
+    invoiceIds: Set<string>;
+  } {
+    const activeExclusions = this.getActiveReportExclusions();
+    const groupIds = new Set<string>();
+    const reservationIds = new Set<string>();
+    const stayIds = new Set<string>();
+    const invoiceIds = new Set<string>();
+
+    if (activeExclusions.length === 0) {
+      return { activeExclusions, groupIds, reservationIds, stayIds, invoiceIds };
+    }
+
+    for (const excl of activeExclusions) {
+      if (excl.group_booking_id) groupIds.add(excl.group_booking_id);
+      if (excl.target_kind === "group_booking" && excl.target_id) groupIds.add(excl.target_id);
+      if (excl.reservation_id) reservationIds.add(excl.reservation_id);
+      if (excl.target_kind === "reservation" && excl.target_id) reservationIds.add(excl.target_id);
+      for (const sid of excl.stay_ids || []) {
+        if (sid) stayIds.add(sid);
+      }
+      for (const iid of excl.invoice_ids || []) {
+        if (iid) invoiceIds.add(iid);
+      }
+      if (excl.target_kind === "invoice" && excl.target_id) invoiceIds.add(excl.target_id);
+    }
+
+    for (const s of this.data.stays || []) {
+      const sgid = (s as any).group_booking_id;
+      const srid = (s as any).reservation_id;
+      if ((sgid && groupIds.has(sgid)) || (srid && reservationIds.has(srid))) {
+        stayIds.add(s.id);
+      }
+    }
+
+    for (const gr of this.data.groupRooms || []) {
+      if (gr.group_booking_id && groupIds.has(gr.group_booking_id) && gr.stay_id) {
+        stayIds.add(gr.stay_id);
+      }
+    }
+
+    for (const inv of this.getInvoices()) {
+      const igid = (inv as any).group_booking_id;
+      if ((igid && groupIds.has(igid)) || (inv.stay_id && stayIds.has(inv.stay_id))) {
+        if (inv.id) invoiceIds.add(inv.id);
+        if (inv.invoice_number) invoiceIds.add(inv.invoice_number);
+      }
+    }
+
+    return { activeExclusions, groupIds, reservationIds, stayIds, invoiceIds };
+  }
+
+  findActiveExclusionForInvoice(inv: {
+    id?: string;
+    invoice_id?: string;
+    invoice_number?: string;
+    stay_id?: string | null;
+    group_booking_id?: string | null;
+  } | null | undefined): ReportExclusionRecord | undefined {
+    if (!inv) return undefined;
+    const activeExclusions = this.getActiveReportExclusions();
+    if (activeExclusions.length === 0) return undefined;
+
+    const invId = String(inv.id || inv.invoice_id || "");
+    const invNum = String(inv.invoice_number || "");
+    const gid = inv.group_booking_id ? String(inv.group_booking_id) : "";
+    const sid = inv.stay_id ? String(inv.stay_id) : "";
+    const { stayIds } = this.getExclusionLookupSets();
+
+    return activeExclusions.find(e => {
+      if (invId && (e.invoice_ids.includes(invId) || (e.target_kind === "invoice" && e.target_id === invId))) {
+        return true;
+      }
+      if (invNum && (e.invoice_ids.includes(invNum) || (e.target_kind === "invoice" && e.target_id === invNum))) {
+        return true;
+      }
+      if (gid && (e.group_booking_id === gid || (e.target_kind === "group_booking" && e.target_id === gid))) {
+        return true;
+      }
+      if (sid && (e.stay_ids.includes(sid) || stayIds.has(sid))) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  findActiveExclusionForGroup(groupId: string): ReportExclusionRecord | undefined {
+    if (!groupId) return undefined;
+    const activeExclusions = this.getActiveReportExclusions();
+    if (activeExclusions.length === 0) return undefined;
+
+    const direct = activeExclusions.find(
+      e => e.group_booking_id === groupId || (e.target_kind === "group_booking" && e.target_id === groupId)
+    );
+    if (direct) return direct;
+
+    const groupInvoices = this.getInvoices().filter(
+      i => (i as any).group_booking_id === groupId && i.status !== "cancelled" && i.status !== "voided"
+    );
+    if (groupInvoices.length > 0 && groupInvoices.every(i => Boolean(this.findActiveExclusionForInvoice(i)))) {
+      return this.findActiveExclusionForInvoice(groupInvoices[0]);
+    }
+    return undefined;
+  }
+
+  findActiveExclusionForReservation(reservationId: string): ReportExclusionRecord | undefined {
+    if (!reservationId) return undefined;
+    const activeExclusions = this.getActiveReportExclusions();
+    if (activeExclusions.length === 0) return undefined;
+
+    const direct = activeExclusions.find(
+      e => e.reservation_id === reservationId || (e.target_kind === "reservation" && e.target_id === reservationId)
+    );
+    if (direct) return direct;
+
+    const matchedStays = this.getStays().filter(s => (s as any).reservation_id === reservationId);
+    for (const s of matchedStays) {
+      const byStay = activeExclusions.find(e => e.stay_ids.includes(s.id));
+      if (byStay) return byStay;
+    }
+    const resInvoices = this.getInvoices().filter(
+      i => i.status !== "cancelled" && i.status !== "voided" && i.stay_id && matchedStays.some(s => s.id === i.stay_id)
+    );
+    for (const inv of resInvoices) {
+      const byInv = this.findActiveExclusionForInvoice(inv);
+      if (byInv) return byInv;
+    }
+    return undefined;
+  }
+
+  isInvoiceExcludedFromReports(inv: any): boolean {
+    return Boolean(this.findActiveExclusionForInvoice(inv));
+  }
+
+  isStayExcludedFromReports(stayId?: string | null): boolean {
+    if (!stayId) return false;
+    return this.getExclusionLookupSets().stayIds.has(stayId);
+  }
+
+  isOrderExcludedFromReports(ord: any): boolean {
+    if (!ord) return false;
+    const sets = this.getExclusionLookupSets();
+    if (sets.activeExclusions.length === 0) return false;
+    if (ord.stay_id && sets.stayIds.has(ord.stay_id)) return true;
+    if ((ord as any).group_booking_id && sets.groupIds.has((ord as any).group_booking_id)) return true;
+    return false;
+  }
+
+  isExternalPaymentExcludedFromReports(ep: any): boolean {
+    if (!ep) return false;
+    const sets = this.getExclusionLookupSets();
+    if (sets.activeExclusions.length === 0) return false;
+    if (ep.group_booking_id && sets.groupIds.has(ep.group_booking_id)) return true;
+    if (ep.reservation_id && ep.reservation_id !== "unknown" && sets.reservationIds.has(ep.reservation_id)) return true;
+    if (ep.stay_id && sets.stayIds.has(ep.stay_id)) return true;
+    if (ep.invoice_id && sets.invoiceIds.has(ep.invoice_id)) return true;
+    return false;
+  }
+
+  excludeFromReports(params: {
+    targetKind: "group_booking" | "reservation" | "invoice";
+    targetId: string;
+    reason: string;
+    userId?: string;
+    userName?: string;
+  }): { exclusion: ReportExclusionRecord; updatedExisting: boolean } {
+    const cleanReason = String(params.reason || "").trim();
+    if (cleanReason.length < 2) {
+      throw new Error("Please enter a reason explaining why this checkout bill is excluded from reports.");
+    }
+
+    const uniq = (arr: Array<string | null | undefined>): string[] =>
+      Array.from(new Set(arr.filter((v): v is string => Boolean(v && String(v).trim()))));
+
+    let bookingReference: string | null = null;
+    let partyName = "Guest";
+    let groupBookingId: string | null = null;
+    let reservationId: string | null = null;
+    let stayIds: string[] = [];
+    let invoiceIds: string[] = [];
+    let excludedAmountPaise = 0;
+    let canonicalTargetId = params.targetId;
+
+    const invoiceGrossPaise = (inv: any): number => {
+      const tax =
+        inv.total_tax_paise !== undefined && inv.total_tax_paise !== null
+          ? Number(inv.total_tax_paise || 0)
+          : Number(inv.cgst_paise || 0) + Number(inv.sgst_paise || 0) + Number(inv.igst_paise || 0);
+      return Math.max(
+        Number(inv.subtotal_paise || 0) + tax + Number(inv.round_off_paise || 0),
+        Number(inv.total_receipt_paise ?? inv.total_paise ?? 0)
+      );
+    };
+
+    if (params.targetKind === "group_booking") {
+      const gb = (this.data.groupBookings || []).find(
+        (g: any) => g.id === params.targetId || g.group_code === params.targetId
+      ) as any;
+      if (!gb) throw new Error("Group booking not found.");
+      const groupInvoices = this.getInvoices().filter(
+        i => (i as any).group_booking_id === gb.id && i.status !== "cancelled" && i.status !== "voided"
+      );
+      if (gb.status !== "checked_out" && groupInvoices.length === 0) {
+        throw new Error("Only checked-out group bookings can be excluded from report totals.");
+      }
+
+      canonicalTargetId = gb.id;
+      groupBookingId = gb.id;
+      reservationId = gb.reservation_id || null;
+      bookingReference = gb.group_code || gb.id;
+      const lead = this.findGuestById(gb.lead_guest_id);
+      const company = gb.company_id ? (this.data.companies || []).find((c: any) => c.id === gb.company_id) : undefined;
+      partyName = company?.name || lead?.full_name || gb.group_name || "Group Booking";
+
+      const groupRoomStays = (this.data.groupRooms || [])
+        .filter((r: any) => r.group_booking_id === gb.id)
+        .map((r: any) => r.stay_id);
+      const matchingStays = this.getStays()
+        .filter(s => (s as any).group_booking_id === gb.id)
+        .map(s => s.id);
+      stayIds = uniq([...groupRoomStays, ...matchingStays, ...groupInvoices.map(i => i.stay_id)]);
+      invoiceIds = uniq(groupInvoices.flatMap(i => [i.id, i.invoice_number]));
+      excludedAmountPaise =
+        groupInvoices.length > 0
+          ? groupInvoices.reduce((s, inv) => s + invoiceGrossPaise(inv), 0)
+          : Number(gb.grand_total_paise || gb.total_paise || gb.advance_paid_paise || 0);
+    } else if (params.targetKind === "reservation") {
+      const resObj =
+        this.findReservationById(params.targetId) ||
+        (this.data.reservations || []).find(r => r.booking_reference === params.targetId);
+      if (!resObj) throw new Error("Reservation not found.");
+
+      const rRooms = this.getReservationRooms().filter(
+        rr => rr.reservation_id === resObj.id && rr.status !== "cancelled"
+      );
+      const stays = this.getStays();
+      const directStays = stays.filter(s => (s as any).reservation_id === resObj.id);
+      const fallbackStays =
+        directStays.length > 0
+          ? []
+          : stays.filter(s => rRooms.some(rr => s.room_id === rr.room_id && s.check_in_date === rr.check_in_date));
+      const matchedStays = directStays.length > 0 ? directStays : fallbackStays;
+      const stayIdSet = new Set(matchedStays.map(s => s.id));
+      const resInvoices = this.getInvoices().filter(
+        i => i.status !== "cancelled" && i.status !== "voided" && i.stay_id && stayIdSet.has(i.stay_id)
+      );
+
+      if (resObj.status !== "checked_out" && resInvoices.length === 0) {
+        throw new Error("Only checked-out reservations can be excluded from report totals.");
+      }
+
+      canonicalTargetId = resObj.id;
+      reservationId = resObj.id;
+      bookingReference = resObj.booking_reference || resObj.id.slice(-8);
+      const guest = this.findGuestById(resObj.guest_id);
+      partyName = guest?.full_name || resInvoices[0]?.customer_name || "Guest";
+      stayIds = uniq([...matchedStays.map(s => s.id), ...resInvoices.map(i => i.stay_id)]);
+      invoiceIds = uniq(resInvoices.flatMap(i => [i.id, i.invoice_number]));
+      excludedAmountPaise =
+        resInvoices.length > 0
+          ? resInvoices.reduce((s, inv) => s + invoiceGrossPaise(inv), 0)
+          : Number((resObj as any).advance_paid_paise ?? (resObj as any).advancePaidPaise ?? 0);
+    } else if (params.targetKind === "invoice") {
+      const inv = this.getInvoices().find(
+        i => (i.id === params.targetId || i.invoice_number === params.targetId) && i.status !== "cancelled" && i.status !== "voided"
+      );
+      if (!inv) throw new Error("Checkout invoice not found.");
+
+      canonicalTargetId = inv.id || inv.invoice_number;
+      bookingReference = inv.invoice_number;
+      partyName = inv.customer_name || "Guest";
+      invoiceIds = uniq([inv.id, inv.invoice_number]);
+
+      const invGroupId = (inv as any).group_booking_id ? String((inv as any).group_booking_id) : null;
+      if (invGroupId) {
+        const siblingInvoices = this.getInvoices().filter(
+          i => (i as any).group_booking_id === invGroupId && i.status !== "cancelled" && i.status !== "voided"
+        );
+        if (siblingInvoices.length <= 1) {
+          groupBookingId = invGroupId;
+          const gb = (this.data.groupBookings || []).find((g: any) => g.id === invGroupId) as any;
+          reservationId = gb?.reservation_id || null;
+          stayIds = uniq([
+            inv.stay_id,
+            ...this.getStays().filter(s => (s as any).group_booking_id === invGroupId).map(s => s.id)
+          ]);
+        } else {
+          stayIds = uniq([inv.stay_id]);
+        }
+      } else {
+        stayIds = uniq([inv.stay_id]);
+        const stayObj = inv.stay_id ? this.getStays().find(s => s.id === inv.stay_id) : undefined;
+        reservationId = (inv as any).reservation_id || (stayObj as any)?.reservation_id || null;
+      }
+      excludedAmountPaise = invoiceGrossPaise(inv);
+    } else {
+      throw new Error("Unsupported exclusion target kind.");
+    }
+
+    const list = this.getReportExclusions();
+    const existingActive = list.find(
+      e =>
+        e.active !== false &&
+        ((e.target_kind === params.targetKind && e.target_id === canonicalTargetId) ||
+          (groupBookingId && e.group_booking_id === groupBookingId) ||
+          (reservationId && e.reservation_id === reservationId))
+    );
+
+    const now = new Date().toISOString();
+    if (existingActive) {
+      existingActive.reason = cleanReason;
+      existingActive.excluded_amount_paise = excludedAmountPaise || existingActive.excluded_amount_paise;
+      existingActive.invoice_ids = uniq([...existingActive.invoice_ids, ...invoiceIds]);
+      existingActive.stay_ids = uniq([...existingActive.stay_ids, ...stayIds]);
+      existingActive.excluded_by_user_id = params.userId;
+      existingActive.excluded_by_name = params.userName;
+      existingActive.excluded_at = now;
+      this.save();
+      return { exclusion: existingActive, updatedExisting: true };
+    }
+
+    const record: ReportExclusionRecord = {
+      id: "rexcl_" + crypto.randomUUID(),
+      target_kind: params.targetKind,
+      target_id: canonicalTargetId,
+      booking_reference: bookingReference,
+      party_name: partyName,
+      invoice_ids: invoiceIds,
+      stay_ids: stayIds,
+      group_booking_id: groupBookingId,
+      reservation_id: reservationId,
+      excluded_amount_paise: excludedAmountPaise,
+      reason: cleanReason,
+      active: true,
+      excluded_by_user_id: params.userId,
+      excluded_by_name: params.userName,
+      excluded_at: now
+    };
+    list.push(record);
+    this.save();
+    return { exclusion: record, updatedExisting: false };
+  }
+
+  restoreToReports(params: {
+    targetKind: "group_booking" | "reservation" | "invoice";
+    targetId: string;
+    userId?: string;
+    userName?: string;
+  }): { restored: ReportExclusionRecord[] } {
+    const list = this.getReportExclusions();
+    const now = new Date().toISOString();
+
+    let matchSet: ReportExclusionRecord[] = [];
+    if (params.targetKind === "group_booking") {
+      const gb = (this.data.groupBookings || []).find(
+        (g: any) => g.id === params.targetId || g.group_code === params.targetId
+      ) as any;
+      const gid = gb?.id || params.targetId;
+      const groupInvoiceIds = new Set(
+        this.getInvoices()
+          .filter(i => (i as any).group_booking_id === gid)
+          .flatMap(i => [i.id, i.invoice_number])
+      );
+      matchSet = list.filter(
+        e =>
+          e.active !== false &&
+          (e.group_booking_id === gid ||
+            (e.target_kind === "group_booking" && (e.target_id === gid || e.target_id === params.targetId)) ||
+            e.invoice_ids.some(iid => groupInvoiceIds.has(iid)))
+      );
+    } else if (params.targetKind === "reservation") {
+      const resObj =
+        this.findReservationById(params.targetId) ||
+        (this.data.reservations || []).find(r => r.booking_reference === params.targetId);
+      const rid = resObj?.id || params.targetId;
+      const matchedStays = new Set(this.getStays().filter(s => (s as any).reservation_id === rid).map(s => s.id));
+      const resInvoiceIds = new Set(
+        this.getInvoices()
+          .filter(i => i.stay_id && matchedStays.has(i.stay_id))
+          .flatMap(i => [i.id, i.invoice_number])
+      );
+      matchSet = list.filter(
+        e =>
+          e.active !== false &&
+          (e.reservation_id === rid ||
+            (e.target_kind === "reservation" && (e.target_id === rid || e.target_id === params.targetId)) ||
+            e.stay_ids.some(sid => matchedStays.has(sid)) ||
+            e.invoice_ids.some(iid => resInvoiceIds.has(iid)))
+      );
+    } else {
+      const inv = this.getInvoices().find(
+        i => i.id === params.targetId || i.invoice_number === params.targetId
+      );
+      const invId = inv?.id || params.targetId;
+      const invNum = inv?.invoice_number || params.targetId;
+      const gid = (inv as any)?.group_booking_id;
+      const sid = inv?.stay_id;
+      matchSet = list.filter(
+        e =>
+          e.active !== false &&
+          (e.invoice_ids.includes(invId) ||
+            e.invoice_ids.includes(invNum) ||
+            (e.target_kind === "invoice" && (e.target_id === invId || e.target_id === invNum)) ||
+            (gid && (e.group_booking_id === gid || (e.target_kind === "group_booking" && e.target_id === gid))) ||
+            (sid && e.stay_ids.includes(sid)))
+      );
+    }
+
+    if (matchSet.length === 0) {
+      throw new Error("No active report exclusion found for this checkout record.");
+    }
+
+    for (const rec of matchSet) {
+      rec.active = false;
+      rec.restored_at = now;
+      rec.restored_by_user_id = params.userId;
+      rec.restored_by_name = params.userName;
+    }
+    this.save();
+    return { restored: matchSet };
   }
 
 }

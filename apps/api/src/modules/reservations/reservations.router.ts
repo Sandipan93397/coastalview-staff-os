@@ -91,6 +91,20 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
 
     const firstRoom = roomDetails[0];
     const stayLink = findStayAndInvoiceForReservation(r.id);
+    const reportExcl = db.findActiveExclusionForReservation(r.id);
+    const inv = stayLink?.issuedInvoice;
+    const invoiceTotalPaise = inv
+      ? (() => {
+          const tax =
+            (inv as any).total_tax_paise !== undefined && (inv as any).total_tax_paise !== null
+              ? Number((inv as any).total_tax_paise || 0)
+              : Number(inv.cgst_paise || 0) + Number(inv.sgst_paise || 0) + Number((inv as any).igst_paise || 0);
+          return Math.max(
+            Number(inv.subtotal_paise || 0) + tax + Number((inv as any).round_off_paise || 0),
+            Number((inv as any).total_receipt_paise ?? inv.total_paise ?? 0)
+          );
+        })()
+      : null;
 
     return {
       id: r.id,
@@ -102,8 +116,13 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
       source: r.source || "reception",
       bookingReference: r.booking_reference || null,
       externalReference: r.external_reference || null,
-      invoiceId: stayLink?.issuedInvoice?.id || null,
-      invoiceNumber: stayLink?.issuedInvoice?.invoice_number || null,
+      invoiceId: inv?.id || null,
+      invoiceNumber: inv?.invoice_number || null,
+      invoiceTotalPaise,
+      excludedFromReport: Boolean(reportExcl),
+      excludeReportReason: reportExcl?.reason || null,
+      excludedAt: reportExcl?.excluded_at || null,
+      excludedByName: reportExcl?.excluded_by_name || null,
       advancePaidPaise: Number((r as any).advancePaidPaise ?? (r as any).advance_paid_paise ?? 0),
       paymentMode: (r as any).paymentMode || "Cash",
       adultsCount: Number((r as any).adults_count || 2),

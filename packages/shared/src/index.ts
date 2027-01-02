@@ -2346,6 +2346,35 @@ export interface UpdateCheckedInStayPayload {
   editReason?: string;
 }
 
+export type ReportExclusionTargetKind = "group_booking" | "reservation" | "invoice";
+
+export interface ReportExclusionDTO {
+  id: string;
+  targetKind: ReportExclusionTargetKind;
+  targetId: string;
+  bookingReference?: string | null;
+  partyName: string;
+  invoiceIds: string[];
+  stayIds: string[];
+  groupBookingId?: string | null;
+  reservationId?: string | null;
+  excludedAmountPaise: number;
+  reason: string;
+  active: boolean;
+  excludedByUserId?: string | null;
+  excludedByName?: string | null;
+  excludedAt: string;
+  restoredByUserId?: string | null;
+  restoredByName?: string | null;
+  restoredAt?: string | null;
+}
+
+export interface ExcludeFromReportPayload {
+  targetKind: ReportExclusionTargetKind;
+  targetId: string;
+  reason: string;
+}
+
 
 
 

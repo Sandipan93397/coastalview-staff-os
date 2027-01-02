@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { CancelGroupBookingModal, CancelGroupTarget } from "../components/CancelGroupBookingModal";
 import { DeleteBookingConfirmModal, DeleteBookingTarget } from "../components/DeleteBookingConfirmModal";
+import { ExcludeFromReportModal, ExcludeFromReportTarget } from "../components/ExcludeFromReportModal";
 import { GstToggleControl } from "../components/ui/GstToggleControl";
 import {
   SplitPaymentControl,
@@ -29,6 +30,7 @@ import {
   Plus,
   Printer,
   Receipt,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -36,7 +38,8 @@ import {
   UserPlus,
   Users,
   Utensils,
-  X
+  X,
+  EyeOff
 } from "lucide-react";
 
 function fmtRs(paise: number): string {
@@ -127,6 +130,8 @@ export const GroupBookingDetailPage: React.FC = () => {
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [cancelModalGroup, setCancelModalGroup] = useState<CancelGroupTarget | null>(null);
   const [deleteTargetGroup, setDeleteTargetGroup] = useState<DeleteBookingTarget | null>(null);
+  const [excludeReportTarget, setExcludeReportTarget] = useState<ExcludeFromReportTarget | null>(null);
+  const canManageReportExclusions = user?.role === "owner" || user?.role === "manager";
 
   // Document / Invoice Preview Modal State
   const [previewDoc, setPreviewDoc] = useState<{
@@ -793,11 +798,78 @@ export const GroupBookingDetailPage: React.FC = () => {
               <Receipt size={14} /> View {Boolean(invoices[invoices.length - 1]?.is_without_gst || invoices[invoices.length - 1]?.gst_rate_mode === "0") ? "Invoice" : "GST Invoice"}
             </button>
           )}
+          {group.status === "checked_out" && canManageReportExclusions && (
+            detail.reportExclusion ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setExcludeReportTarget({
+                    mode: "restore",
+                    targetKind: "group_booking",
+                    targetId: group.id,
+                    partyName: company?.name || leadGuest?.fullName || group.group_name,
+                    referenceLabel: group.group_code,
+                    amountPaise: pricing?.grandTotalPaise || detail.reportExclusion.excluded_amount_paise,
+                    existingReason: detail.reportExclusion.reason
+                  })
+                }
+                className="px-3 py-2 text-xs font-bold rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 flex items-center gap-1"
+              >
+                <RotateCcw size={14} /> Restore to Report
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  setExcludeReportTarget({
+                    mode: "exclude",
+                    targetKind: "group_booking",
+                    targetId: group.id,
+                    partyName: company?.name || leadGuest?.fullName || group.group_name,
+                    referenceLabel: group.group_code,
+                    amountPaise: pricing?.grandTotalPaise || 0
+                  })
+                }
+                className="px-3 py-2 text-xs font-bold rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 flex items-center gap-1"
+                title="Not include this checkout bill in Total Sales & reports"
+              >
+                <EyeOff size={14} /> Not Include in Report
+              </button>
+            )
+          )}
         </div>
       </div>
 
       {msg && <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-lg">{msg}</div>}
       {err && <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg">{err}</div>}
+      {detail.reportExclusion && (
+        <div className="p-3 bg-amber-50 border border-amber-300 text-amber-950 text-xs rounded-lg flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>Excluded from Total Sales &amp; Financial Reports:</strong>{" "}
+            {fmtRs(detail.reportExclusion.excluded_amount_paise)} removed — Reason:{" "}
+            <span className="font-semibold">{detail.reportExclusion.reason}</span>
+          </div>
+          {canManageReportExclusions && (
+            <button
+              type="button"
+              onClick={() =>
+                setExcludeReportTarget({
+                  mode: "restore",
+                  targetKind: "group_booking",
+                  targetId: group.id,
+                  partyName: company?.name || leadGuest?.fullName || group.group_name,
+                  referenceLabel: group.group_code,
+                  amountPaise: pricing?.grandTotalPaise || detail.reportExclusion.excluded_amount_paise,
+                  existingReason: detail.reportExclusion.reason
+                })
+              }
+              className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold"
+            >
+              Restore to Report
+            </button>
+          )}
+        </div>
+      )}
       {group.status === "cancelled" && (
         <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-lg font-semibold">
           Group booking cancelled{(group as any).cancel_reason ? ` — Reason: ${(group as any).cancel_reason}` : ""}.
@@ -3225,6 +3297,16 @@ export const GroupBookingDetailPage: React.FC = () => {
         onClose={() => setDeleteTargetGroup(null)}
         onDeleted={() => {
           navigate("/reservations");
+        }}
+      />
+
+      {/* Exclude / Restore from Report Modal */}
+      <ExcludeFromReportModal
+        target={excludeReportTarget}
+        onClose={() => setExcludeReportTarget(null)}
+        onCompleted={async (data) => {
+          setMsg(data.message || "Updated report inclusion status.");
+          await loadDetail();
         }}
       />
     </div>

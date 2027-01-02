@@ -835,6 +835,7 @@ export function listGroupBookings(filters: {
       const rooms = allGroupRooms.filter(r => r.status !== "cancelled");
       const guests = (db.data.groupGuests || []).filter(gg => gg.group_booking_id === gb.id);
       const summary = computeSummaryForGroupRecord(gb, rooms, company);
+      const excl = db.findActiveExclusionForGroup(gb.id);
       return {
         id: gb.id,
         groupCode: gb.group_code,
@@ -857,6 +858,10 @@ export function listGroupBookings(filters: {
         isCreditSale: Boolean(gb.is_credit_sale),
         cancelReason: gb.cancel_reason || null,
         cancelledAt: gb.cancelled_at || null,
+        excludedFromReport: Boolean(excl),
+        excludeReportReason: excl?.reason || null,
+        excludedAt: excl?.excluded_at || null,
+        excludedByName: excl?.excluded_by_name || null,
         createdAt: gb.created_at
       };
     });
@@ -921,9 +926,11 @@ export function getGroupBookingDetail(groupId: string) {
   const pricing = computeSummaryForGroupRecord(gb, activeRooms, company);
   const totalAdults = activeRooms.reduce((s, r) => s + Number(r.adults_count || 0), 0);
   const totalChildren = activeRooms.reduce((s, r) => s + Number(r.children_count || 0), 0);
+  const reportExclusion = db.findActiveExclusionForGroup(gb.id) || null;
 
   return {
     group: gb,
+    reportExclusion,
     leadGuest: leadGuest
       ? {
           id: leadGuest.id,
@@ -2784,8 +2791,16 @@ export function getGroupCalendarBars(startDate: string, endDate: string) {
 
 export function getGroupReports() {
   ensureGroupCollections();
-  const groups = listGroupBookings({});
-  const invoices = db.data.invoices.filter(i => Boolean(i.group_booking_id));
+  const allGroups = listGroupBookings({});
+  const excludedGroups = allGroups.filter(g => g.excludedFromReport);
+  const groups = allGroups.filter(g => !g.excludedFromReport);
+  const invoices = db.data.invoices.filter(
+    i =>
+      Boolean(i.group_booking_id) &&
+      i.status !== "cancelled" &&
+      i.status !== "voided" &&
+      !db.isInvoiceExcludedFromReports(i)
+  );
   const unpaidCreditInvoices = invoices.filter(i => (i as any).payment_status === "UNPAID");
 
   const now = new Date();
@@ -2816,6 +2831,8 @@ export function getGroupReports() {
       totalCollectedPaise: groups.reduce((s, g) => s + g.paidPaise, 0),
       totalOutstandingPaise: groups.filter(g => g.status !== "cancelled" && g.status !== "quotation").reduce((s, g) => s + g.balancePaise, 0),
       unpaidCreditTotalPaise: aging.reduce((s, a) => s + a.amountPaise, 0),
+      excludedGroupsCount: excludedGroups.length,
+      excludedTotalPaise: excludedGroups.reduce((s, g) => s + g.totalPaise, 0),
       idVerificationRatePercent: allGuests.length > 0 ? Math.round((verifiedGuests / allGuests.length) * 100) : 100
     },
     groupsByStatus: groups,
