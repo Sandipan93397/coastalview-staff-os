@@ -7,7 +7,7 @@ import { logAudit } from "../audit/audit.service.js";
 
 export const reportExclusionsRouter = Router();
 
-const VALID_KINDS = new Set<ReportExclusionTargetKind>(["group_booking", "reservation", "invoice"]);
+const VALID_KINDS = new Set<ReportExclusionTargetKind>(["group_booking", "reservation", "invoice", "stay"]);
 
 export function mapReportExclusionToDto(rec: ReportExclusionRecord): ReportExclusionDTO {
   return {
@@ -42,7 +42,7 @@ reportExclusionsRouter.post(
     const reason = String(req.body?.reason || "").trim();
 
     if (!VALID_KINDS.has(rawKind)) {
-      return res.status(400).json({ error: "Invalid exclusion targetKind. Expected group_booking, reservation, or invoice." });
+      return res.status(400).json({ error: "Invalid exclusion targetKind. Expected group_booking, reservation, invoice, or stay." });
     }
     if (!targetId) {
       return res.status(400).json({ error: "targetId is required." });
@@ -93,7 +93,7 @@ reportExclusionsRouter.post(
     const note = String(req.body?.note || "").trim();
 
     if (!VALID_KINDS.has(rawKind)) {
-      return res.status(400).json({ error: "Invalid exclusion targetKind. Expected group_booking, reservation, or invoice." });
+      return res.status(400).json({ error: "Invalid exclusion targetKind. Expected group_booking, reservation, invoice, or stay." });
     }
     if (!targetId) {
       return res.status(400).json({ error: "targetId is required." });

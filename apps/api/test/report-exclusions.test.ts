@@ -401,4 +401,221 @@ describe("Checkout Report Exclusions & Total Sales Adjustment", () => {
     const restoredRes = (restoredResList.body.reservations || []).find((r: any) => r.id === reservationId);
     expect(restoredRes.excludedFromReport).toBe(false);
   });
+
+  it("4. Surfaces Walk-In Overnight & Hourly Individual checkouts in Individual list and excludes/restores cleanly via stay target", async () => {
+    const tomorrowIst = formatIstDateIso(Date.now() + 86400_000);
+    const hourlyStartIso = new Date(Date.now() + 60_000).toISOString();
+    const hourlyEndIso = new Date(Date.now() + 3 * 3600_000 + 60_000).toISOString();
+    const avail = db.getRooms().filter(
+      r => r.status === "available" && db.checkRoomTimeWindowAvailability(r.id, hourlyStartIso, hourlyEndIso).available
+    );
+    expect(avail.length).toBeGreaterThanOrEqual(2);
+    const walkinRoom = avail[0];
+    const hourlyRoom = avail[1];
+
+    // 4a. Direct Walk-In Overnight Check-in (no prior reservation) -> Check-out
+    const walkinCi = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", receptionCookie)
+      .send({
+        advancePaidPaise: 0,
+        paymentMode: "Cash",
+        skipIdReason: "Desk check-in",
+        allocations: [
+          {
+            roomId: walkinRoom.id,
+            roomNumber: walkinRoom.room_number,
+            rentPerNightPaise: 250000,
+            discount: 0,
+            discountType: "₹",
+            gstInclusive: false,
+            gstPercent: 5,
+            checkInDate: todayIst,
+            checkOutDate: tomorrowIst,
+            bedChargePaise: 0,
+            bedChargeMode: "fixed",
+            otherChargePaise: 0,
+            otherChargeMode: "fixed",
+            guests: [
+              {
+                role: "Lead",
+                name: "WalkIn Individual Guest",
+                mobile: "9830077661",
+                dob: "01/01/1990",
+                nationality: "Indian",
+                idType: "Aadhaar"
+              }
+            ]
+          }
+        ]
+      });
+    expect(walkinCi.status).toBe(201);
+    const walkinStayId = walkinCi.body.stayIds[0] as string;
+
+    const walkinSettle = await request(app)
+      .post("/api/v1/checkout/settle")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayId: walkinStayId,
+        paymentMode: "Cash"
+      });
+    expect(walkinSettle.status).toBe(201);
+    const walkinInv = walkinSettle.body.invoice;
+    const walkinTax =
+      walkinInv.total_tax_paise !== undefined && walkinInv.total_tax_paise !== null
+        ? Number(walkinInv.total_tax_paise || 0)
+        : Number(walkinInv.cgst_paise || walkinInv.cgstPaise || 0) +
+          Number(walkinInv.sgst_paise || walkinInv.sgstPaise || 0);
+    const walkinGross = Number(walkinInv.subtotal_paise ?? walkinInv.subtotalPaise ?? 0) + walkinTax;
+
+    // 4b. Hourly Day-Use Check-in -> Check-out
+    const enableHourlyRes = await request(app)
+      .put("/api/v1/settings/hourly-stay")
+      .set("Cookie", ownerCookie)
+      .send({ enabled: true });
+    expect(enableHourlyRes.status).toBe(200);
+    const hourlyCi = await request(app)
+      .post("/api/v1/checkin/complete")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayType: "hourly",
+        advancePaidPaise: 0,
+        paymentMode: "Cash",
+        skipIdReason: "Hourly desk verification",
+        allocations: [
+          {
+            roomId: hourlyRoom.id,
+            roomNumber: hourlyRoom.room_number,
+            stayType: "hourly",
+            hoursBooked: 3,
+            expectedCheckInAt: hourlyStartIso,
+            expectedCheckOutAt: hourlyEndIso,
+            manualAmountPaise: 80000,
+            rentPerNightPaise: 80000,
+            priceReason: "Standard 3h package",
+            discount: 0,
+            discountType: "₹",
+            gstInclusive: false,
+            gstPercent: 5,
+            checkInDate: todayIst,
+            checkOutDate: todayIst,
+            bedChargePaise: 0,
+            bedChargeMode: "fixed",
+            otherChargePaise: 0,
+            otherChargeMode: "fixed",
+            guests: [
+              {
+                role: "Lead",
+                name: "Hourly Individual Guest",
+                mobile: "9830077662",
+                dob: "01/01/1992",
+                nationality: "Indian",
+                idType: "Aadhaar"
+              }
+            ]
+          }
+        ]
+      });
+    expect(hourlyCi.status, JSON.stringify(hourlyCi.body)).toBe(201);
+    const hourlyStayId = hourlyCi.body.stayIds[0] as string;
+
+    const hourlySettle = await request(app)
+      .post("/api/v1/checkout/settle")
+      .set("Cookie", receptionCookie)
+      .send({
+        stayId: hourlyStayId,
+        paymentMode: "UPI"
+      });
+    expect(hourlySettle.status).toBe(201);
+    const hourlyInv = hourlySettle.body.invoice;
+    const hourlyTax =
+      hourlyInv.total_tax_paise !== undefined && hourlyInv.total_tax_paise !== null
+        ? Number(hourlyInv.total_tax_paise || 0)
+        : Number(hourlyInv.cgst_paise || hourlyInv.cgstPaise || 0) +
+          Number(hourlyInv.sgst_paise || hourlyInv.sgstPaise || 0);
+    const hourlyGross = Number(hourlyInv.subtotal_paise ?? hourlyInv.subtotalPaise ?? 0) + hourlyTax;
+
+    // Default /reservations remains backward-compatible; ?includeWalkInCheckouts=true includes both checked-out stays
+    const defaultListRes = await request(app).get("/api/v1/reservations").set("Cookie", managerCookie);
+    expect(defaultListRes.status).toBe(200);
+    expect((defaultListRes.body.reservations || []).some((r: any) => r.id === walkinStayId)).toBe(false);
+
+    const indWithWalkinsRes = await request(app)
+      .get("/api/v1/reservations?includeWalkInCheckouts=true&status=checked_out")
+      .set("Cookie", managerCookie);
+    expect(indWithWalkinsRes.status).toBe(200);
+    const walkinCard = (indWithWalkinsRes.body.reservations || []).find((r: any) => r.stayId === walkinStayId);
+    const hourlyCard = (indWithWalkinsRes.body.reservations || []).find((r: any) => r.stayId === hourlyStayId);
+    expect(walkinCard).toBeDefined();
+    expect(walkinCard.recordKind).toBe("walkin_checkout");
+    expect(walkinCard.invoiceTotalPaise).toBe(walkinGross);
+    expect(hourlyCard).toBeDefined();
+    expect(hourlyCard.source).toBe("hourly");
+    expect(hourlyCard.invoiceTotalPaise).toBe(hourlyGross);
+
+    // Baseline reports
+    const baseSales = (
+      await request(app).get(`/api/v1/reports/total-sales?startDate=${todayIst}&endDate=${todayIst}`).set("Cookie", ownerCookie)
+    ).body.report;
+    const baseHourly = (
+      await request(app).get(`/api/v1/reports/hourly-stays?fromDate=${todayIst}&toDate=${todayIst}`).set("Cookie", ownerCookie)
+    ).body;
+
+    // Exclude both via targetKind: "stay"
+    const exclWalkin = await request(app)
+      .post("/api/v1/report-exclusions/exclude")
+      .set("Cookie", managerCookie)
+      .send({ targetKind: "stay", targetId: walkinStayId, reason: "Walk-in complimentary adjustment" });
+    expect(exclWalkin.status).toBe(200);
+
+    const exclHourly = await request(app)
+      .post("/api/v1/report-exclusions/exclude")
+      .set("Cookie", managerCookie)
+      .send({ targetKind: "stay", targetId: hourlyStayId, reason: "Hourly test bill" });
+    expect(exclHourly.status).toBe(200);
+
+    // Both show Excluded in Individual list & dropped from Total Sales + Hourly Stays report
+    const afterList = (
+      await request(app)
+        .get("/api/v1/reservations?includeWalkInCheckouts=true&status=checked_out")
+        .set("Cookie", managerCookie)
+    ).body.reservations;
+    expect(afterList.find((r: any) => r.stayId === walkinStayId).excludedFromReport).toBe(true);
+    expect(afterList.find((r: any) => r.stayId === hourlyStayId).excludedFromReport).toBe(true);
+
+    const afterSales = (
+      await request(app).get(`/api/v1/reports/total-sales?startDate=${todayIst}&endDate=${todayIst}`).set("Cookie", ownerCookie)
+    ).body.report;
+    expect(afterSales.hotelInvoices.grandTotalPaise).toBe(
+      baseSales.hotelInvoices.grandTotalPaise - walkinGross - hourlyGross
+    );
+
+    const afterHourly = (
+      await request(app).get(`/api/v1/reports/hourly-stays?fromDate=${todayIst}&toDate=${todayIst}`).set("Cookie", ownerCookie)
+    ).body;
+    expect(afterHourly.totalHourlyStays).toBe(baseHourly.totalHourlyStays - 1);
+
+    // Restore both and confirm Total Sales & Hourly Stays return cleanly to baseline
+    expect(
+      (
+        await request(app)
+          .post("/api/v1/report-exclusions/restore")
+          .set("Cookie", ownerCookie)
+          .send({ targetKind: "stay", targetId: walkinStayId })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await request(app)
+          .post("/api/v1/report-exclusions/restore")
+          .set("Cookie", ownerCookie)
+          .send({ targetKind: "stay", targetId: hourlyStayId })
+      ).status
+    ).toBe(200);
+
+    const restoredSales = (
+      await request(app).get(`/api/v1/reports/total-sales?startDate=${todayIst}&endDate=${todayIst}`).set("Cookie", ownerCookie)
+    ).body.report;
+    expect(restoredSales.hotelInvoices.grandTotalPaise).toBe(baseSales.hotelInvoices.grandTotalPaise);
+  });
 });

@@ -49,11 +49,16 @@ function findStayAndInvoiceForReservation(reservationId: string) {
 
 // 0. List all reservations with search and multi-parameter filters
 reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERVATIONS_MANAGE), (req: Request, res: Response) => {
-  const { search, status, startDate, endDate, roomTypeId, includeGroup } = req.query as Record<string, string | undefined>;
+  const { search, status, startDate, endDate, roomTypeId, includeGroup, includeWalkInCheckouts } = req.query as Record<string, string | undefined>;
   const groupReservationIds = new Set<string>(
     (db.data.groupBookings || [])
       .map((g: any) => g.reservation_id)
       .filter((id: any) => Boolean(id))
+  );
+  const realGroupIds = new Set<string>(
+    (db.data.groupBookings || [])
+      .filter((g: any) => Boolean(g.group_code))
+      .map((g: any) => g.id)
   );
   const reservations = db.getReservations().filter(r => {
     if (includeGroup === "true") return true;
@@ -66,17 +71,32 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
   const rooms = db.getRooms();
   const guests = db.getGuests();
   const reservationRooms = db.getReservationRooms();
+  const coveredStayIds = new Set<string>();
 
-  let enriched = reservations.map(r => {
+  const computeInvoiceGrossPaise = (inv: any): number | null => {
+    if (!inv) return null;
+    const tax =
+      inv.total_tax_paise !== undefined && inv.total_tax_paise !== null
+        ? Number(inv.total_tax_paise || 0)
+        : Number(inv.cgst_paise || 0) + Number(inv.sgst_paise || 0) + Number(inv.igst_paise || 0);
+    return Math.max(
+      Number(inv.subtotal_paise || 0) + tax + Number(inv.round_off_paise || 0),
+      Number(inv.total_receipt_paise ?? inv.total_paise ?? 0)
+    );
+  };
+
+  let enriched: any[] = reservations.map(r => {
     const guest = guests.find(g => g.id === r.guest_id);
     const assignedRooms = reservationRooms.filter(rr => rr.reservation_id === r.id);
     const roomDetails = assignedRooms.map(rr => {
       const room = rooms.find(rm => rm.id === rr.room_id);
+      const rt = room ? db.findRoomTypeById(room.room_type_id) : undefined;
       return {
         id: rr.id,
         roomId: rr.room_id,
         roomNumber: room?.room_number || "Unassigned",
         roomTypeId: room?.room_type_id,
+        roomTypeName: rt?.name,
         checkInDate: rr.check_in_date,
         checkOutDate: rr.check_out_date,
         checkInTime: (rr as any).check_in_time || null,
@@ -91,23 +111,19 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
 
     const firstRoom = roomDetails[0];
     const stayLink = findStayAndInvoiceForReservation(r.id);
-    const reportExcl = db.findActiveExclusionForReservation(r.id);
+    for (const st of stayLink?.matchedStays || []) {
+      coveredStayIds.add(st.id);
+    }
     const inv = stayLink?.issuedInvoice;
-    const invoiceTotalPaise = inv
-      ? (() => {
-          const tax =
-            (inv as any).total_tax_paise !== undefined && (inv as any).total_tax_paise !== null
-              ? Number((inv as any).total_tax_paise || 0)
-              : Number(inv.cgst_paise || 0) + Number(inv.sgst_paise || 0) + Number((inv as any).igst_paise || 0);
-          return Math.max(
-            Number(inv.subtotal_paise || 0) + tax + Number((inv as any).round_off_paise || 0),
-            Number((inv as any).total_receipt_paise ?? inv.total_paise ?? 0)
-          );
-        })()
-      : null;
+    const reportExcl = db.findActiveExclusionForReservation(r.id) || (inv ? db.findActiveExclusionForInvoice(inv) : undefined);
+    const invoiceTotalPaise = computeInvoiceGrossPaise(inv);
+    const firstStay = stayLink?.matchedStays?.[stayLink.matchedStays.length - 1];
 
     return {
       id: r.id,
+      recordKind: "reservation",
+      stayId: firstStay?.id || null,
+      stayType: firstStay?.stay_type || "overnight",
       guestId: r.guest_id,
       guestName: guest?.full_name || "Guest",
       guestMobile: guest?.mobile || "",
@@ -147,21 +163,114 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
     };
   });
 
+  if (includeWalkInCheckouts === "true") {
+    const allInvoices = db.getInvoices();
+    const allOccupants = db.data.stayOccupants || [];
+    const walkInCheckedOutStays = db.getStays().filter(s =>
+      s.status === "checked_out" &&
+      !coveredStayIds.has(s.id) &&
+      !(s as any).reservation_id &&
+      !((s as any).group_booking_id && realGroupIds.has((s as any).group_booking_id))
+    );
+
+    for (const s of walkInCheckedOutStays) {
+      const validInv = allInvoices
+        .filter(inv => inv.status !== "cancelled" && inv.status !== "voided" && inv.stay_id === s.id)
+        .slice(-1)[0] || null;
+      const leadOcc =
+        allOccupants.find(o => o.stay_id === s.id && o.role === "Lead") ||
+        allOccupants.find(o => o.stay_id === s.id);
+      const guest = leadOcc ? guests.find(g => g.id === leadOcc.guest_id) : undefined;
+      const room = rooms.find(rm => rm.id === s.room_id || rm.room_number === s.room_number);
+      const rt = room ? db.findRoomTypeById(room.room_type_id) : undefined;
+      const reportExcl = validInv ? db.findActiveExclusionForInvoice(validInv) : db.findActiveExclusionForStay(s.id);
+      const rawRate = Number((s as any).rent_per_night_paise || s.rate_paise || 0);
+      const fallbackTotal =
+        s.stay_type === "hourly"
+          ? rawRate
+          : rawRate * Math.max(1, Number(s.nights || 1));
+      const invTotalPaise = computeInvoiceGrossPaise(validInv) ?? fallbackTotal;
+      const syntheticGroup = (s as any).group_booking_id
+        ? (db.data.groupBookings || []).find((g: any) => g.id === (s as any).group_booking_id)
+        : undefined;
+
+      enriched.push({
+        id: s.id,
+        recordKind: "walkin_checkout",
+        stayId: s.id,
+        stayType: s.stay_type || "overnight",
+        guestId: guest?.id || "",
+        guestName: guest?.full_name || validInv?.customer_name || "Walk-In Guest",
+        guestMobile: guest?.mobile || validInv?.customer_mobile || "",
+        guestEmail: guest?.email || (validInv as any)?.customer_email || "",
+        status: "checked_out",
+        source: s.stay_type === "hourly" ? "hourly" : "walk_in",
+        bookingReference: validInv?.invoice_number || s.id,
+        externalReference: null,
+        invoiceId: validInv?.id || null,
+        invoiceNumber: validInv?.invoice_number || null,
+        invoiceTotalPaise: invTotalPaise,
+        excludedFromReport: Boolean(reportExcl),
+        excludeReportReason: reportExcl?.reason || null,
+        excludedAt: reportExcl?.excluded_at || null,
+        excludedByName: reportExcl?.excluded_by_name || null,
+        advancePaidPaise: Number(validInv?.advance_paise ?? (syntheticGroup as any)?.advance_paid_paise ?? 0),
+        paymentMode: validInv?.payment_mode || (syntheticGroup as any)?.payment_mode || "Cash",
+        adultsCount: allOccupants.filter(o => o.stay_id === s.id).length || 1,
+        childrenCount: 0,
+        notes: (s as any).remarks || "",
+        specialRequests: "",
+        gstRateMode: (s as any).gst_rate_mode || (validInv as any)?.gst_rate_mode || "auto",
+        gstOverridePercent: (s as any).gst_override_percent ?? null,
+        gstRatePercent: s.gst_percent,
+        createdAt: s.actual_check_out_at || s.created_at,
+        updatedAt: s.updated_at || s.actual_check_out_at || s.created_at,
+        cancelReason: null,
+        cancellationFeePaise: 0,
+        roomChangeLog: [],
+        rooms: [
+          {
+            id: s.id,
+            roomId: s.room_id,
+            roomNumber: s.room_number || room?.room_number || "Room",
+            roomTypeId: room?.room_type_id,
+            roomTypeName: rt?.name,
+            checkInDate: s.check_in_date,
+            checkOutDate: s.check_out_date,
+            checkInTime: (s as any).check_in_at ? String((s as any).check_in_at).slice(11, 16) : null,
+            checkOutTime: null,
+            ratePerNightPaise: rawRate,
+            gstRatePercent: s.gst_percent,
+            gstRateMode: (s as any).gst_rate_mode || "auto",
+            gstOverridePercent: (s as any).gst_override_percent ?? null,
+            status: "checked_out"
+          }
+        ],
+        checkInDate: s.check_in_date,
+        checkOutDate: s.check_out_date,
+        checkInTime: null,
+        checkOutTime: null,
+        assignedRoomNumber: s.room_number || room?.room_number,
+        roomTypeId: room?.room_type_id
+      });
+    }
+  }
+
   // Apply filters
   if (status && status !== "all") {
     enriched = enriched.filter(r => r.status.toLowerCase() === status.toLowerCase());
   }
 
   if (roomTypeId && roomTypeId !== "all") {
-    enriched = enriched.filter(r => r.rooms.some(rm => rm.roomTypeId === roomTypeId));
+    enriched = enriched.filter(r => r.rooms.some((rm: any) => rm.roomTypeId === roomTypeId));
   }
 
   if (startDate) {
-    enriched = enriched.filter(r => r.rooms.some(rm => rm.checkInDate >= startDate));
+    enriched = enriched.filter(r => r.rooms.some((rm: any) => rm.checkInDate >= startDate));
   }
 
   if (endDate) {
-    enriched = enriched.filter(r => r.rooms.some(rm => rm.checkInDate <= endDate));
+    enriched = enriched.filter(r => r.rooms.some((rm: any) => rm.checkInDate <= endDate));
   }
 
   if (search && search.trim().length > 0) {
@@ -171,7 +280,7 @@ reservationsRouter.get("/", requireAuth, requirePermission(PermissionCode.RESERV
       r.guestMobile.includes(q) ||
       (r.bookingReference && r.bookingReference.toLowerCase().includes(q)) ||
       r.id.toLowerCase().includes(q) ||
-      r.rooms.some(rm => rm.roomNumber.toLowerCase().includes(q))
+      r.rooms.some((rm: any) => rm.roomNumber.toLowerCase().includes(q))
     );
   }
 

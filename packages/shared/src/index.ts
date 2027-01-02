@@ -2346,7 +2346,7 @@ export interface UpdateCheckedInStayPayload {
   editReason?: string;
 }
 
-export type ReportExclusionTargetKind = "group_booking" | "reservation" | "invoice";
+export type ReportExclusionTargetKind = "group_booking" | "reservation" | "invoice" | "stay";
 
 export interface ReportExclusionDTO {
   id: string;

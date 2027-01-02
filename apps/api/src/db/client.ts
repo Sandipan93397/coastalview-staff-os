@@ -1384,7 +1384,7 @@ export interface DatabaseState {
 
 export interface ReportExclusionRecord {
   id: string;
-  target_kind: "group_booking" | "reservation" | "invoice";
+  target_kind: "group_booking" | "reservation" | "invoice" | "stay";
   target_id: string;
   booking_reference?: string | null;
   party_name: string;
@@ -13333,6 +13333,7 @@ export class MemoryDbClient {
       for (const sid of excl.stay_ids || []) {
         if (sid) stayIds.add(sid);
       }
+      if (excl.target_kind === "stay" && excl.target_id) stayIds.add(excl.target_id);
       for (const iid of excl.invoice_ids || []) {
         if (iid) invoiceIds.add(iid);
       }
@@ -13442,6 +13443,39 @@ export class MemoryDbClient {
     return undefined;
   }
 
+  findActiveExclusionForStay(stayId: string): ReportExclusionRecord | undefined {
+    if (!stayId) return undefined;
+    const activeExclusions = this.getActiveReportExclusions();
+    if (activeExclusions.length === 0) return undefined;
+
+    const direct = activeExclusions.find(
+      e => e.stay_ids.includes(stayId) || (e.target_kind === "stay" && e.target_id === stayId)
+    );
+    if (direct) return direct;
+
+    const stay = this.getStays().find(s => s.id === stayId);
+    if (stay && (stay as any).reservation_id) {
+      const byRes = this.findActiveExclusionForReservation((stay as any).reservation_id);
+      if (byRes) return byRes;
+    }
+    if (stay && (stay as any).group_booking_id) {
+      const gid = String((stay as any).group_booking_id);
+      const gb = (this.data.groupBookings || []).find((g: any) => g.id === gid);
+      if (gb && Boolean((gb as any).group_code)) {
+        const byGroup = this.findActiveExclusionForGroup(gid);
+        if (byGroup) return byGroup;
+      }
+    }
+    const stayInvoices = this.getInvoices().filter(
+      i => i.status !== "cancelled" && i.status !== "voided" && i.stay_id === stayId
+    );
+    for (const inv of stayInvoices) {
+      const byInv = this.findActiveExclusionForInvoice(inv);
+      if (byInv) return byInv;
+    }
+    return undefined;
+  }
+
   isInvoiceExcludedFromReports(inv: any): boolean {
     return Boolean(this.findActiveExclusionForInvoice(inv));
   }
@@ -13472,7 +13506,7 @@ export class MemoryDbClient {
   }
 
   excludeFromReports(params: {
-    targetKind: "group_booking" | "reservation" | "invoice";
+    targetKind: "group_booking" | "reservation" | "invoice" | "stay";
     targetId: string;
     reason: string;
     userId?: string;
@@ -13574,6 +13608,37 @@ export class MemoryDbClient {
         resInvoices.length > 0
           ? resInvoices.reduce((s, inv) => s + invoiceGrossPaise(inv), 0)
           : Number((resObj as any).advance_paid_paise ?? (resObj as any).advancePaidPaise ?? 0);
+    } else if (params.targetKind === "stay") {
+      const stay = this.getStays().find(s => s.id === params.targetId);
+      if (!stay) throw new Error("Stay record not found.");
+      const stayInvoices = this.getInvoices().filter(
+        i => i.status !== "cancelled" && i.status !== "voided" && i.stay_id === stay.id
+      );
+      if (stay.status !== "checked_out" && stayInvoices.length === 0) {
+        throw new Error("Only checked-out stays can be excluded from report totals.");
+      }
+
+      canonicalTargetId = stay.id;
+      reservationId = (stay as any).reservation_id || null;
+      const syntheticOrRealGroupId = (stay as any).group_booking_id ? String((stay as any).group_booking_id) : null;
+      if (syntheticOrRealGroupId) {
+        const gb = (this.data.groupBookings || []).find((g: any) => g.id === syntheticOrRealGroupId) as any;
+        const siblingStays = this.getStays().filter(s => (s as any).group_booking_id === syntheticOrRealGroupId);
+        if (gb && Boolean(gb.group_code) && siblingStays.length <= 1) {
+          groupBookingId = gb.id;
+        }
+      }
+      bookingReference = stayInvoices[0]?.invoice_number || stay.id;
+      const leadOcc = (this.data.stayOccupants || []).find(o => o.stay_id === stay.id && o.role === "Lead") ||
+        (this.data.stayOccupants || []).find(o => o.stay_id === stay.id);
+      const guest = leadOcc ? this.findGuestById(leadOcc.guest_id) : undefined;
+      partyName = guest?.full_name || stayInvoices[0]?.customer_name || "Guest";
+      stayIds = uniq([stay.id, ...stayInvoices.map(i => i.stay_id)]);
+      invoiceIds = uniq(stayInvoices.flatMap(i => [i.id, i.invoice_number]));
+      excludedAmountPaise =
+        stayInvoices.length > 0
+          ? stayInvoices.reduce((s, inv) => s + invoiceGrossPaise(inv), 0)
+          : Number((stay as any).rent_per_night_paise || stay.rate_paise || 0);
     } else if (params.targetKind === "invoice") {
       const inv = this.getInvoices().find(
         i => (i.id === params.targetId || i.invoice_number === params.targetId) && i.status !== "cancelled" && i.status !== "voided"
@@ -13656,7 +13721,7 @@ export class MemoryDbClient {
   }
 
   restoreToReports(params: {
-    targetKind: "group_booking" | "reservation" | "invoice";
+    targetKind: "group_booking" | "reservation" | "invoice" | "stay";
     targetId: string;
     userId?: string;
     userName?: string;
@@ -13700,6 +13765,23 @@ export class MemoryDbClient {
             (e.target_kind === "reservation" && (e.target_id === rid || e.target_id === params.targetId)) ||
             e.stay_ids.some(sid => matchedStays.has(sid)) ||
             e.invoice_ids.some(iid => resInvoiceIds.has(iid)))
+      );
+    } else if (params.targetKind === "stay") {
+      const stay = this.getStays().find(s => s.id === params.targetId);
+      const sid = stay?.id || params.targetId;
+      const rid = stay ? (stay as any).reservation_id : undefined;
+      const stayInvIds = new Set(
+        this.getInvoices()
+          .filter(i => i.stay_id === sid)
+          .flatMap(i => [i.id, i.invoice_number])
+      );
+      matchSet = list.filter(
+        e =>
+          e.active !== false &&
+          (e.stay_ids.includes(sid) ||
+            (e.target_kind === "stay" && e.target_id === sid) ||
+            (rid && (e.reservation_id === rid || (e.target_kind === "reservation" && e.target_id === rid))) ||
+            e.invoice_ids.some(iid => stayInvIds.has(iid)))
       );
     } else {
       const inv = this.getInvoices().find(

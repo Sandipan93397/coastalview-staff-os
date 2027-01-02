@@ -52,6 +52,9 @@ import { dispatchClickToWhatsApp } from "../lib/whatsapp";
 
 interface ReservationItem {
   id: string;
+  recordKind?: "reservation" | "walkin_checkout";
+  stayId?: string | null;
+  stayType?: "overnight" | "hourly";
   guestId: string;
   guestName: string;
   guestMobile: string;
@@ -127,6 +130,7 @@ export const ReservationsPage: React.FC = () => {
   const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
   const [loading, setLoading] = useState(false);
   void loading;
+  const [excludedOnlyFilter, setExcludedOnlyFilter] = useState(false);
   const [downloadingInvoiceId, setDownloadingInvoiceId] = useState<string | null>(null);
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
   const [calendarRooms, setCalendarRooms] = useState<CalendarRoomData[]>([]);
@@ -256,6 +260,7 @@ export const ReservationsPage: React.FC = () => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
+      params.set("includeWalkInCheckouts", "true");
       if (search) params.set("search", search);
       if (statusFilter !== "all") params.set("status", statusFilter);
       if (roomTypeFilter !== "all") params.set("roomTypeId", roomTypeFilter);
@@ -357,6 +362,9 @@ export const ReservationsPage: React.FC = () => {
     try {
       const params = new URLSearchParams();
       if (search) params.set("search", search);
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (startDate) params.set("startDate", startDate);
+      if (endDate) params.set("endDate", endDate);
       const res = await fetch(`/api/v1/group-bookings?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
@@ -674,7 +682,11 @@ export const ReservationsPage: React.FC = () => {
     setDownloadingInvoiceId(resItem.id);
     setActionError(null);
     try {
-      const resp = await fetch(`/api/v1/reservations/${encodeURIComponent(resItem.id)}/invoice/pdf?format=a4`, {
+      const urlPath =
+        resItem.recordKind === "walkin_checkout" && resItem.invoiceId
+          ? `/api/v1/printing/pdf/${encodeURIComponent(resItem.invoiceId)}?format=a4`
+          : `/api/v1/reservations/${encodeURIComponent(resItem.id)}/invoice/pdf?format=a4`;
+      const resp = await fetch(urlPath, {
         credentials: "include"
       });
       if (!resp.ok) {
@@ -900,16 +912,66 @@ export const ReservationsPage: React.FC = () => {
         >
           👥 Group Reservations ({groupBookingsList.length})
         </button>
+        <div className="flex flex-wrap items-center gap-1.5 sm:ml-auto">
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter("all");
+              setExcludedOnlyFilter(false);
+            }}
+            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+              statusFilter === "all" && !excludedOnlyFilter
+                ? "bg-slate-800 text-white"
+                : "bg-gray-100 text-gray-700 hover:bg-gray-200"
+            }`}
+          >
+            All
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setStatusFilter("checked_out");
+              setExcludedOnlyFilter(false);
+            }}
+            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+              statusFilter === "checked_out" && !excludedOnlyFilter
+                ? "bg-amber-600 text-white"
+                : "bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100"
+            }`}
+          >
+            Checked Out Only
+          </button>
+          {canManageReportExclusions && (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter("checked_out");
+                setExcludedOnlyFilter(true);
+              }}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+                excludedOnlyFilter
+                  ? "bg-rose-700 text-white"
+                  : "bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100"
+              }`}
+            >
+              Excluded from Report
+            </button>
+          )}
+        </div>
       </div>
 
       {viewMode === "list" && bookingSection === "group" && (
         <div className="space-y-3">
-          {groupBookingsList.length === 0 ? (
+          {groupBookingsList.filter(gb => !excludedOnlyFilter || gb.excludedFromReport).length === 0 ? (
             <Card className="p-8 text-center text-xs text-gray-500">
-              No group reservations yet. Click <strong>New Group Booking</strong> above to register a group from initial information.
+              {excludedOnlyFilter
+                ? "No checked-out group bills are currently excluded from reports."
+                : <>No group reservations match this filter. Click <strong>New Group Booking</strong> above to register a group.</>}
             </Card>
           ) : (
-            groupBookingsList.map(gb => (
+            groupBookingsList
+              .filter(gb => !excludedOnlyFilter || gb.excludedFromReport)
+              .map(gb => (
               <Card key={gb.id} className="p-4 hover:border-indigo-300 transition-all">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">
@@ -1160,15 +1222,19 @@ export const ReservationsPage: React.FC = () => {
           ) : (
             reservations
               .filter(res => !hideTestData || !(res as any).isTest)
+              .filter(res => !excludedOnlyFilter || res.excludedFromReport)
               .map(res => {
               const firstRoom = res.rooms?.[0];
+              const isWalkInCheckout = res.recordKind === "walkin_checkout";
               const isConfirmed = res.status === "confirmed";
               const isPending = res.status === "pending" || res.status === "held" || res.status === "pending_confirmation";
               const isCheckedIn = res.status === "checked_in";
               const isCheckedOut = res.status === "checked_out";
+              const exclTargetKind = isWalkInCheckout ? (res.invoiceId ? "invoice" : "stay") : "reservation";
+              const exclTargetId = isWalkInCheckout ? (res.invoiceId || res.stayId || res.id) : res.id;
 
               return (
-                <Card key={res.id} className="p-4 transition-all hover:border-blue-300 shadow-xs">
+                <Card key={`${res.recordKind || "res"}_${res.id}`} className="p-4 transition-all hover:border-blue-300 shadow-xs">
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                     {/* Guest & Room Details */}
                     <div className="space-y-1.5 flex-1">
@@ -1182,29 +1248,31 @@ export const ReservationsPage: React.FC = () => {
                         }`}>
                           {String(res.status).replace(/_/g, " ")}
                         </span>
-                        {res.bookingReference && (
-                          <span className="font-mono text-xs font-bold text-gray-700 bg-gray-100 px-2 py-0.5 rounded">
-                            {res.bookingReference}
+                        {(res.invoiceNumber || res.bookingReference) && (
+                          <span className="font-mono text-xs font-bold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded">
+                            {res.invoiceNumber || res.bookingReference}
                           </span>
                         )}
                         {res.source && (
                           <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                            {res.source}
+                            {res.source === "walk_in" ? "WALK-IN" : res.source === "hourly" ? "HOURLY STAY" : res.source}
                           </span>
                         )}
                         <span className="text-xs text-gray-400 font-mono">ID: {res.id.slice(-8)}</span>
                         {res.excludedFromReport && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full uppercase bg-amber-100 text-amber-900 border border-amber-300">
-                            Excluded from Report{res.excludeReportReason ? `: ${res.excludeReportReason}` : ""}
+                            Excluded from Report
                           </span>
                         )}
                       </div>
 
                       <div className="flex items-center gap-2">
                         <b className="text-base text-gray-900 font-bold">{res.guestName}</b>
-                        <span className="text-xs text-gray-500 flex items-center gap-1">
-                          <Phone className="w-3 h-3" /> {res.guestMobile}
-                        </span>
+                        {res.guestMobile && (
+                          <span className="text-xs text-gray-500 flex items-center gap-1">
+                            <Phone className="w-3 h-3" /> {res.guestMobile}
+                          </span>
+                        )}
                       </div>
 
                       <div className="text-xs text-gray-600 flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -1214,9 +1282,20 @@ export const ReservationsPage: React.FC = () => {
                         <span>
                           Stay: <strong>{firstRoom?.checkInDate}</strong> to <strong>{firstRoom?.checkOutDate}</strong>
                         </span>
-                        {firstRoom?.ratePerNightPaise && (
-                          <span>Rate: <strong>{formatPaiseToINR(firstRoom.ratePerNightPaise)}/night</strong></span>
+                        {res.invoiceTotalPaise !== undefined && res.invoiceTotalPaise !== null && (
+                          <span className={res.excludedFromReport ? "line-through text-gray-400" : ""}>
+                            Total: <strong className="text-[#14307a]">{formatPaiseToINR(res.invoiceTotalPaise)}</strong>
+                          </span>
                         )}
+                        {firstRoom?.ratePerNightPaise ? (
+                          <span>
+                            {res.stayType === "hourly" ? "Tariff:" : "Rate:"}{" "}
+                            <strong>
+                              {formatPaiseToINR(firstRoom.ratePerNightPaise)}
+                              {res.stayType === "hourly" ? "" : "/night"}
+                            </strong>
+                          </span>
+                        ) : null}
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             ((firstRoom as any)?.gstRateMode === "0" || firstRoom?.gstRatePercent === 0)
@@ -1234,6 +1313,12 @@ export const ReservationsPage: React.FC = () => {
                           </span>
                         )}
                       </div>
+
+                      {res.excludedFromReport && res.excludeReportReason && (
+                        <div className="text-[11px] text-amber-800 font-medium bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 inline-block">
+                          Removed from Total Sales: {res.excludeReportReason}
+                        </div>
+                      )}
 
                       {(res as any).special_requests && (
                         <div className="text-xs text-amber-800 bg-amber-50 px-2 py-1 rounded border border-amber-200 inline-block">
@@ -1339,23 +1424,26 @@ export const ReservationsPage: React.FC = () => {
                         </Button>
                       )}
 
-                      {res.status !== "cancelled" && (
+                      {res.status !== "cancelled" && (!isWalkInCheckout || Boolean(res.invoiceId) || Boolean(res.guestMobile)) && (
                         <>
-                          <Button
-                            size="sm"
-                            variant="muted"
-                            disabled={downloadingInvoiceId === res.id}
-                            onClick={() => handleDownloadIndividualInvoice(res)}
-                            className="text-xs flex items-center gap-1"
-                            title={res.invoiceNumber ? `Download Invoice (${res.invoiceNumber})` : "Download Invoice PDF"}
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            {downloadingInvoiceId === res.id ? "Downloading..." : "Download Invoice"}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="muted"
-                            onClick={() => {
+                          {(!isWalkInCheckout || Boolean(res.invoiceId)) && (
+                            <Button
+                              size="sm"
+                              variant="muted"
+                              disabled={downloadingInvoiceId === res.id}
+                              onClick={() => handleDownloadIndividualInvoice(res)}
+                              className="text-xs flex items-center gap-1"
+                              title={res.invoiceNumber ? `Download Invoice (${res.invoiceNumber})` : "Download Invoice PDF"}
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              {downloadingInvoiceId === res.id ? "Downloading..." : "Download Invoice"}
+                            </Button>
+                          )}
+                          {res.guestMobile && (
+                            <Button
+                              size="sm"
+                              variant="muted"
+                              onClick={() => {
                               const refCode = res.bookingReference || res.id.slice(-8);
                               const cIn = firstRoom?.checkInDate || res.checkInDate || "";
                               const cOut = firstRoom?.checkOutDate || res.checkOutDate || "";
@@ -1388,6 +1476,7 @@ export const ReservationsPage: React.FC = () => {
                           >
                             <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" /> WhatsApp
                           </Button>
+                          )}
                         </>
                       )}
 
@@ -1414,8 +1503,8 @@ export const ReservationsPage: React.FC = () => {
                             onClick={() =>
                               setExcludeReportTarget({
                                 mode: "restore",
-                                targetKind: "reservation",
-                                targetId: res.id,
+                                targetKind: exclTargetKind,
+                                targetId: exclTargetId,
                                 partyName: res.guestName,
                                 referenceLabel: res.invoiceNumber || res.bookingReference || res.id.slice(-8),
                                 amountPaise: res.invoiceTotalPaise ?? null,
@@ -1433,8 +1522,8 @@ export const ReservationsPage: React.FC = () => {
                             onClick={() =>
                               setExcludeReportTarget({
                                 mode: "exclude",
-                                targetKind: "reservation",
-                                targetId: res.id,
+                                targetKind: exclTargetKind,
+                                targetId: exclTargetId,
                                 partyName: res.guestName,
                                 referenceLabel: res.invoiceNumber || res.bookingReference || res.id.slice(-8),
                                 amountPaise: res.invoiceTotalPaise ?? null
@@ -1448,7 +1537,7 @@ export const ReservationsPage: React.FC = () => {
                         )
                       )}
 
-                      {!isCheckedIn && !isCheckedOut && (
+                      {!isCheckedIn && !isCheckedOut && !isWalkInCheckout && (
                         <Button
                           size="sm"
                           variant="muted"
