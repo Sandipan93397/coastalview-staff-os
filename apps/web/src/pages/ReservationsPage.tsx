@@ -935,8 +935,8 @@ export const ReservationsPage: React.FC = () => {
             }}
             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
               statusFilter === "checked_out" && !excludedOnlyFilter
-                ? "bg-amber-600 text-white"
-                : "bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100"
+                ? "bg-orange-600 text-white shadow-xs"
+                : "bg-orange-100 text-orange-900 border border-orange-300 hover:bg-orange-200"
             }`}
           >
             Checked Out Only
@@ -950,8 +950,8 @@ export const ReservationsPage: React.FC = () => {
               }}
               className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
                 excludedOnlyFilter
-                  ? "bg-rose-700 text-white"
-                  : "bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100"
+                  ? "bg-rose-600 text-white shadow-xs"
+                  : "bg-rose-100 text-rose-800 border border-rose-300 hover:bg-rose-200"
               }`}
             >
               Excluded from Report
@@ -1028,7 +1028,7 @@ export const ReservationsPage: React.FC = () => {
                       gb.excludedFromReport ? (
                         <Button
                           size="sm"
-                          variant="muted"
+                          variant="success"
                           onClick={() =>
                             setExcludeReportTarget({
                               mode: "restore",
@@ -1040,14 +1040,14 @@ export const ReservationsPage: React.FC = () => {
                               existingReason: gb.excludeReportReason
                             })
                           }
-                          className="text-xs flex items-center gap-1 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                          className="text-xs flex items-center gap-1 font-bold"
                         >
                           <RotateCcw className="w-3.5 h-3.5" /> Restore to Report
                         </Button>
                       ) : (
                         <Button
                           size="sm"
-                          variant="muted"
+                          variant="warning"
                           onClick={() =>
                             setExcludeReportTarget({
                               mode: "exclude",
@@ -1058,7 +1058,7 @@ export const ReservationsPage: React.FC = () => {
                               amountPaise: gb.totalPaise
                             })
                           }
-                          className="text-xs flex items-center gap-1 border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold"
+                          className="text-xs flex items-center gap-1 font-bold"
                           title="Exclude this checkout bill from Total Sales & reports"
                         >
                           <EyeOff className="w-3.5 h-3.5" /> Not Include in Report
@@ -1429,10 +1429,10 @@ export const ReservationsPage: React.FC = () => {
                           {(!isWalkInCheckout || Boolean(res.invoiceId)) && (
                             <Button
                               size="sm"
-                              variant="muted"
+                              variant="navy"
                               disabled={downloadingInvoiceId === res.id}
                               onClick={() => handleDownloadIndividualInvoice(res)}
-                              className="text-xs flex items-center gap-1"
+                              className="text-xs flex items-center gap-1 font-bold"
                               title={res.invoiceNumber ? `Download Invoice (${res.invoiceNumber})` : "Download Invoice PDF"}
                             >
                               <Download className="w-3.5 h-3.5" />
@@ -1442,7 +1442,7 @@ export const ReservationsPage: React.FC = () => {
                           {res.guestMobile && (
                             <Button
                               size="sm"
-                              variant="muted"
+                              variant="success"
                               onClick={() => {
                               const refCode = res.bookingReference || res.id.slice(-8);
                               const cIn = firstRoom?.checkInDate || res.checkInDate || "";
@@ -1471,10 +1471,10 @@ export const ReservationsPage: React.FC = () => {
                                 messageText: msg
                               });
                             }}
-                            className="text-xs flex items-center gap-1 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                            className="text-xs flex items-center gap-1 font-bold"
                             title="Send 1-Click WhatsApp message to guest"
                           >
-                            <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" /> WhatsApp
+                            <MessageCircle className="w-3.5 h-3.5 text-white" /> WhatsApp
                           </Button>
                           )}
                         </>
@@ -1499,7 +1499,7 @@ export const ReservationsPage: React.FC = () => {
                         res.excludedFromReport ? (
                           <Button
                             size="sm"
-                            variant="muted"
+                            variant="success"
                             onClick={() =>
                               setExcludeReportTarget({
                                 mode: "restore",
@@ -1511,14 +1511,14 @@ export const ReservationsPage: React.FC = () => {
                                 existingReason: res.excludeReportReason || null
                               })
                             }
-                            className="text-xs flex items-center gap-1 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold"
+                            className="text-xs flex items-center gap-1 font-bold"
                           >
                             <RotateCcw className="w-3.5 h-3.5" /> Restore to Report
                           </Button>
                         ) : (
                           <Button
                             size="sm"
-                            variant="muted"
+                            variant="warning"
                             onClick={() =>
                               setExcludeReportTarget({
                                 mode: "exclude",
@@ -1529,7 +1529,7 @@ export const ReservationsPage: React.FC = () => {
                                 amountPaise: res.invoiceTotalPaise ?? null
                               })
                             }
-                            className="text-xs flex items-center gap-1 border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold"
+                            className="text-xs flex items-center gap-1 font-bold"
                             title="Exclude this checkout bill from Total Sales & reports"
                           >
                             <EyeOff className="w-3.5 h-3.5" /> Not Include in Report

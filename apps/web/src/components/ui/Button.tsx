@@ -2,7 +2,7 @@ import React from "react";
 import clsx from "clsx";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: "primary" | "secondary" | "destructive" | "navy" | "muted" | "pill";
+  variant?: "primary" | "secondary" | "destructive" | "navy" | "muted" | "pill" | "warning" | "success";
   size?: "sm" | "md" | "lg";
   children: React.ReactNode;
 }
@@ -20,7 +20,9 @@ export const Button: React.FC<ButtonProps> = ({
     destructive: "bg-[#d4343a] hover:bg-[#b0252b] text-white",
     navy: "bg-[#14307a] hover:bg-[#0e235a] text-white",
     muted: "bg-[#7a808a] hover:bg-[#60656e] text-white",
-    pill: "bg-white border border-[#e1d8c6] text-[#1b2a22] hover:bg-[#f3ece0]"
+    pill: "bg-white border border-[#e1d8c6] text-[#1b2a22] hover:bg-[#f3ece0]",
+    warning: "bg-orange-600 hover:bg-orange-700 text-white shadow-xs",
+    success: "bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
   };
 
   const sizeStyles = {

@@ -211,18 +211,18 @@ export const ExcludeFromReportModal: React.FC<ExcludeFromReportModalProps> = ({
             {!isRestore ? (
               <Button
                 type="submit"
-                variant="destructive"
+                variant="warning"
                 disabled={submitting || reason.trim().length < 2}
-                className="bg-amber-700 hover:bg-amber-800 text-white"
+                className="font-bold"
               >
                 {submitting ? "Excluding..." : "Exclude from Report Total"}
               </Button>
             ) : (
               <Button
                 type="submit"
-                variant="primary"
+                variant="success"
                 disabled={submitting}
-                className="bg-emerald-700 hover:bg-emerald-800 text-white"
+                className="font-bold"
               >
                 {submitting ? "Restoring..." : "Restore to Report Total"}
               </Button>

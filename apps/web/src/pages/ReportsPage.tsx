@@ -3058,7 +3058,7 @@ export const ReportsPage: React.FC = () => {
                                         existingReason: inv.excludeReportReason
                                       })
                                     }
-                                    className="px-2 py-1 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                                    className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs cursor-pointer inline-flex items-center gap-1"
                                     title="Restore this checkout bill back into Total Sales & financial reports"
                                   >
                                     <RotateCcw className="w-3 h-3" /> Restore
@@ -3076,7 +3076,7 @@ export const ReportsPage: React.FC = () => {
                                         amountPaise: inv.grossTotalPaise ?? (inv.subtotalPaise + inv.totalTaxPaise)
                                       })
                                     }
-                                    className="px-2 py-1 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                                    className="px-2 py-1 rounded bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold shadow-xs cursor-pointer inline-flex items-center gap-1"
                                     title="Exclude this checkout bill from Total Sales & reports"
                                   >
                                     <EyeOff className="w-3 h-3" /> Exclude

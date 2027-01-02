@@ -606,7 +606,7 @@ export const GroupBookingsPage: React.FC = () => {
                                   existingReason: g.excludeReportReason
                                 })
                               }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold text-[11px]"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-xs cursor-pointer"
                             >
                               <RotateCcw size={12} /> Restore Report
                             </button>
@@ -623,7 +623,7 @@ export const GroupBookingsPage: React.FC = () => {
                                   amountPaise: g.totalPaise
                                 })
                               }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold text-[11px]"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white font-bold text-[11px] shadow-xs cursor-pointer"
                               title="Not include this checkout bill in Total Sales & reports"
                             >
                               <EyeOff size={12} /> Exclude Report
